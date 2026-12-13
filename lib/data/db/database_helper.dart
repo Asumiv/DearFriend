@@ -1,0 +1,135 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class DatabaseHelper {
+  DatabaseHelper({this.customPath});
+
+  /// Allows passing `inMemoryDatabasePath` in unit tests.
+  final String? customPath;
+
+  static const _dbName = 'a_friend.db';
+  static const _dbVersion = 1;
+
+  Database? _database;
+
+  static bool _ffiInitialized = false;
+
+  static void ensurePlatformInitialized() {
+    if (_ffiInitialized) return;
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    }
+    _ffiInitialized = true;
+  }
+
+  Future<Database> get database async {
+    if (_database != null && _database!.isOpen) {
+      return _database!;
+    }
+    ensurePlatformInitialized();
+    final dbPath = await _resolveDbPath();
+    _database = await openDatabase(
+      dbPath,
+      version: _dbVersion,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+      },
+      onCreate: _onCreate,
+    );
+    return _database!;
+  }
+
+  Future<String> _resolveDbPath() async {
+    if (customPath != null) return customPath!;
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+      final dir = await getApplicationSupportDirectory();
+      await dir.create(recursive: true);
+      return p.join(dir.path, _dbName);
+    }
+    final dbDir = await getDatabasesPath();
+    return p.join(dbDir, _dbName);
+  }
+
+  Future<void> _onCreate(Database db, int version) async {
+    await db.execute('''
+      CREATE TABLE api_providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        api_key TEXT NOT NULL,
+        model TEXT NOT NULL,
+        temperature REAL NOT NULL DEFAULT 0.85,
+        max_tokens INTEGER NOT NULL DEFAULT 2048,
+        context_message_limit INTEGER NOT NULL DEFAULT 30,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE personas (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        tagline TEXT NOT NULL DEFAULT '',
+        system_prompt TEXT NOT NULL DEFAULT '',
+        greeting TEXT NOT NULL DEFAULT '',
+        avatar_emoji TEXT NOT NULL DEFAULT '🌿',
+        avatar_color INTEGER NOT NULL DEFAULT 12873038,
+        avatar_image_path TEXT,
+        user_nickname TEXT NOT NULL DEFAULT '',
+        humanized_pacing INTEGER NOT NULL DEFAULT 1,
+        provider_id TEXT,
+        conversation_summary TEXT NOT NULL DEFAULT '',
+        turns_since_memory_extract INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        persona_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        group_id TEXT,
+        is_error INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
+      )
+    ''');
+
+    await db.execute('''
+      CREATE INDEX idx_messages_persona_time
+      ON messages(persona_id, created_at)
+    ''');
+
+    await db.execute('''
+      CREATE TABLE memories (
+        id TEXT PRIMARY KEY,
+        persona_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '其他',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
+      )
+    ''');
+
+    await db.execute('''
+      CREATE INDEX idx_memories_persona_time
+      ON memories(persona_id, created_at)
+    ''');
+  }
+
+  Future<void> close() async {
+    if (_database != null && _database!.isOpen) {
+      await _database!.close();
+      _database = null;
+    }
+  }
+}

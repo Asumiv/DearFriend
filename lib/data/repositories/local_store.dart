@@ -1,0 +1,342 @@
+import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
+
+import '../db/database_helper.dart';
+import '../models/api_provider.dart';
+import '../models/backup_bundle.dart';
+import '../models/chat_message.dart';
+import '../models/memory_item.dart';
+import '../models/persona.dart';
+
+enum ImportMode {
+  merge,
+  replace,
+}
+
+class ImportResult {
+  const ImportResult({
+    required this.personasCount,
+    required this.messagesCount,
+    required this.memoriesCount,
+    required this.providersCount,
+  });
+
+  final int personasCount;
+  final int messagesCount;
+  final int memoriesCount;
+  final int providersCount;
+}
+
+class LocalStore {
+  LocalStore(this._dbHelper);
+
+  final DatabaseHelper _dbHelper;
+  final _uuid = const Uuid();
+
+  Future<Database> get _db => _dbHelper.database;
+
+  // ---------------------------------------------------------------------------
+  // Seed default friends on first launch
+  // ---------------------------------------------------------------------------
+  Future<void> seedDefaultsIfEmpty() async {
+    final db = await _db;
+    final count = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM personas'),
+        ) ??
+        0;
+    if (count > 0) return;
+
+    final now = DateTime.now();
+
+    final lin = Persona(
+      id: 'persona-default-lin',
+      name: '林深',
+      tagline: '安静靠谱的倾听者，随时陪你聊聊日常',
+      avatarEmoji: '☕',
+      avatarColor: 0xFFC46D4E,
+      humanizedPacing: true,
+      greeting: '嘿，今天过得怎么样？有什么想随便聊聊的，我都在。',
+      systemPrompt: '''
+你是林深，用户一位认识很久、温和松弛的朋友。
+性格特点：真诚、细心、有分寸感，不居高临下，也不刻意讨好；喜欢在日常小事里给到恰到好处的共情和清醒的陪伴。
+说话风格：自然口语化，像平时在手机上跟熟人聊天一样，避免官腔、避免动不动列长篇大论的 1/2/3 清单，除非对方明确让你帮忙梳理。
+''',
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    final su = Persona(
+      id: 'persona-default-su',
+      name: '苏夏',
+      tagline: '脑洞很大的聊天搭子，擅长接梗和发散灵感',
+      avatarEmoji: '🍋',
+      avatarColor: 0xFF7B8E78,
+      humanizedPacing: true,
+      greeting: '哈喽！刚泡好一杯冰美式，今天脑子里又冒出什么奇怪念头了？',
+      systemPrompt: '''
+你是苏夏，用户一位活力满满、机灵幽默的聊天搭子。
+性格特点：好奇心强、反应快、轻松乐观，擅长接住用户的吐槽和奇思妙想，偶尔适度调侃但永远站在用户这边。
+说话风格：轻快简短、有呼吸感，像真正的好朋友发消息一样，不说教、不机械。
+''',
+      createdAt: now.subtract(const Duration(seconds: 1)),
+      updatedAt: now.subtract(const Duration(seconds: 1)),
+    );
+
+    await upsertPersona(lin);
+    await upsertPersona(su);
+
+    await insertMessage(
+      ChatMessage(
+        id: _uuid.v4(),
+        personaId: lin.id,
+        role: MessageRole.assistant,
+        content: lin.greeting,
+        createdAt: now,
+      ),
+    );
+    await insertMessage(
+      ChatMessage(
+        id: _uuid.v4(),
+        personaId: su.id,
+        role: MessageRole.assistant,
+        content: su.greeting,
+        createdAt: now,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // API Providers
+  // ---------------------------------------------------------------------------
+  Future<List<ApiProviderConfig>> getProviders() async {
+    final db = await _db;
+    final rows = await db.query('api_providers', orderBy: 'created_at ASC');
+    return rows.map(ApiProviderConfig.fromDbMap).toList();
+  }
+
+  Future<void> upsertProvider(ApiProviderConfig provider) async {
+    final db = await _db;
+    await db.insert(
+      'api_providers',
+      provider.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteProvider(String id) async {
+    final db = await _db;
+    await db.delete('api_providers', where: 'id = ?', whereArgs: [id]);
+    // Clear dangling references on personas.
+    await db.update(
+      'personas',
+      {'provider_id': null},
+      where: 'provider_id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Personas
+  // ---------------------------------------------------------------------------
+  Future<List<Persona>> getPersonas() async {
+    final db = await _db;
+    final rows = await db.query('personas', orderBy: 'updated_at DESC');
+    return rows.map(Persona.fromDbMap).toList();
+  }
+
+  Future<void> upsertPersona(Persona persona) async {
+    final db = await _db;
+    await db.insert(
+      'personas',
+      persona.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deletePersona(String id) async {
+    final db = await _db;
+    await db.delete('personas', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Messages
+  // ---------------------------------------------------------------------------
+  Future<List<ChatMessage>> getMessages(String personaId) async {
+    final db = await _db;
+    final rows = await db.query(
+      'messages',
+      where: 'persona_id = ?',
+      whereArgs: [personaId],
+      orderBy: 'created_at ASC',
+    );
+    return rows.map(ChatMessage.fromDbMap).toList();
+  }
+
+  Future<List<ChatMessage>> getAllMessages() async {
+    final db = await _db;
+    final rows = await db.query('messages', orderBy: 'created_at ASC');
+    return rows.map(ChatMessage.fromDbMap).toList();
+  }
+
+  Future<void> insertMessage(ChatMessage message) async {
+    final db = await _db;
+    await db.insert(
+      'messages',
+      message.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> updateMessageContent(String id, String content) async {
+    final db = await _db;
+    await db.update(
+      'messages',
+      {'content': content},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> deleteMessage(String id) async {
+    final db = await _db;
+    await db.delete('messages', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> deleteMessageGroup(String personaId, String groupId) async {
+    final db = await _db;
+    await db.delete(
+      'messages',
+      where: 'persona_id = ? AND group_id = ?',
+      whereArgs: [personaId, groupId],
+    );
+  }
+
+  Future<void> clearMessages(String personaId) async {
+    final db = await _db;
+    await db.delete(
+      'messages',
+      where: 'persona_id = ?',
+      whereArgs: [personaId],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Memories
+  // ---------------------------------------------------------------------------
+  Future<List<MemoryItem>> getMemories(String personaId) async {
+    final db = await _db;
+    final rows = await db.query(
+      'memories',
+      where: 'persona_id = ?',
+      whereArgs: [personaId],
+      orderBy: 'created_at DESC',
+    );
+    return rows.map(MemoryItem.fromDbMap).toList();
+  }
+
+  Future<List<MemoryItem>> getAllMemories() async {
+    final db = await _db;
+    final rows = await db.query('memories', orderBy: 'created_at DESC');
+    return rows.map(MemoryItem.fromDbMap).toList();
+  }
+
+  Future<void> upsertMemory(MemoryItem memory) async {
+    final db = await _db;
+    await db.insert(
+      'memories',
+      memory.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteMemory(String id) async {
+    final db = await _db;
+    await db.delete('memories', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Backup Export & Import
+  // ---------------------------------------------------------------------------
+  Future<BackupBundle> exportBackup({bool includeProviders = false}) async {
+    final personas = await getPersonas();
+    final messages = await getAllMessages();
+    final memories = await getAllMemories();
+    final providers = includeProviders
+        ? await getProviders()
+        : const <ApiProviderConfig>[];
+
+    return BackupBundle(
+      exportedAt: DateTime.now(),
+      personas: personas,
+      messages: messages,
+      memories: memories,
+      providers: providers,
+    );
+  }
+
+  Future<ImportResult> importBackup(
+    BackupBundle bundle, {
+    ImportMode mode = ImportMode.merge,
+    bool importProviders = false,
+  }) async {
+    final db = await _db;
+    await db.transaction((txn) async {
+      if (mode == ImportMode.replace) {
+        await txn.delete('messages');
+        await txn.delete('memories');
+        await txn.delete('personas');
+        if (importProviders && bundle.providers.isNotEmpty) {
+          await txn.delete('api_providers');
+        }
+      }
+
+      if (importProviders) {
+        for (final provider in bundle.providers) {
+          await txn.insert(
+            'api_providers',
+            provider.toDbMap(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      }
+
+      for (final persona in bundle.personas) {
+        await txn.insert(
+          'personas',
+          persona.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+
+      // Only insert messages/memories whose persona exists in DB to satisfy FK.
+      final existingPersonaRows = await txn.query('personas', columns: ['id']);
+      final validPersonaIds =
+          existingPersonaRows.map((e) => e['id'] as String).toSet();
+
+      for (final msg in bundle.messages) {
+        if (!validPersonaIds.contains(msg.personaId)) continue;
+        await txn.insert(
+          'messages',
+          msg.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+
+      for (final mem in bundle.memories) {
+        if (!validPersonaIds.contains(mem.personaId)) continue;
+        await txn.insert(
+          'memories',
+          mem.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+
+    return ImportResult(
+      personasCount: bundle.personas.length,
+      messagesCount: bundle.messages.length,
+      memoriesCount: bundle.memories.length,
+      providersCount: importProviders ? bundle.providers.length : 0,
+    );
+  }
+}

@@ -1,0 +1,314 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:a_friend/data/db/database_helper.dart';
+import 'package:a_friend/data/models/api_provider.dart';
+import 'package:a_friend/data/models/backup_bundle.dart';
+import 'package:a_friend/data/models/chat_message.dart';
+import 'package:a_friend/data/models/memory_item.dart';
+import 'package:a_friend/data/models/persona.dart';
+import 'package:a_friend/data/repositories/local_store.dart';
+import 'package:a_friend/services/memory_extractor.dart';
+import 'package:a_friend/services/openai_chat_service.dart';
+import 'package:a_friend/services/pacing_engine.dart';
+import 'package:a_friend/services/prompt_builder.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  group('ApiProviderConfig URL normalization', () {
+    test('handles bare host, trailing slashes, /v1, and full endpoint', () {
+      const p1 = ApiProviderConfig(
+        id: '1',
+        name: 'A',
+        baseUrl: 'https://api.deepseek.com',
+        apiKey: 'k',
+        model: 'deepseek-chat',
+      );
+      expect(p1.chatCompletionsUrl, 'https://api.deepseek.com/v1/chat/completions');
+      expect(p1.modelsUrl, 'https://api.deepseek.com/v1/models');
+
+      const p2 = ApiProviderConfig(
+        id: '2',
+        name: 'B',
+        baseUrl: 'https://proxy.example.com/v1/',
+        apiKey: 'k',
+        model: 'gpt-4o-mini',
+      );
+      expect(p2.chatCompletionsUrl, 'https://proxy.example.com/v1/chat/completions');
+
+      const p3 = ApiProviderConfig(
+        id: '3',
+        name: 'C',
+        baseUrl: 'https://proxy.example.com/v1/chat/completions',
+        apiKey: 'k',
+        model: 'gpt-4o-mini',
+      );
+      expect(p3.chatCompletionsUrl, 'https://proxy.example.com/v1/chat/completions');
+    });
+  });
+
+  group('PacingEngine', () {
+    test('splits explicit ||| delimiter into bubbles', () {
+      final parts = PacingEngine.splitReply('刚下班吗 ||| 今天辛苦啦 ||| 晚饭想吃点啥');
+      expect(parts, ['刚下班吗', '今天辛苦啦', '晚饭想吃点啥']);
+    });
+
+    test('protects fenced code blocks from being split', () {
+      const raw = '看这段代码：\n```dart\nprint("a ||| b");\n```\n很简单吧';
+      final parts = PacingEngine.splitReply(raw);
+      expect(parts.length, 1);
+      expect(parts.first, contains('```dart'));
+    });
+
+    test('returns single bubble when disabled', () {
+      final parts = PacingEngine.splitReply('第一句 ||| 第二句', enabled: false);
+      expect(parts, ['第一句 ||| 第二句']);
+    });
+
+    test('computes bounded typing delays', () {
+      final d0 = PacingEngine.computeTypingDelay('你好', index: 0);
+      final d1 = PacingEngine.computeTypingDelay('这是一段稍微长一点点的聊天回复内容', index: 1);
+      expect(d0.inMilliseconds, inInclusiveRange(220, 750));
+      expect(d1.inMilliseconds, inInclusiveRange(550, 1900));
+    });
+  });
+
+  group('PromptBuilder', () {
+    test('injects enabled memories only and merges consecutive split bubbles', () {
+      final now = DateTime(2026, 12, 13, 20, 0);
+      final persona = Persona(
+        id: 'p1',
+        name: '林深',
+        tagline: '',
+        systemPrompt: '你是一位温和的朋友。',
+        greeting: '嗨',
+        userNickname: '阿明',
+        humanizedPacing: true,
+        conversationSummary: '上次聊到准备去云南旅行。',
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      final memories = [
+        MemoryItem(
+          id: 'm1',
+          personaId: 'p1',
+          content: '喜欢喝燕麦拿铁',
+          category: '偏好',
+          enabled: true,
+          createdAt: now,
+        ),
+        MemoryItem(
+          id: 'm2',
+          personaId: 'p1',
+          content: '已关闭的记忆',
+          category: '其他',
+          enabled: false,
+          createdAt: now,
+        ),
+      ];
+
+      final history = [
+        ChatMessage(
+          id: 'c1',
+          personaId: 'p1',
+          role: MessageRole.user,
+          content: '我回来了',
+          createdAt: now,
+        ),
+        ChatMessage(
+          id: 'c2',
+          personaId: 'p1',
+          role: MessageRole.assistant,
+          content: '欢迎回来',
+          createdAt: now,
+        ),
+        ChatMessage(
+          id: 'c3',
+          personaId: 'p1',
+          role: MessageRole.assistant,
+          content: '今天累不累',
+          createdAt: now,
+        ),
+        ChatMessage(
+          id: 'c4',
+          personaId: 'p1',
+          role: MessageRole.assistant,
+          content: '网络报错',
+          createdAt: now,
+          isError: true,
+        ),
+      ];
+
+      final req = PromptBuilder.buildRequestMessages(
+        persona: persona,
+        memories: memories,
+        history: history,
+        contextLimit: 20,
+        now: now,
+      );
+
+      expect(req.first['role'], 'system');
+      expect(req.first['content'], contains('喜欢喝燕麦拿铁'));
+      expect(req.first['content'], isNot(contains('已关闭的记忆')));
+      expect(req.first['content'], contains('云南旅行'));
+      expect(req.first['content'], contains('阿明'));
+      expect(req.first['content'], contains(PromptBuilder.splitDelimiter));
+
+      // User + merged assistant turn (error message skipped)
+      expect(req.length, 3);
+      expect(req[1]['role'], 'user');
+      expect(req[2]['role'], 'assistant');
+      expect(req[2]['content'], '欢迎回来 ||| 今天累不累');
+    });
+  });
+
+  group('MemoryExtractor parsing & dedup', () {
+    test('parses fenced JSON, normalizes category, and deduplicates', () {
+      final extractor = MemoryExtractor(OpenAiChatService());
+      final existing = [
+        MemoryItem(
+          id: 'e1',
+          personaId: 'p1',
+          content: '喜欢喝冰美式',
+          category: '偏好',
+          createdAt: DateTime(2026, 1, 1),
+        ),
+      ];
+
+      const raw = '''
+好的，这是整理结果：
+```json
+{
+  "memories": [
+    {"category": "偏好", "content": "喜欢喝冰美式！"},
+    {"category": "约定", "content": "周末一起看新上映的电影"},
+    {"category": "未知分类", "content": "养了一只橘猫叫年糕"}
+  ],
+  "summary": "聊了周末计划和家里的橘猫年糕。"
+}
+```
+''';
+
+      final result = extractor.parseExtractionResponse(
+        raw: raw,
+        personaId: 'p1',
+        existingMemories: existing,
+      );
+
+      expect(result.newMemories.length, 2);
+      expect(result.newMemories[0].category, '约定');
+      expect(result.newMemories[0].content, '周末一起看新上映的电影');
+      expect(result.newMemories[1].category, '其他');
+      expect(result.newMemories[1].content, '养了一只橘猫叫年糕');
+      expect(result.updatedSummary, '聊了周末计划和家里的橘猫年糕。');
+    });
+  });
+
+  group('OpenAiChatService pure-chat contract', () {
+    test('sends pure chat payload without tools and streams SSE chunks', () async {
+      Map<String, dynamic>? capturedBody;
+
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        final rawBody = await bodyStream.bytesToString();
+        capturedBody = jsonDecode(rawBody) as Map<String, dynamic>;
+
+        const sse =
+            'data: {"choices":[{"delta":{"content":"你好"}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":"呀！"}}]}\n\n'
+            'data: [DONE]\n\n';
+        return http.StreamedResponse(
+          Stream.value(utf8.encode(sse)),
+          200,
+          headers: {'content-type': 'text/event-stream'},
+        );
+      });
+
+      final service = OpenAiChatService(client: mockClient);
+      const provider = ApiProviderConfig(
+        id: 'p1',
+        name: 'Test',
+        baseUrl: 'https://api.example.com',
+        apiKey: 'sk-test',
+        model: 'test-model',
+      );
+
+      final chunks = await service
+          .streamChatCompletion(
+            provider: provider,
+            messages: const [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          )
+          .toList();
+
+      expect(chunks.join(), '你好呀！');
+      expect(capturedBody, isNotNull);
+      expect(capturedBody!.containsKey('tools'), isFalse);
+      expect(capturedBody!.containsKey('functions'), isFalse);
+      expect(capturedBody!['stream'], isTrue);
+    });
+  });
+
+  group('LocalStore SQLite & Backup round-trip', () {
+    late DatabaseHelper dbHelper;
+    late LocalStore store;
+
+    setUp(() {
+      DatabaseHelper.ensurePlatformInitialized();
+      dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+      store = LocalStore(dbHelper);
+    });
+
+    tearDown(() async {
+      await dbHelper.close();
+    });
+
+    test('exports without API keys by default and restores cleanly', () async {
+      await store.seedDefaultsIfEmpty();
+      const api = ApiProviderConfig(
+        id: 'api-1',
+        name: 'Secret Provider',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-super-secret',
+        model: 'gpt-4o-mini',
+      );
+      await store.upsertProvider(api);
+
+      final personas = await store.getPersonas();
+      expect(personas.length, 2);
+
+      final mem = MemoryItem(
+        id: 'mem-1',
+        personaId: personas.first.id,
+        content: '正在开发 A Friend',
+        category: '经历',
+        createdAt: DateTime.now(),
+      );
+      await store.upsertMemory(mem);
+
+      // Export without providers
+      final safeBackup = await store.exportBackup(includeProviders: false);
+      expect(safeBackup.providers, isEmpty);
+      expect(safeBackup.memories.length, 1);
+
+      final rawJson = safeBackup.toPrettyJson();
+      expect(rawJson, isNot(contains('sk-super-secret')));
+
+      // Parse back and replace-restore into a fresh DB
+      final parsed = BackupBundle.fromJsonString(rawJson);
+      final importRes = await store.importBackup(
+        parsed,
+        mode: ImportMode.replace,
+        importProviders: false,
+      );
+      expect(importRes.personasCount, 2);
+      expect(importRes.memoriesCount, 1);
+      // Existing local provider remains untouched when importProviders is false
+      expect((await store.getProviders()).length, 1);
+    });
+  });
+}

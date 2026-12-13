@@ -1,0 +1,46 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import 'app/app_state.dart';
+import 'app/theme.dart';
+import 'data/db/database_helper.dart';
+import 'data/repositories/local_store.dart';
+import 'services/openai_chat_service.dart';
+import 'ui/screens/home_screen.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  DatabaseHelper.ensurePlatformInitialized();
+
+  final dbHelper = DatabaseHelper();
+  final store = LocalStore(dbHelper);
+  final chatService = OpenAiChatService();
+
+  runApp(
+    ChangeNotifierProvider(
+      create: (_) => AppState(
+        store: store,
+        chatService: chatService,
+      )..initialize(),
+      child: const AFriendApp(),
+    ),
+  );
+}
+
+class AFriendApp extends StatelessWidget {
+  const AFriendApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final themeMode = context.select<AppState, ThemeMode>((s) => s.themeMode);
+
+    return MaterialApp(
+      title: 'A Friend',
+      debugShowCheckedModeBanner: false,
+      themeMode: themeMode,
+      theme: AppTheme.build(Brightness.light),
+      darkTheme: AppTheme.build(Brightness.dark),
+      home: const HomeScreen(),
+    );
+  }
+}
