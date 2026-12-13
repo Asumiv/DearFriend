@@ -3,6 +3,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
 import '../../data/models/persona.dart';
@@ -40,7 +41,7 @@ class TimeDivider extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
-              formatFriendly(timestamp),
+              context.l10n.formatFriendlyTime(timestamp),
               style: CladeFonts.mono(
                 context,
                 size: 11,
@@ -83,7 +84,11 @@ class _MessageBubbleState extends State<MessageBubble> {
 
   void _copyContent() {
     Clipboard.setData(ClipboardData(text: widget.message.content));
-    showCladeToast(context, '已复制到剪贴板', duration: const Duration(seconds: 1));
+    showCladeToast(
+      context,
+      context.l10n.copiedToClipboard,
+      duration: const Duration(seconds: 1),
+    );
   }
 
   void _showMobileActions() {
@@ -113,7 +118,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  TimeDivider.formatFriendly(widget.message.createdAt),
+                  ctx.l10n.formatFriendlyTime(widget.message.createdAt),
                   style: CladeFonts.mono(ctx, size: 11.5, color: warm.mutedSoft),
                 ),
                 const SizedBox(height: 10),
@@ -122,7 +127,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                     CladeSetRow(
                       leading: Icon(Icons.copy_rounded,
                           size: 18, color: warm.muted),
-                      title: '复制内容',
+                      title: ctx.l10n.copyContent,
                       onTap: () {
                         Navigator.pop(ctx);
                         _copyContent();
@@ -132,7 +137,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                       CladeSetRow(
                         leading: Icon(Icons.refresh_rounded,
                             size: 18, color: warm.muted),
-                        title: '重新生成回复',
+                        title: ctx.l10n.regenerateReply,
                         onTap: () {
                           Navigator.pop(ctx);
                           widget.onRegenerate!();
@@ -142,7 +147,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                       CladeSetRow(
                         leading: Icon(Icons.delete_outline_rounded,
                             size: 18, color: warm.danger),
-                        title: '删除此条消息',
+                        title: ctx.l10n.deleteMessage,
                         onTap: () {
                           Navigator.pop(ctx);
                           widget.onDelete!();
@@ -326,19 +331,19 @@ class _MessageBubbleState extends State<MessageBubble> {
               const SizedBox(width: 6),
               _TinyActionButton(
                 icon: Icons.copy_rounded,
-                tooltip: '复制',
+                tooltip: context.l10n.copy,
                 onTap: _copyContent,
               ),
               if (widget.isLastAssistant && widget.onRegenerate != null)
                 _TinyActionButton(
                   icon: Icons.refresh_rounded,
-                  tooltip: '重新生成',
+                  tooltip: context.l10n.regenerate,
                   onTap: widget.onRegenerate!,
                 ),
               if (widget.onDelete != null)
                 _TinyActionButton(
                   icon: Icons.delete_outline_rounded,
-                  tooltip: '删除',
+                  tooltip: context.l10n.delete,
                   color: warm.danger,
                   onTap: widget.onDelete!,
                 ),

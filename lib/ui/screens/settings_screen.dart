@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/api_provider.dart';
@@ -21,6 +22,7 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     return Scaffold(
       backgroundColor: warm.canvas,
       body: SafeArea(
@@ -37,12 +39,12 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   CladeCircleButton(
                     icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
+                    tooltip: l10n.back,
                     onTap: () => Navigator.of(context).pop(),
                   ),
                   const SizedBox(width: 12),
                   Text(
-                    '全局设置',
+                    l10n.paletteSettingsTitle,
                     style: CladeFonts.serif(context, size: 19),
                   ),
                 ],
@@ -56,7 +58,7 @@ class SettingsScreen extends StatelessWidget {
   }
 }
 
-enum _SettingsSection { providers, appearance, memory, backup }
+enum _SettingsSection { providers, appearance, language, memory, backup }
 
 /// Embeddable Clade `.settings-shell` settings workspace.
 class SettingsView extends StatefulWidget {
@@ -71,6 +73,7 @@ class _SettingsViewState extends State<SettingsView> {
   final _sectionKeys = {
     _SettingsSection.providers: GlobalKey(),
     _SettingsSection.appearance: GlobalKey(),
+    _SettingsSection.language: GlobalKey(),
     _SettingsSection.memory: GlobalKey(),
     _SettingsSection.backup: GlobalKey(),
   };
@@ -97,40 +100,45 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   Future<void> _openProviderEditor({ApiProviderConfig? existing}) async {
+    final l10n = context.l10n;
     await showCladeModal<void>(
       context: context,
-      title: existing == null ? '添加 OpenAI 兼容 API' : '编辑 API 配置',
-      subtitle: '所有密钥仅安全存储于本机系统凭证库',
+      title: existing == null
+          ? l10n.addProviderModalTitle
+          : l10n.editProviderModalTitle,
+      subtitle: l10n.providerModalSub,
       maxWidth: 540,
       bodyBuilder: (_) => _ProviderEditorForm(existing: existing),
     );
   }
 
   Future<void> _exportBackup() async {
+    final l10n = context.l10n;
     var includeProviders = false;
     final confirmed = await showCladeModal<bool>(
       context: context,
-      title: '导出本地数据备份',
-      subtitle: '方便在 Windows 桌面端与 Android 之间迁移',
+      title: l10n.exportModalTitle,
+      subtitle: l10n.exportModalSub,
       maxWidth: 460,
       bodyBuilder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             final warm = ctx.warm;
+            final t = ctx.l10n;
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '将所有朋友人设、聊天记录和长期记忆打包为一个 JSON 文件。',
+                  t.exportModalDesc,
                   style: TextStyle(color: warm.body, fontSize: 13.5, height: 1.55),
                 ),
                 const SizedBox(height: 14),
                 CladeSetCard(
                   children: [
                     CladeSetRow(
-                      title: '同时导出 API 配置与 Key',
-                      subtitle: '默认关闭，避免误将密钥分享给他人',
+                      title: t.includeProvidersTitle,
+                      subtitle: t.includeProvidersSub,
                       trailing: CladeSwitch(
                         value: includeProviders,
                         onChanged: (v) =>
@@ -147,11 +155,11 @@ class _SettingsViewState extends State<SettingsView> {
       actionsBuilder: (ctx) => [
         TextButton(
           onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('取消'),
+          child: Text(ctx.l10n.cancel),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('选择保存位置'),
+          child: Text(ctx.l10n.chooseSaveLocation),
         ),
       ],
     );
@@ -168,7 +176,7 @@ class _SettingsViewState extends State<SettingsView> {
           'dear_friend_backup_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.json';
 
       final savedUri = await FilePicker.saveFile(
-        dialogTitle: '导出 DearFriend 备份',
+        dialogTitle: l10n.exportDialogTitle,
         fileName: fileName,
         mimeType: 'application/json',
         bytes: bytes,
@@ -179,16 +187,21 @@ class _SettingsViewState extends State<SettingsView> {
       if (savedUri != null) {
         showCladeToast(
           context,
-          '导出成功（${bundle.personas.length} 位朋友 · ${bundle.messages.length} 条消息 · ${bundle.memories.length} 条记忆）',
+          l10n.exportSuccessToast(
+            bundle.personas.length,
+            bundle.messages.length,
+            bundle.memories.length,
+          ),
         );
       }
     } catch (e) {
       if (!mounted) return;
-      showCladeToast(context, '导出失败：$e', isError: true);
+      showCladeToast(context, l10n.exportFailToast(e), isError: true);
     }
   }
 
   Future<void> _importBackup() async {
+    final l10n = context.l10n;
     try {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
@@ -206,14 +219,18 @@ class _SettingsViewState extends State<SettingsView> {
 
       final confirmed = await showCladeModal<bool>(
         context: context,
-        title: '确认导入备份',
-        subtitle:
-            '${bundle.personas.length} 位朋友 · ${bundle.messages.length} 条消息 · ${bundle.memories.length} 条记忆'
-            '${bundle.providers.isNotEmpty ? ' · ${bundle.providers.length} 个 API' : ''}',
+        title: l10n.importModalTitle,
+        subtitle: l10n.importModalSummary(
+          bundle.personas.length,
+          bundle.messages.length,
+          bundle.memories.length,
+          bundle.providers.length,
+        ),
         maxWidth: 480,
         bodyBuilder: (ctx) {
           return StatefulBuilder(
             builder: (ctx, setDialogState) {
+              final t = ctx.l10n;
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -222,15 +239,15 @@ class _SettingsViewState extends State<SettingsView> {
                     children: [
                       _ImportModeTile(
                         selected: mode == ImportMode.merge,
-                        title: '合并导入（推荐）',
-                        subtitle: '保留当前已有记录，按 ID 增量合并备份数据',
+                        title: t.importMergeTitle,
+                        subtitle: t.importMergeSub,
                         onTap: () =>
                             setDialogState(() => mode = ImportMode.merge),
                       ),
                       _ImportModeTile(
                         selected: mode == ImportMode.replace,
-                        title: '覆盖恢复',
-                        subtitle: '清空当前所有朋友与聊天记录，完全替换为备份内容',
+                        title: t.importReplaceTitle,
+                        subtitle: t.importReplaceSub,
                         onTap: () =>
                             setDialogState(() => mode = ImportMode.replace),
                       ),
@@ -241,7 +258,7 @@ class _SettingsViewState extends State<SettingsView> {
                     CladeSetCard(
                       children: [
                         CladeSetRow(
-                          title: '同时导入备份里的 API 配置',
+                          title: t.importIncludeProviders,
                           trailing: CladeSwitch(
                             value: importProviders,
                             onChanged: (v) =>
@@ -259,11 +276,11 @@ class _SettingsViewState extends State<SettingsView> {
         actionsBuilder: (ctx) => [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
+            child: Text(ctx.l10n.cancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('开始导入'),
+            child: Text(ctx.l10n.startImport),
           ),
         ],
       );
@@ -278,17 +295,22 @@ class _SettingsViewState extends State<SettingsView> {
       if (!mounted) return;
       showCladeToast(
         context,
-        '导入完成：${res.personasCount} 位朋友，${res.messagesCount} 条消息，${res.memoriesCount} 条记忆',
+        l10n.importSuccessToast(
+          res.personasCount,
+          res.messagesCount,
+          res.memoriesCount,
+        ),
       );
     } catch (e) {
       if (!mounted) return;
-      showCladeToast(context, '导入失败：$e', isError: true);
+      showCladeToast(context, l10n.importFailToast(e), isError: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final state = context.watch<AppState>();
     final isWide = MediaQuery.sizeOf(context).width >= 860;
 
@@ -314,7 +336,7 @@ class _SettingsViewState extends State<SettingsView> {
                     Padding(
                       padding: const EdgeInsets.only(left: 10, bottom: 12),
                       child: Text(
-                        '设置目录',
+                        l10n.settingsDirectory,
                         style: CladeFonts.mono(
                           context,
                           size: 11,
@@ -325,26 +347,32 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                     _SettingsNavItem(
                       icon: Icons.key_outlined,
-                      label: 'API 接口',
+                      label: l10n.settingsNavProviders,
                       badge: '${state.providers.length}',
                       active: _activeSection == _SettingsSection.providers,
                       onTap: () => _jumpToSection(_SettingsSection.providers),
                     ),
                     _SettingsNavItem(
                       icon: Icons.palette_outlined,
-                      label: '外观主题',
+                      label: l10n.settingsNavAppearance,
                       active: _activeSection == _SettingsSection.appearance,
                       onTap: () => _jumpToSection(_SettingsSection.appearance),
                     ),
                     _SettingsNavItem(
+                      icon: Icons.translate_rounded,
+                      label: l10n.settingsNavLanguage,
+                      active: _activeSection == _SettingsSection.language,
+                      onTap: () => _jumpToSection(_SettingsSection.language),
+                    ),
+                    _SettingsNavItem(
                       icon: Icons.auto_awesome_outlined,
-                      label: '长期记忆',
+                      label: l10n.settingsNavMemory,
                       active: _activeSection == _SettingsSection.memory,
                       onTap: () => _jumpToSection(_SettingsSection.memory),
                     ),
                     _SettingsNavItem(
                       icon: Icons.inventory_2_outlined,
-                      label: '本地备份',
+                      label: l10n.settingsNavBackup,
                       active: _activeSection == _SettingsSection.backup,
                       onTap: () => _jumpToSection(_SettingsSection.backup),
                     ),
@@ -363,7 +391,7 @@ class _SettingsViewState extends State<SettingsView> {
                     padding: const EdgeInsets.fromLTRB(28, 28, 28, 72),
                     children: [
                       Text(
-                        '设置',
+                        l10n.settingsHeadline,
                         style: CladeFonts.serif(
                           context,
                           size: 30,
@@ -372,7 +400,7 @@ class _SettingsViewState extends State<SettingsView> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        '配置自带 OpenAI 兼容接口、视觉风格、自动记忆整理与纯本地数据迁移。',
+                        l10n.settingsSubtitle,
                         style: TextStyle(color: warm.muted, fontSize: 13.5),
                       ),
                       const SizedBox(height: 28),
@@ -380,24 +408,24 @@ class _SettingsViewState extends State<SettingsView> {
                       // 1. API Providers (.book-grid / selectable tiles)
                       _SectionHeader(
                         key: _sectionKeys[_SettingsSection.providers],
-                        title: 'API 接口配置',
-                        subtitle: '支持 OpenAI、DeepSeek、OpenRouter、硅基流动及任意兼容中转站',
+                        title: l10n.apiSectionTitle,
+                        subtitle: l10n.apiSectionSub,
                         trailing: FilledButton.icon(
                           onPressed: () => _openProviderEditor(),
                           icon: const Icon(Icons.add_rounded, size: 17),
-                          label: const Text('添加接口'),
+                          label: Text(l10n.addProvider),
                         ),
                       ),
                       const SizedBox(height: 12),
                       if (state.providers.isEmpty)
                         CladeEmptyState(
                           icon: Icons.key_outlined,
-                          title: '尚未添加任何 API 接口',
-                          subtitle: '填入你自己的 Base URL 与 API Key 即可开始对话，所有密钥仅保存在本机。',
+                          title: l10n.noProvidersTitle,
+                          subtitle: l10n.noProvidersSub,
                           action: FilledButton.icon(
                             onPressed: () => _openProviderEditor(),
                             icon: const Icon(Icons.add_rounded, size: 17),
-                            label: const Text('添加第一个接口'),
+                            label: Text(l10n.addFirstProvider),
                           ),
                         )
                       else
@@ -432,8 +460,8 @@ class _SettingsViewState extends State<SettingsView> {
                                   width: cardWidth,
                                   child: CladeDashedCardButton(
                                     icon: Icons.add_rounded,
-                                    label: '新增接口',
-                                    subtitle: 'OpenAI 兼容协议',
+                                    label: l10n.addProviderCardTitle,
+                                    subtitle: l10n.addProviderCardSub,
                                     minHeight: 138,
                                     onTap: () => _openProviderEditor(),
                                   ),
@@ -448,8 +476,8 @@ class _SettingsViewState extends State<SettingsView> {
                       // 2. Appearance
                       _SectionHeader(
                         key: _sectionKeys[_SettingsSection.appearance],
-                        title: '外观主题',
-                        subtitle: '暖米白羊皮纸浅色与温润炭黑深色，与顶栏一键切换同步',
+                        title: l10n.appearanceTitle,
+                        subtitle: l10n.appearanceSub,
                       ),
                       const SizedBox(height: 12),
                       CladeSetCard(
@@ -459,20 +487,20 @@ class _SettingsViewState extends State<SettingsView> {
                             expand: true,
                             selected: state.themeMode,
                             onChanged: state.setThemeMode,
-                            items: const [
+                            items: [
                               (
                                 ThemeMode.system,
-                                '跟随系统',
+                                l10n.themeSystem,
                                 Icons.brightness_auto_outlined,
                               ),
                               (
                                 ThemeMode.light,
-                                '暖纸浅色',
+                                l10n.themeLight,
                                 Icons.wb_sunny_outlined,
                               ),
                               (
                                 ThemeMode.dark,
-                                '炭黑暗色',
+                                l10n.themeDark,
                                 Icons.dark_mode_outlined,
                               ),
                             ],
@@ -482,18 +510,43 @@ class _SettingsViewState extends State<SettingsView> {
 
                       const SizedBox(height: 32),
 
-                      // 3. Auto Memory Extraction
+                      // 3. Interface Language (简体中文 / 繁體中文 / English)
+                      _SectionHeader(
+                        key: _sectionKeys[_SettingsSection.language],
+                        title: l10n.languageTitle,
+                        subtitle: l10n.languageSub,
+                      ),
+                      const SizedBox(height: 12),
+                      CladeSetCard(
+                        padding: const EdgeInsets.all(14),
+                        children: [
+                          CladeSegmentedControl<AppLanguage>(
+                            expand: true,
+                            selected: state.language,
+                            onChanged: state.setLanguage,
+                            items: const [
+                              (AppLanguage.zhHans, '简体中文', null),
+                              (AppLanguage.zhHant, '繁體中文', null),
+                              (AppLanguage.en, 'English', null),
+                            ],
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 32),
+
+                      // 4. Auto Memory Extraction
                       _SectionHeader(
                         key: _sectionKeys[_SettingsSection.memory],
-                        title: '长期记忆自动整理',
-                        subtitle: '达到设定对话轮数后在后台静默提炼细节并更新前情摘要',
+                        title: l10n.autoMemoryTitle,
+                        subtitle: l10n.autoMemorySub,
                       ),
                       const SizedBox(height: 12),
                       CladeSetCard(
                         children: [
                           CladeSetRow(
-                            title: '定时静默提炼长期记忆',
-                            subtitle: '不打扰正常聊天，提炼结果可在「记忆」页随时审核与开关',
+                            title: l10n.autoMemoryToggleTitle,
+                            subtitle: l10n.autoMemoryToggleSub,
                             trailing: CladeSwitch(
                               value: state.autoMemoryEnabled,
                               onChanged: (v) => state.setAutoMemorySettings(
@@ -509,7 +562,7 @@ class _SettingsViewState extends State<SettingsView> {
                               child: Row(
                                 children: [
                                   Text(
-                                    '触发间隔',
+                                    l10n.triggerInterval,
                                     style: TextStyle(
                                       color: warm.ink,
                                       fontSize: 13.5,
@@ -518,7 +571,8 @@ class _SettingsViewState extends State<SettingsView> {
                                   ),
                                   const SizedBox(width: 10),
                                   CladeMonoTag(
-                                    label: '每 ${state.autoMemoryInterval} 轮',
+                                    label:
+                                        l10n.everyNTurns(state.autoMemoryInterval),
                                     highlight: true,
                                   ),
                                   const SizedBox(width: 10),
@@ -543,11 +597,11 @@ class _SettingsViewState extends State<SettingsView> {
 
                       const SizedBox(height: 32),
 
-                      // 4. Local Backup
+                      // 5. Local Backup
                       _SectionHeader(
                         key: _sectionKeys[_SettingsSection.backup],
-                        title: '纯本地存储与迁移',
-                        subtitle: '所有对话与记忆仅存于本机 SQLite，无云端账号依赖',
+                        title: l10n.backupTitle,
+                        subtitle: l10n.backupSub,
                       ),
                       const SizedBox(height: 12),
                       CladeSetCard(
@@ -558,8 +612,8 @@ class _SettingsViewState extends State<SettingsView> {
                               size: 19,
                               color: warm.primary,
                             ),
-                            title: '导出 JSON 备份',
-                            subtitle: '打包所有人设、聊天记录和长期记忆（默认不含 API Key）',
+                            title: l10n.exportBackupTitle,
+                            subtitle: l10n.exportBackupSub,
                             trailing: Icon(
                               Icons.chevron_right_rounded,
                               size: 18,
@@ -573,8 +627,8 @@ class _SettingsViewState extends State<SettingsView> {
                               size: 19,
                               color: warm.primary,
                             ),
-                            title: '从 JSON 导入恢复',
-                            subtitle: '支持与现有数据增量合并或整库覆盖恢复',
+                            title: l10n.importBackupTitle,
+                            subtitle: l10n.importBackupSub,
                             trailing: Icon(
                               Icons.chevron_right_rounded,
                               size: 18,
@@ -746,6 +800,7 @@ class _ProviderBookCardState extends State<_ProviderBookCard> {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -795,7 +850,7 @@ class _ProviderBookCardState extends State<_ProviderBookCard> {
                         ),
                       ),
                       if (widget.isDefault)
-                        const CladePillBadge(label: '默认', accent: true),
+                        CladePillBadge(label: l10n.defaultBadge, accent: true),
                     ],
                   ),
                   const SizedBox(height: 8),
@@ -823,7 +878,7 @@ class _ProviderBookCardState extends State<_ProviderBookCard> {
                   const SizedBox(width: 8),
                   CladeCircleButton(
                     icon: Icons.edit_outlined,
-                    tooltip: '编辑',
+                    tooltip: l10n.edit,
                     size: 28,
                     iconSize: 14,
                     onTap: widget.onEdit,
@@ -831,7 +886,7 @@ class _ProviderBookCardState extends State<_ProviderBookCard> {
                   const SizedBox(width: 6),
                   CladeCircleButton(
                     icon: Icons.delete_outline_rounded,
-                    tooltip: '删除',
+                    tooltip: l10n.delete,
                     size: 28,
                     iconSize: 14,
                     danger: true,
@@ -945,7 +1000,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   ApiProviderConfig _draft() {
     return ApiProviderConfig(
       id: widget.existing?.id ?? _uuid.v4(),
-      name: _nameCtrl.text.trim().isEmpty ? '自定义 API' : _nameCtrl.text.trim(),
+      name: _nameCtrl.text.trim().isEmpty ? 'Custom API' : _nameCtrl.text.trim(),
       baseUrl: _baseUrlCtrl.text.trim(),
       apiKey: _apiKeyCtrl.text.trim(),
       model: _modelCtrl.text.trim(),
@@ -957,6 +1012,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   }
 
   Future<void> _fetchModels() async {
+    final l10n = context.l10n;
     setState(() {
       _loadingModels = true;
       _testMessage = null;
@@ -970,7 +1026,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
           _modelCtrl.text = models.first;
         }
         _testSuccess = true;
-        _testMessage = '已获取 ${models.length} 个可用模型';
+        _testMessage = l10n.fetchedModelsToast(models.length);
       });
     } catch (e) {
       if (!mounted) return;
@@ -999,9 +1055,10 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+    final l10n = context.l10n;
     await context.read<AppState>().saveProvider(_draft());
     if (mounted) {
-      showCladeToast(context, 'API 配置已保存');
+      showCladeToast(context, l10n.providerSavedToast);
       Navigator.pop(context);
     }
   }
@@ -1009,6 +1066,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     return Form(
       key: _formKey,
       child: Column(
@@ -1017,7 +1075,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
         children: [
           if (widget.existing == null) ...[
             Text(
-              '常用预设（点击快速填充）',
+              l10n.presetsHint,
               style: TextStyle(color: warm.muted, fontSize: 12),
             ),
             const SizedBox(height: 8),
@@ -1041,12 +1099,12 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
           ],
           TextFormField(
             controller: _nameCtrl,
-            decoration: const InputDecoration(
-              labelText: '配置名称 *',
-              hintText: '例如：DeepSeek / 我的中转站',
+            decoration: InputDecoration(
+              labelText: l10n.providerNameLabel,
+              hintText: l10n.providerNameHint,
             ),
             validator: (v) =>
-                (v == null || v.trim().isEmpty) ? '请输入配置名称' : null,
+                (v == null || v.trim().isEmpty) ? l10n.providerNameRequired : null,
           ),
           const SizedBox(height: 12),
           TextFormField(
@@ -1057,7 +1115,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
               hintText: 'https://api.openai.com/v1',
             ),
             validator: (v) =>
-                (v == null || v.trim().isEmpty) ? '请输入 Base URL' : null,
+                (v == null || v.trim().isEmpty) ? l10n.baseUrlRequired : null,
           ),
           const SizedBox(height: 12),
           TextFormField(
@@ -1087,12 +1145,12 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
                 child: TextFormField(
                   controller: _modelCtrl,
                   style: CladeFonts.mono(context, size: 13, color: warm.ink),
-                  decoration: const InputDecoration(
-                    labelText: '模型名称 (Model ID) *',
-                    hintText: '例如：deepseek-chat / gpt-4o-mini',
+                  decoration: InputDecoration(
+                    labelText: l10n.modelIdLabel,
+                    hintText: l10n.modelIdHint,
                   ),
                   validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? '请输入模型名称' : null,
+                      (v == null || v.trim().isEmpty) ? l10n.modelIdRequired : null,
                 ),
               ),
               const SizedBox(width: 8),
@@ -1109,7 +1167,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
                             color: warm.primary,
                           ),
                         )
-                      : const Text('拉取模型'),
+                      : Text(l10n.fetchModels),
                 ),
               ),
             ],
@@ -1122,8 +1180,8 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
                   : null,
               isExpanded: true,
               dropdownColor: warm.canvas,
-              decoration: const InputDecoration(
-                labelText: '从拉取到的模型中选择',
+              decoration: InputDecoration(
+                labelText: l10n.pickFetchedModel,
                 isDense: true,
               ),
               items: _fetchedModels
@@ -1170,11 +1228,11 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
               SizedBox(
                 width: 132,
                 child: Text(
-                  '携带上下文条数',
+                  l10n.contextLimitLabel,
                   style: TextStyle(color: warm.muted, fontSize: 13),
                 ),
               ),
-              CladeMonoTag(label: '$_contextLimit 条'),
+              CladeMonoTag(label: l10n.contextLimitValue(_contextLimit)),
               Expanded(
                 child: Slider(
                   value: _contextLimit.toDouble(),
@@ -1217,17 +1275,19 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
             children: [
               OutlinedButton(
                 onPressed: _testing ? null : _testConnection,
-                child: Text(_testing ? '测试中…' : '测试连接'),
+                child: Text(
+                  _testing ? l10n.testingConnection : l10n.testConnection,
+                ),
               ),
               const Spacer(),
               TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: const Text('取消'),
+                child: Text(l10n.cancel),
               ),
               const SizedBox(width: 8),
               FilledButton(
                 onPressed: _save,
-                child: const Text('保存配置'),
+                child: Text(l10n.saveConfig),
               ),
             ],
           ),

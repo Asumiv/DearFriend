@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dear_friend/app/app_l10n.dart';
 import 'package:dear_friend/app/app_state.dart';
 import 'package:dear_friend/app/theme.dart';
 import 'package:dear_friend/data/db/database_helper.dart';
@@ -500,6 +501,83 @@ void main() {
       await tester.tap(find.text('朋友'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('新建一位朋友'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      state.dispose();
+      await tester.runAsync(() => dbHelper.close());
+    });
+
+    testWidgets('switches language live between zh-Hans, zh-Hant, and English in Settings',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      DatabaseHelper.ensurePlatformInitialized();
+      late DatabaseHelper dbHelper;
+      late AppState state;
+
+      await tester.runAsync(() async {
+        dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+        final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+        state = AppState(
+          store: store,
+          chatService: OpenAiChatService(),
+        );
+        await state.initialize();
+      });
+
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: Consumer<AppState>(
+            builder: (context, s, _) => AppL10nScope(
+              l10n: AppL10n.of(s.language),
+              child: MaterialApp(
+                locale: s.language.locale,
+                theme: AppTheme.build(Brightness.light),
+                home: const HomeScreen(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Navigate to Settings
+      await tester.tap(find.text('设置'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('简体中文'), findsOneWidget);
+      expect(find.text('繁體中文'), findsOneWidget);
+      expect(find.text('English'), findsOneWidget);
+
+      // Switch to Traditional Chinese
+      await tester.ensureVisible(find.text('繁體中文'));
+      await tester.tap(find.text('繁體中文'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(state.language, AppLanguage.zhHant);
+      expect(find.text('對話'), findsOneWidget);
+      expect(find.text('記憶'), findsOneWidget);
+      expect(find.text('外觀主題'), findsWidgets);
+
+      // Switch to English
+      await tester.ensureVisible(find.text('English'));
+      await tester.tap(find.text('English'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(state.language, AppLanguage.en);
+      expect(find.text('Chat'), findsOneWidget);
+      expect(find.text('Friends'), findsOneWidget);
+      expect(find.text('Memory'), findsOneWidget);
+      expect(find.text('Appearance'), findsWidgets);
+
+      // Verify persistence in SharedPreferences
+      final savedCode = await tester.runAsync(() async {
+        final prefs = await SharedPreferences.getInstance();
+        return prefs.getString('app_language');
+      });
+      expect(savedCode, 'en');
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

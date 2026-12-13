@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/memory_item.dart';
@@ -17,6 +18,7 @@ class MemoryScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final persona = context.watch<AppState>().activePersona;
     return Scaffold(
       backgroundColor: warm.canvas,
@@ -34,12 +36,14 @@ class MemoryScreen extends StatelessWidget {
                 children: [
                   CladeCircleButton(
                     icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
+                    tooltip: l10n.back,
                     onTap: () => Navigator.of(context).pop(),
                   ),
                   const SizedBox(width: 12),
                   Text(
-                    persona != null ? '${persona.name} 的长期记忆' : '长期记忆',
+                    persona != null
+                        ? l10n.memoryScreenTitle(persona.name)
+                        : l10n.paletteMemoryTitle,
                     style: CladeFonts.serif(context, size: 19),
                   ),
                 ],
@@ -67,21 +71,20 @@ class MemoryView extends StatefulWidget {
 }
 
 class _MemoryViewState extends State<MemoryView> {
+  static const _allKey = '__all__';
   final _uuid = const Uuid();
-  String _selectedCategory = '全部';
+  String _selectedCategory = _allKey;
 
   Future<void> _triggerExtract() async {
     final state = context.read<AppState>();
+    final l10n = context.l10n;
     try {
       final added = await state.extractMemoriesNow(silent: false);
       if (!mounted) return;
-      showCladeToast(
-        context,
-        added > 0 ? '整理完成，新增了 $added 条长期记忆' : '整理完成，最近对话中暂无需要新增的记忆',
-      );
+      showCladeToast(context, l10n.extractSuccessToast(added));
     } catch (e) {
       if (!mounted) return;
-      showCladeToast(context, '整理记忆失败：$e', isError: true);
+      showCladeToast(context, l10n.extractFailToast(e), isError: true);
     }
   }
 
@@ -89,25 +92,27 @@ class _MemoryViewState extends State<MemoryView> {
     final state = context.read<AppState>();
     final persona = state.activePersona;
     if (persona == null) return;
+    final l10n = context.l10n;
 
     final contentCtrl = TextEditingController(text: existing?.content ?? '');
     var selectedCategory = existing?.category ?? MemoryItem.categories.first;
 
     final saved = await showCladeModal<bool>(
       context: context,
-      title: existing == null ? '新增长期记忆' : '编辑记忆',
-      subtitle: '仅对「${persona.name}」生效，可随时开关或修改',
+      title: existing == null ? l10n.addMemoryTitle : l10n.editMemoryTitle,
+      subtitle: l10n.memoryModalSub(persona.name),
       maxWidth: 480,
       bodyBuilder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             final warm = ctx.warm;
+            final t = ctx.l10n;
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '分类标签',
+                  t.categoryLabel,
                   style: TextStyle(
                     color: warm.muted,
                     fontSize: 12.5,
@@ -140,7 +145,7 @@ class _MemoryViewState extends State<MemoryView> {
                             ),
                           ),
                           child: Text(
-                            cat,
+                            t.categoryDisplay(cat),
                             style: TextStyle(
                               color: active ? warm.primary : warm.muted,
                               fontSize: 12.5,
@@ -159,9 +164,9 @@ class _MemoryViewState extends State<MemoryView> {
                   minLines: 3,
                   maxLines: 6,
                   autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: '记忆内容',
-                    hintText: '例如：喜欢喝冰美式、最近在准备考研…',
+                  decoration: InputDecoration(
+                    labelText: t.memoryContentLabel,
+                    hintText: t.memoryContentHint,
                     alignLabelWithHint: true,
                   ),
                 ),
@@ -173,11 +178,11 @@ class _MemoryViewState extends State<MemoryView> {
       actionsBuilder: (ctx) => [
         TextButton(
           onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('取消'),
+          child: Text(ctx.l10n.cancel),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('保存'),
+          child: Text(ctx.l10n.save),
         ),
       ],
     );
@@ -199,29 +204,30 @@ class _MemoryViewState extends State<MemoryView> {
   }
 
   Future<void> _editSummaryDialog(String currentSummary) async {
+    final l10n = context.l10n;
     final ctrl = TextEditingController(text: currentSummary);
     final saved = await showCladeModal<bool>(
       context: context,
-      title: '编辑前情摘要',
-      subtitle: '轻量化概括你们更早聊过的背景，对话时自动注入上下文',
+      title: l10n.editSummaryTitle,
+      subtitle: l10n.editSummarySub,
       maxWidth: 520,
       bodyBuilder: (ctx) => TextField(
         controller: ctrl,
         minLines: 5,
         maxLines: 9,
         autofocus: true,
-        decoration: const InputDecoration(
-          hintText: '写下你们的重要共同背景，留空则不注入…',
+        decoration: InputDecoration(
+          hintText: ctx.l10n.editSummaryHint,
         ),
       ),
       actionsBuilder: (ctx) => [
         TextButton(
           onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('取消'),
+          child: Text(ctx.l10n.cancel),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('保存摘要'),
+          child: Text(ctx.l10n.saveSummary),
         ),
       ],
     );
@@ -229,32 +235,33 @@ class _MemoryViewState extends State<MemoryView> {
     ctrl.dispose();
     if (saved == true && mounted) {
       await context.read<AppState>().updateConversationSummary(text);
-      if (mounted) showCladeToast(context, '前情摘要已更新');
+      if (mounted) showCladeToast(context, l10n.summaryUpdatedToast);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final state = context.watch<AppState>();
     final persona = state.activePersona;
     final allMemories = state.memories;
 
     if (persona == null) {
-      return const Center(
+      return Center(
         child: Padding(
-          padding: EdgeInsets.all(24),
+          padding: const EdgeInsets.all(24),
           child: CladeEmptyState(
             icon: Icons.bookmark_border_rounded,
-            title: '还没有选择朋友角色',
-            subtitle: '请先在「朋友」页创建或选择一位聊天伙伴。',
+            title: l10n.noPersonaSelected,
+            subtitle: l10n.noPersonaSelectedSub,
           ),
         ),
       );
     }
 
     final enabledCount = allMemories.where((m) => m.enabled).length;
-    final filtered = _selectedCategory == '全部'
+    final filtered = _selectedCategory == _allKey
         ? allMemories
         : allMemories.where((m) => m.category == _selectedCategory).toList();
 
@@ -285,7 +292,7 @@ class _MemoryViewState extends State<MemoryView> {
                             PersonaAvatar(persona: persona, size: 32),
                             const SizedBox(width: 10),
                             Text(
-                              '${persona.name} 的长期记忆',
+                              l10n.memoryScreenTitle(persona.name),
                               style: CladeFonts.serif(
                                 context,
                                 size: 28,
@@ -296,7 +303,7 @@ class _MemoryViewState extends State<MemoryView> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '每条记忆完全透明、按角色隔离，你可以随时编辑、关闭或让模型静默整理。',
+                          l10n.memorySubtitle,
                           style: TextStyle(color: warm.muted, fontSize: 13.5),
                         ),
                       ],
@@ -323,13 +330,15 @@ class _MemoryViewState extends State<MemoryView> {
                                   color: warm.primary,
                                 ),
                           label: Text(
-                            state.isExtractingMemory ? '整理中…' : '提炼最近对话',
+                            state.isExtractingMemory
+                                ? l10n.extracting
+                                : l10n.extractRecent,
                           ),
                         ),
                         FilledButton.icon(
                           onPressed: () => _openMemoryDialog(),
                           icon: const Icon(Icons.add_rounded, size: 17),
-                          label: const Text('手动添加'),
+                          label: Text(l10n.addManually),
                         ),
                       ],
                     ),
@@ -350,7 +359,7 @@ class _MemoryViewState extends State<MemoryView> {
                             cursor: SystemMouseCursors.click,
                             child: GestureDetector(
                               onTap: () {
-                                setState(() => _selectedCategory = '全部');
+                                setState(() => _selectedCategory = _allKey);
                                 state.selectPersona(p.id);
                               },
                               child: AnimatedContainer(
@@ -419,12 +428,12 @@ class _MemoryViewState extends State<MemoryView> {
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            '对话前情摘要',
+                            l10n.conversationSummary,
                             style: CladeFonts.serif(context, size: 17),
                           ),
                           const SizedBox(width: 8),
                           CladeMonoTag(
-                            label: '已聊 ${persona.turnsSinceMemoryExtract} 轮',
+                            label: l10n.turnsTag(persona.turnsSinceMemoryExtract),
                           ),
                           const Spacer(),
                           OutlinedButton(
@@ -438,14 +447,14 @@ class _MemoryViewState extends State<MemoryView> {
                               ),
                               minimumSize: const Size(0, 30),
                             ),
-                            child: const Text('编辑'),
+                            child: Text(l10n.edit),
                           ),
                         ],
                       ),
                       const SizedBox(height: 10),
                       Text(
                         persona.conversationSummary.trim().isEmpty
-                            ? '暂无摘要。聊天积累设定轮数后会在后台静默更新，也可以随时点击「提炼最近对话」。'
+                            ? l10n.emptySummaryHint
                             : persona.conversationSummary,
                         style: TextStyle(
                           color: persona.conversationSummary.trim().isEmpty
@@ -472,12 +481,15 @@ class _MemoryViewState extends State<MemoryView> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          '关于你的记忆',
+                          l10n.memoriesAboutYou,
                           style: CladeFonts.serif(context, size: 20),
                         ),
                         const SizedBox(width: 10),
                         CladeMonoTag(
-                          label: '$enabledCount / ${allMemories.length} 启用',
+                          label: l10n.enabledRatioTag(
+                            enabledCount,
+                            allMemories.length,
+                          ),
                           highlight: enabledCount > 0,
                         ),
                       ],
@@ -485,13 +497,16 @@ class _MemoryViewState extends State<MemoryView> {
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
-                      children: ['全部', ...MemoryItem.categories].map((cat) {
-                        final count = cat == '全部'
+                      children: [_allKey, ...MemoryItem.categories].map((cat) {
+                        final count = cat == _allKey
                             ? allMemories.length
                             : allMemories
                                 .where((m) => m.category == cat)
                                 .length;
                         final active = _selectedCategory == cat;
+                        final label = cat == _allKey
+                            ? l10n.all
+                            : l10n.categoryDisplay(cat);
                         return MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
@@ -519,7 +534,7 @@ class _MemoryViewState extends State<MemoryView> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    cat,
+                                    label,
                                     style: TextStyle(
                                       color: active ? warm.ink : warm.muted,
                                       fontSize: 12.5,
@@ -557,13 +572,15 @@ class _MemoryViewState extends State<MemoryView> {
                   CladeEmptyState(
                     icon: Icons.bookmark_border_rounded,
                     title: allMemories.isEmpty
-                        ? '还没有记录下长期记忆'
-                        : '「$_selectedCategory」分类下暂无记忆',
-                    subtitle: '每条记忆都完全透明可控，你可以随时手动添加、编辑或关闭。',
+                        ? l10n.noMemoriesTitle
+                        : l10n.noMemoriesInCategory(
+                            l10n.categoryDisplay(_selectedCategory),
+                          ),
+                    subtitle: l10n.noMemoriesSubtitle,
                     action: OutlinedButton.icon(
                       onPressed: () => _openMemoryDialog(),
                       icon: const Icon(Icons.add_rounded, size: 16),
-                      label: const Text('记下第一条'),
+                      label: Text(l10n.addFirstMemory),
                     ),
                   )
                 else
@@ -581,7 +598,7 @@ class _MemoryViewState extends State<MemoryView> {
                                   Row(
                                     children: [
                                       CladePillBadge(
-                                        label: mem.category,
+                                        label: l10n.categoryDisplay(mem.category),
                                         accent: mem.enabled,
                                       ),
                                       const SizedBox(width: 8),
@@ -597,7 +614,7 @@ class _MemoryViewState extends State<MemoryView> {
                                       if (!mem.enabled) ...[
                                         const SizedBox(width: 8),
                                         Text(
-                                          '已停用',
+                                          l10n.disabledBadge,
                                           style: TextStyle(
                                             color: warm.mutedSoft,
                                             fontSize: 11,
@@ -638,7 +655,7 @@ class _MemoryViewState extends State<MemoryView> {
                                   children: [
                                     CladeCircleButton(
                                       icon: Icons.edit_outlined,
-                                      tooltip: '编辑',
+                                      tooltip: l10n.edit,
                                       size: 28,
                                       iconSize: 14,
                                       onTap: () =>
@@ -647,7 +664,7 @@ class _MemoryViewState extends State<MemoryView> {
                                     const SizedBox(width: 6),
                                     CladeCircleButton(
                                       icon: Icons.delete_outline_rounded,
-                                      tooltip: '删除',
+                                      tooltip: l10n.delete,
                                       size: 28,
                                       iconSize: 14,
                                       danger: true,

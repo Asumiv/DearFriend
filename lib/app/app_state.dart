@@ -14,6 +14,7 @@ import '../services/memory_extractor.dart';
 import '../services/openai_chat_service.dart';
 import '../services/pacing_engine.dart';
 import '../services/prompt_builder.dart';
+import 'app_l10n.dart';
 
 class AppState extends ChangeNotifier {
   AppState({
@@ -27,6 +28,7 @@ class AppState extends ChangeNotifier {
   final _uuid = const Uuid();
 
   static const _prefThemeMode = 'theme_mode';
+  static const _prefLanguage = 'app_language';
   static const _prefDefaultProviderId = 'default_provider_id';
   static const _prefActivePersonaId = 'active_persona_id';
   static const _prefAutoMemoryEnabled = 'auto_memory_enabled';
@@ -34,6 +36,7 @@ class AppState extends ChangeNotifier {
 
   bool _initialized = false;
   ThemeMode _themeMode = ThemeMode.system;
+  AppLanguage _language = AppLanguage.zhHans;
   bool _autoMemoryEnabled = true;
   int _autoMemoryInterval = 12;
 
@@ -59,6 +62,7 @@ class AppState extends ChangeNotifier {
   // Getters
   bool get initialized => _initialized;
   ThemeMode get themeMode => _themeMode;
+  AppLanguage get language => _language;
   bool get autoMemoryEnabled => _autoMemoryEnabled;
   int get autoMemoryInterval => _autoMemoryInterval;
 
@@ -114,6 +118,7 @@ class AppState extends ChangeNotifier {
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,
     };
+    _language = AppLanguage.fromCode(prefs.getString(_prefLanguage));
     _defaultProviderId = prefs.getString(_prefDefaultProviderId);
     _activePersonaId = prefs.getString(_prefActivePersonaId);
     _autoMemoryEnabled = prefs.getBool(_prefAutoMemoryEnabled) ?? true;
@@ -170,6 +175,14 @@ class AppState extends ChangeNotifier {
       ThemeMode.system => 'system',
     };
     await prefs.setString(_prefThemeMode, str);
+  }
+
+  Future<void> setLanguage(AppLanguage lang) async {
+    if (_language == lang) return;
+    _language = lang;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefLanguage, lang.code);
   }
 
   Future<void> setAutoMemorySettings({
@@ -410,7 +423,7 @@ class AppState extends ChangeNotifier {
         id: _uuid.v4(),
         personaId: persona.id,
         role: MessageRole.assistant,
-        content: '还没有配置 API 接口，请先点击左下角「设置」添加你的 OpenAI 兼容 API。',
+        content: AppL10n.of(_language).noApiRuntimeError,
         createdAt: DateTime.now(),
         isError: true,
       );
@@ -530,7 +543,7 @@ class AppState extends ChangeNotifier {
         id: _uuid.v4(),
         personaId: persona.id,
         role: MessageRole.assistant,
-        content: '回复失败：$e',
+        content: AppL10n.of(_language).replyFailedPrefix(e),
         createdAt: DateTime.now(),
         groupId: groupId,
         isError: true,
@@ -589,7 +602,7 @@ class AppState extends ChangeNotifier {
     final provider = resolveProviderFor(persona);
     if (provider == null) {
       if (!silent) {
-        throw const OpenAiApiException('请先在设置中配置一个可用的 API 接口');
+        throw OpenAiApiException(AppL10n.of(_language).needApiForMemoryError);
       }
       return 0;
     }

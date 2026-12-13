@@ -1,0 +1,688 @@
+import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import 'app_state.dart';
+
+enum AppLanguage {
+  zhHans('zh_hans', '简体中文', Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans')),
+  zhHant('zh_hant', '繁體中文', Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant')),
+  en('en', 'English', Locale('en'));
+
+  const AppLanguage(this.code, this.nativeLabel, this.locale);
+
+  final String code;
+  final String nativeLabel;
+  final Locale locale;
+
+  static AppLanguage fromCode(String? code) {
+    return switch (code) {
+      'zh_hant' => AppLanguage.zhHant,
+      'en' => AppLanguage.en,
+      _ => AppLanguage.zhHans,
+    };
+  }
+}
+
+/// Lightweight, zero-codegen localization catalog for DearFriend (zh-Hans / zh-Hant / en).
+class AppL10n {
+  const AppL10n(this.language);
+
+  final AppLanguage language;
+
+  static const AppL10n zhHans = AppL10n(AppLanguage.zhHans);
+  static const AppL10n zhHant = AppL10n(AppLanguage.zhHant);
+  static const AppL10n en = AppL10n(AppLanguage.en);
+
+  static AppL10n of(AppLanguage lang) => switch (lang) {
+        AppLanguage.zhHans => zhHans,
+        AppLanguage.zhHant => zhHant,
+        AppLanguage.en => en,
+      };
+
+  String _pick(String hans, String hant, String english) => switch (language) {
+        AppLanguage.zhHans => hans,
+        AppLanguage.zhHant => hant,
+        AppLanguage.en => english,
+      };
+
+  // ---------------------------------------------------------------------------
+  // Common actions
+  // ---------------------------------------------------------------------------
+  String get cancel => _pick('取消', '取消', 'Cancel');
+  String get save => _pick('保存', '儲存', 'Save');
+  String get edit => _pick('编辑', '編輯', 'Edit');
+  String get delete => _pick('删除', '刪除', 'Delete');
+  String get close => _pick('关闭', '關閉', 'Close');
+  String get back => _pick('返回', '返回', 'Back');
+  String get copy => _pick('复制', '複製', 'Copy');
+  String get copiedToClipboard =>
+      _pick('已复制到剪贴板', '已複製到剪貼簿', 'Copied to clipboard');
+  String get all => _pick('全部', '全部', 'All');
+  String get current => _pick('当前', '目前', 'Active');
+  String get defaultBadge => _pick('默认', '預設', 'Default');
+  String get moreActions => _pick('更多操作', '更多操作', 'More actions');
+
+  // ---------------------------------------------------------------------------
+  // Navigation & Masthead
+  // ---------------------------------------------------------------------------
+  String get navChat => _pick('对话', '對話', 'Chat');
+  String get navFriends => _pick('朋友', '朋友', 'Friends');
+  String get navMemory => _pick('记忆', '記憶', 'Memory');
+  String get navSettings => _pick('设置', '設定', 'Settings');
+
+  String get quickJumpHint => _pick('快速跳转…', '快速跳轉…', 'Quick jump…');
+  String get quickSearchTooltip => _pick('快速搜索', '快速搜尋', 'Quick search');
+  String get friendsListTooltip => _pick('朋友列表', '朋友列表', 'Friends list');
+  String get noApiWarningTooltip => _pick(
+        '尚未配置 API 接口，点击前往设置',
+        '尚未設定 API 介面，點擊前往設定',
+        'No API provider configured. Open Settings',
+      );
+  String get switchToLightTooltip =>
+      _pick('切换为暖纸浅色', '切換為暖紙淺色', 'Switch to light theme');
+  String get switchToDarkTooltip =>
+      _pick('切换为炭黑暗色', '切換為炭黑暗色', 'Switch to dark theme');
+  String get collapseSidebarTooltip =>
+      _pick('收起侧栏', '收合側欄', 'Collapse sidebar');
+  String get expandSidebarTooltip =>
+      _pick('展开侧栏', '展開側欄', 'Expand sidebar');
+
+  // ---------------------------------------------------------------------------
+  // Command Palette
+  // ---------------------------------------------------------------------------
+  String get palettePlaceholder => _pick(
+        '搜索朋友、页面或快捷操作…',
+        '搜尋朋友、頁面或快捷操作…',
+        'Search friends, workspaces, or actions…',
+      );
+  String get paletteEmpty =>
+      _pick('没有找到匹配的结果', '沒有找到相符的結果', 'No matching results');
+  String get paletteGroupFriends => _pick('朋友对话', '朋友對話', 'Friends');
+  String get paletteGroupWorkspaces => _pick('工作区', '工作區', 'Workspaces');
+  String get paletteGroupActions => _pick('快捷操作', '快捷操作', 'Quick Actions');
+  String get paletteSwitchChatSub =>
+      _pick('点击切换对话', '點擊切換對話', 'Switch to this conversation');
+  String get paletteChatSub =>
+      _pick('回到当前聊天画布', '回到目前聊天畫布', 'Return to active chat');
+  String get paletteFriendsTitle => _pick('朋友画廊', '朋友畫廊', 'Friends Gallery');
+  String get paletteFriendsSub => _pick(
+        '浏览、编辑或新建朋友角色',
+        '瀏覽、編輯或建立朋友角色',
+        'Browse, edit, or create personas',
+      );
+  String get paletteMemoryTitle => _pick('长期记忆', '長期記憶', 'Long-Term Memory');
+  String get paletteMemorySub => _pick(
+        '查看前情摘要与透明记忆库',
+        '檢視前情摘要與透明記憶庫',
+        'Inspect conversation summary and memories',
+      );
+  String get paletteSettingsTitle => _pick('全局设置', '全域設定', 'Global Settings');
+  String get paletteSettingsSub => _pick(
+        '管理 API 接口、主题、语言与备份',
+        '管理 API 介面、主題、語言與備份',
+        'Configure APIs, theme, language & backups',
+      );
+  String get paletteNewFriendSub => _pick(
+        '自定义人设、头像与节奏',
+        '自訂人設、頭像與節奏',
+        'Customize persona, avatar & pacing',
+      );
+  String get paletteSwitchLightTitle =>
+      _pick('切换到暖纸浅色主题', '切換至暖紙淺色主題', 'Switch to Warm Paper Light');
+  String get paletteSwitchDarkTitle =>
+      _pick('切换到炭黑暗色主题', '切換至炭黑暗色主題', 'Switch to Warm Charcoal Dark');
+  String get paletteThemeToggleSub =>
+      _pick('即时切换全局视觉风格', '即時切換全域視覺風格', 'Toggle color scheme immediately');
+
+  // ---------------------------------------------------------------------------
+  // Chat Workspace & Sidebar
+  // ---------------------------------------------------------------------------
+  String get newFriendTooltip => _pick('新建朋友', '新增朋友', 'New friend');
+  String get unconfiguredApi => _pick('未配置 API', '未設定 API', 'No API configured');
+  String get unconfiguredApiLong =>
+      _pick('未配置 API 接口', '未設定 API 介面', 'No API provider configured');
+  String get tapToConfigureApi =>
+      _pick('点击前往设置配置接口', '點擊前往設定介面', 'Open Settings to configure');
+  String get typingNow => _pick('正在输入中…', '正在輸入中…', 'Typing…');
+  String typingIndicatorText(String name) =>
+      _pick('$name 正在输入…', '$name 正在輸入…', '$name is typing…');
+  String get showImmediately => _pick('立即显示', '立即顯示', 'Show now');
+
+  String memoryBadgeCount(int count) =>
+      _pick('$count 条记忆', '$count 則記憶', '$count memories');
+  String get editPersona => _pick('编辑人设', '編輯人設', 'Edit persona');
+  String get manageLongTermMemory =>
+      _pick('管理长期记忆', '管理長期記憶', 'Manage long-term memory');
+  String get apiAndGlobalSettings =>
+      _pick('API 与全局设置', 'API 與全域設定', 'API & global settings');
+  String get clearChatHistory => _pick('清空聊天记录', '清空聊天紀錄', 'Clear chat history');
+  String apiBannerMessage(String personaName) => _pick(
+        '接入你自己的 OpenAI 兼容 API 后，就可以和 $personaName 开始聊天了。',
+        '接入你自己的 OpenAI 相容 API 後，就可以和 $personaName 開始聊天了。',
+        'Add your OpenAI-compatible API key in Settings to start chatting with $personaName.',
+      );
+  String get goConfigure => _pick('去配置', '去設定', 'Configure');
+
+  String get noPersonaTitle => _pick('还没有朋友角色', '還沒有朋友角色', 'No friends yet');
+  String get noPersonaSubtitle => _pick(
+        '创建你的第一位聊天伙伴，开启一段自然有温度的对话。',
+        '建立你的第一位聊天夥伴，開啟一段自然有溫度的對話。',
+        'Create your first chat companion to start a warm conversation.',
+      );
+  String get createFirstFriend =>
+      _pick('创建第一位朋友', '建立第一位朋友', 'Create first friend');
+
+  String clearChatTitle(String name) =>
+      _pick('清空与「$name」的聊天记录？', '清空與「$name」的聊天紀錄？', 'Clear chat with "$name"?');
+  String get clearChatSubtitle => _pick(
+        '长期记忆库将被完整保留',
+        '長期記憶庫將被完整保留',
+        'Long-term memories will be preserved',
+      );
+  String get clearChatBody => _pick(
+        '这会清除当前的聊天记录和前情摘要，但不会影响你为 TA 保存的长期记忆。',
+        '這會清除目前的聊天紀錄與前情摘要，但不會影響你為 TA 儲存的長期記憶。',
+        'This clears the current messages and conversation summary, while keeping all saved long-term memories intact.',
+      );
+  String get confirmClear => _pick('确认清空', '確認清空', 'Clear chat');
+  String get chatClearedToast => _pick('聊天记录已清空', '聊天紀錄已清空', 'Chat cleared');
+
+  // ---------------------------------------------------------------------------
+  // Composer & Message Bubble
+  // ---------------------------------------------------------------------------
+  String composerHint(String name) =>
+      _pick('和 $name 聊点什么…', '和 $name 聊點什麼…', 'Write to $name…');
+  String get pacingHumanized => _pick('拟人分段', '擬人分段', 'Humanized');
+  String get pacingStream => _pick('流式单段', '串流單段', 'Streaming');
+  String get pacingHumanizedTooltip => _pick(
+        '拟人化分段模式：像真人一样分多条气泡发送（点击切换）',
+        '擬人化分段模式：像真人一樣分多則氣泡發送（點擊切換）',
+        'Humanized pacing: splits replies into natural bubbles (click to toggle)',
+      );
+  String get pacingStreamTooltip => _pick(
+        '标准流式模式：单段实时流式输出（点击切换）',
+        '標準串流模式：單段即時串流輸出（點擊切換）',
+        'Standard streaming: single live-streamed reply (click to toggle)',
+      );
+  String get composerDesktopHint => _pick(
+        'Enter 发送 · Shift+Enter 换行',
+        'Enter 發送 · Shift+Enter 換行',
+        'Enter to send · Shift+Enter for newline',
+      );
+  String get stopGenerating => _pick('停止生成', '停止生成', 'Stop generating');
+  String get sendDesktopTooltip =>
+      _pick('发送 (Enter)', '發送 (Enter)', 'Send (Enter)');
+  String get sendMobileTooltip => _pick('发送', '發送', 'Send');
+
+  String get copyContent => _pick('复制内容', '複製內容', 'Copy message');
+  String get regenerateReply => _pick('重新生成回复', '重新生成回覆', 'Regenerate reply');
+  String get regenerate => _pick('重新生成', '重新生成', 'Regenerate');
+  String get deleteMessage => _pick('删除此条消息', '刪除此則訊息', 'Delete message');
+
+  String formatFriendlyTime(DateTime dt, {DateTime? now}) {
+    final current = now ?? DateTime.now();
+    final today = DateTime(current.year, current.month, current.day);
+    final date = DateTime(dt.year, dt.month, dt.day);
+    final diffDays = today.difference(date).inDays;
+    final hm = DateFormat('HH:mm').format(dt);
+
+    if (language == AppLanguage.en) {
+      if (diffDays == 0) return 'Today $hm';
+      if (diffDays == 1) return 'Yesterday $hm';
+      if (dt.year == current.year) {
+        return DateFormat('MMM d, HH:mm').format(dt);
+      }
+      return DateFormat('yyyy-MM-dd HH:mm').format(dt);
+    }
+
+    if (diffDays == 0) return _pick('今天 $hm', '今天 $hm', 'Today $hm');
+    if (diffDays == 1) return _pick('昨天 $hm', '昨天 $hm', 'Yesterday $hm');
+    if (dt.year == current.year) {
+      return DateFormat('M月d日 HH:mm').format(dt);
+    }
+    return DateFormat('yyyy年M月d日 HH:mm').format(dt);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Friends Gallery
+  // ---------------------------------------------------------------------------
+  List<String> get heroPrompts => switch (language) {
+        AppLanguage.zhHans => const [
+            '今天想和谁聊聊？',
+            '找一位老朋友，慢慢说会儿话。',
+            '把今天的小事，留给懂你的人听。',
+            '不必着急，这里随时有人在。',
+            '挑一位合拍的伙伴，从一句问候开始。',
+          ],
+        AppLanguage.zhHant => const [
+            '今天想和誰聊聊？',
+            '找一位老朋友，慢慢說會兒話。',
+            '把今天的小事，留給懂你的人聽。',
+            '不必著急，這裡隨時有人在。',
+            '挑一位合拍的夥伴，從一句問候開始。',
+          ],
+        AppLanguage.en => const [
+            'Who would you like to talk to today?',
+            'Catch up with an old friend, at your own pace.',
+            'Share the little moments of your day.',
+            'No rush — someone is always here to listen.',
+            'Pick a companion and start with a simple hello.',
+          ],
+      };
+
+  String get friendsGallerySubtitle => _pick(
+        '每位朋友都有独立的人设、聊天节奏、绑定模型与隔离的长期记忆库。',
+        '每位朋友都有獨立的人設、聊天節奏、綁定模型與隔離的長期記憶庫。',
+        'Each friend has an independent persona, reply pacing, model binding, and isolated memory bank.',
+      );
+  String get createNewFriend => _pick('创建新朋友', '建立新朋友', 'New friend');
+  String get newFriendCardTitle => _pick('新建一位朋友', '新增一位朋友', 'Create a friend');
+  String get newFriendCardSubtitle => _pick(
+        '自由设定性格、称呼与开场白',
+        '自由設定性格、稱呼與開場白',
+        'Customize personality, nickname & greeting',
+      );
+  String get unboundApiTag => _pick('未绑定接口', '未綁定介面', 'No API bound');
+  String nicknameTag(String nick) =>
+      _pick('称呼: $nick', '稱呼: $nick', 'Calls you: $nick');
+  String get startChat => _pick('开始对话', '開始對話', 'Start chat');
+
+  // ---------------------------------------------------------------------------
+  // Memory Screen
+  // ---------------------------------------------------------------------------
+  String memoryScreenTitle(String name) =>
+      _pick('$name 的长期记忆', '$name 的長期記憶', "$name's Memories");
+  String get memorySubtitle => _pick(
+        '每条记忆完全透明、按角色隔离，你可以随时编辑、关闭或让模型静默整理。',
+        '每則記憶完全透明、按角色隔離，你可以隨時編輯、關閉或讓模型靜默整理。',
+        'Every memory is transparent and isolated per persona. Edit, toggle, or distill anytime.',
+      );
+  String get extracting => _pick('整理中…', '整理中…', 'Distilling…');
+  String get extractRecent => _pick('提炼最近对话', '提煉最近對話', 'Distill recent chat');
+  String get addManually => _pick('手动添加', '手動新增', 'Add memory');
+  String get noPersonaSelected => _pick('还没有选择朋友角色', '還沒有選擇朋友角色', 'No friend selected');
+  String get noPersonaSelectedSub => _pick(
+        '请先在「朋友」页创建或选择一位聊天伙伴。',
+        '請先在「朋友」頁建立或選擇一位聊天夥伴。',
+        'Create or choose a companion in the Friends tab first.',
+      );
+  String get conversationSummary => _pick('对话前情摘要', '對話前情摘要', 'Conversation Summary');
+  String turnsTag(int turns) =>
+      _pick('已聊 $turns 轮', '已聊 $turns 輪', '$turns turns');
+  String get emptySummaryHint => _pick(
+        '暂无摘要。聊天积累设定轮数后会在后台静默更新，也可以随时点击「提炼最近对话」。',
+        '暫無摘要。聊天累積設定輪數後會在背景靜默更新，也可以隨時點擊「提煉最近對話」。',
+        'No summary yet. It updates silently after the configured turns, or click "Distill recent chat" anytime.',
+      );
+  String get memoriesAboutYou => _pick('关于你的记忆', '關於你的記憶', 'Memories About You');
+  String enabledRatioTag(int enabled, int total) =>
+      _pick('$enabled / $total 启用', '$enabled / $total 啟用', '$enabled / $total active');
+  String get noMemoriesTitle =>
+      _pick('还没有记录下长期记忆', '還沒有記錄下長期記憶', 'No memories saved yet');
+  String noMemoriesInCategory(String catLabel) => _pick(
+        '「$catLabel」分类下暂无记忆',
+        '「$catLabel」分類下暫無記憶',
+        'No memories in "$catLabel"',
+      );
+  String get noMemoriesSubtitle => _pick(
+        '每条记忆都完全透明可控，你可以随时手动添加、编辑或关闭。',
+        '每則記憶都完全透明可控，你可以隨時手動新增、編輯或關閉。',
+        'Every memory is transparent and controllable — add, edit, or disable any item at will.',
+      );
+  String get addFirstMemory => _pick('记下第一条', '記下第一則', 'Add first memory');
+  String get disabledBadge => _pick('已停用', '已停用', 'Disabled');
+
+  String get addMemoryTitle => _pick('新增长期记忆', '新增長期記憶', 'New Memory');
+  String get editMemoryTitle => _pick('编辑记忆', '編輯記憶', 'Edit Memory');
+  String memoryModalSub(String name) => _pick(
+        '仅对「$name」生效，可随时开关或修改',
+        '僅對「$name」生效，可隨時開關或修改',
+        'Applies only to "$name". Toggle or edit anytime.',
+      );
+  String get categoryLabel => _pick('分类标签', '分類標籤', 'Category');
+  String get memoryContentLabel => _pick('记忆内容', '記憶內容', 'Memory content');
+  String get memoryContentHint => _pick(
+        '例如：喜欢喝冰美式、最近在准备考研…',
+        '例如：喜歡喝冰美式、最近在準備研究所考試…',
+        'e.g. Prefers iced americano, preparing for an exam…',
+      );
+  String get editSummaryTitle => _pick('编辑前情摘要', '編輯前情摘要', 'Edit Summary');
+  String get editSummarySub => _pick(
+        '轻量化概括你们更早聊过的背景，对话时自动注入上下文',
+        '輕量化概括你們更早聊過的背景，對話時自動注入上下文',
+        'A concise recap of earlier chats injected gently into context',
+      );
+  String get editSummaryHint => _pick(
+        '写下你们的重要共同背景，留空则不注入…',
+        '寫下你們的重要共同背景，留空則不注入…',
+        'Write key shared context here, or leave blank…',
+      );
+  String get saveSummary => _pick('保存摘要', '儲存摘要', 'Save summary');
+  String get summaryUpdatedToast => _pick('前情摘要已更新', '前情摘要已更新', 'Summary updated');
+  String extractSuccessToast(int added) => added > 0
+      ? _pick('整理完成，新增了 $added 条长期记忆', '整理完成，新增了 $added 則長期記憶', 'Done — added $added new memories')
+      : _pick('整理完成，最近对话中暂无需要新增的记忆', '整理完成，最近對話中暫無需要新增的記憶', 'Done — no new memories to add');
+  String extractFailToast(Object err) =>
+      _pick('整理记忆失败：$err', '整理記憶失敗：$err', 'Memory extraction failed: $err');
+
+  /// Maps canonical stored category keys (`偏好`, `经历`, `关系`, `约定`, `其他`) to localized display text.
+  String categoryDisplay(String canonical) {
+    return switch (canonical) {
+      '偏好' => _pick('偏好', '偏好', 'Preferences'),
+      '经历' => _pick('经历', '經歷', 'Experiences'),
+      '关系' => _pick('关系', '關係', 'Relationships'),
+      '约定' => _pick('约定', '約定', 'Promises'),
+      '其他' => _pick('其他', '其他', 'Other'),
+      _ => canonical,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Persona Editor Screen
+  // ---------------------------------------------------------------------------
+  String get editPersonaScreenTitle => _pick('编辑朋友人设', '編輯朋友人設', 'Edit Persona');
+  String get createPersonaScreenTitle => _pick('创建新朋友', '建立新朋友', 'New Persona');
+  String get deletePersonaTooltip => _pick('删除角色', '刪除角色', 'Delete persona');
+  String get defaultGreeting => _pick(
+        '嗨，我来了。今天想聊点什么？',
+        '嗨，我來了。今天想聊點什麼？',
+        "Hey, I'm here. What's on your mind today?",
+      );
+  String get namePlaceholderTitle =>
+      _pick('给 TA 起个名字', '給 TA 起個名字', 'Give them a name');
+  String get pickLocalImage => _pick('选择本地图片', '選擇本機圖片', 'Choose image');
+  String get restoreSymbolAvatar => _pick('恢复符号头像', '恢復符號頭像', 'Use symbol avatar');
+  String get avatarToneAndSymbol =>
+      _pick('氛围底色与符号', '氛圍底色與符號', 'Accent color & symbol');
+  String get personaSettingsSection => _pick('角色设定', '角色設定', 'Persona Identity');
+  String get friendNameLabel => _pick('朋友名字 *', '朋友名字 *', 'Name *');
+  String get friendNameHint =>
+      _pick('例如：林深、小满、阿泽', '例如：林深、小滿、阿澤', 'e.g. Lin, Alex, Maya');
+  String get friendNameRequired => _pick('请输入名字', '請輸入名字', 'Please enter a name');
+  String get nicknameLabel =>
+      _pick('TA 怎么称呼你（可选）', 'TA 怎麼稱呼你（選填）', 'Your nickname (optional)');
+  String get nicknameHint =>
+      _pick('留空则自然称呼“你”', '留空則自然稱呼「你」', 'Leave blank to use "you"');
+  String get taglineLabel => _pick('一句话简介', '一句話簡介', 'Short tagline');
+  String get taglineHint => _pick(
+        '例如：温和靠谱的深夜倾听者',
+        '例如：溫和可靠的深夜傾聽者',
+        'e.g. A warm, thoughtful late-night listener',
+      );
+  String get systemPromptLabel => _pick(
+        '人设与说话风格（System Prompt）',
+        '人設與說話風格（System Prompt）',
+        'Personality & Style (System Prompt)',
+      );
+  String get systemPromptHint => _pick(
+        '描述 TA 的性格、背景、表达习惯、你们之间的关系等…',
+        '描述 TA 的性格、背景、表達習慣、你們之間的關係等…',
+        'Describe personality, background, speaking tone, and your relationship…',
+      );
+  String get greetingLabel => _pick('开场问候语', '開場問候語', 'Opening greeting');
+  String get greetingHint => _pick(
+        '首次对话或清空记录后 TA 会先说的话',
+        '首次對話或清空紀錄後 TA 會先說的話',
+        'First message sent when starting fresh or after clearing chat',
+      );
+  String get pacingAndRoutingSection =>
+      _pick('节奏与接口路由', '節奏與介面路由', 'Pacing & API Routing');
+  String get humanizedPacingTitle => _pick('拟人化分段回复', '擬人化分段回覆', 'Humanized bubble pacing');
+  String get humanizedPacingSub => _pick(
+        '开启后像真人发消息一样拆成多条短气泡并模拟打字节奏；关闭则走实时流式单段输出。',
+        '開啟後像真人發訊息一樣拆成多則短氣泡並模擬打字節奏；關閉則走即時串流單段輸出。',
+        'Splits replies into short bubbles with natural typing pauses; turn off for single-block live streaming.',
+      );
+  String get boundApiLabel => _pick('绑定的 API 接口', '綁定的 API 介面', 'Bound API provider');
+  String get followGlobalDefaultApi =>
+      _pick('跟随全局默认 API', '跟隨全域預設 API', 'Follow global default API');
+  String get personaSavedToast => _pick('人设已保存', '人設已儲存', 'Persona saved');
+  String personaCreatedToast(String name) =>
+      _pick('已创建新朋友「$name」', '已建立新朋友「$name」', 'Created "$name"');
+  String deletePersonaTitle(String name) =>
+      _pick('删除「$name」？', '刪除「$name」？', 'Delete "$name"?');
+  String get cannotBeUndone => _pick('此操作无法撤销', '此操作無法復原', 'This action cannot be undone');
+  String get deletePersonaBody => _pick(
+        '这会一并删除该角色的聊天记录和长期记忆库。如需留存，建议先在「设置 → 本地备份」导出 JSON。',
+        '這會一併刪除該角色的聊天紀錄與長期記憶庫。如需留存，建議先在「設定 → 本機備份」匯出 JSON。',
+        'This permanently deletes all messages and memories for this persona. Consider exporting a JSON backup first.',
+      );
+  String get confirmDelete => _pick('确认删除', '確認刪除', 'Delete');
+  String personaDeletedToast(String name) =>
+      _pick('已删除「$name」', '已刪除「$name」', 'Deleted "$name"');
+
+  // ---------------------------------------------------------------------------
+  // Settings Screen
+  // ---------------------------------------------------------------------------
+  String get settingsDirectory => _pick('设置目录', '設定目錄', 'SETTINGS');
+  String get settingsNavProviders => _pick('API 接口', 'API 介面', 'API Providers');
+  String get settingsNavAppearance => _pick('外观主题', '外觀主題', 'Appearance');
+  String get settingsNavLanguage => _pick('界面语言', '介面語言', 'Language');
+  String get settingsNavMemory => _pick('长期记忆', '長期記憶', 'Long-Term Memory');
+  String get settingsNavBackup => _pick('本地备份', '本機備份', 'Local Backup');
+
+  String get settingsHeadline => _pick('设置', '設定', 'Settings');
+  String get settingsSubtitle => _pick(
+        '配置自带 OpenAI 兼容接口、视觉风格、界面语言、自动记忆整理与纯本地数据迁移。',
+        '設定自帶 OpenAI 相容介面、視覺風格、介面語言、自動記憶整理與純本機資料遷移。',
+        'Configure BYOK OpenAI-compatible APIs, theme, language, auto memory, and local backups.',
+      );
+
+  String get apiSectionTitle => _pick('API 接口配置', 'API 介面設定', 'API Providers');
+  String get apiSectionSub => _pick(
+        '支持 OpenAI、DeepSeek、OpenRouter、硅基流动及任意兼容中转站',
+        '支援 OpenAI、DeepSeek、OpenRouter、SiliconFlow 及任意相容中轉站',
+        'Supports OpenAI, DeepSeek, OpenRouter, SiliconFlow, and any OpenAI-compatible endpoint',
+      );
+  String get addProvider => _pick('添加接口', '新增介面', 'Add provider');
+  String get noProvidersTitle => _pick('尚未添加任何 API 接口', '尚未新增任何 API 介面', 'No API providers yet');
+  String get noProvidersSub => _pick(
+        '填入你自己的 Base URL 与 API Key 即可开始对话，所有密钥仅保存在本机。',
+        '填入你自己的 Base URL 與 API Key 即可開始對話，所有金鑰僅儲存在本機。',
+        'Enter your own Base URL and API key to start chatting. Keys stay securely on this device.',
+      );
+  String get addFirstProvider => _pick('添加第一个接口', '新增第一個介面', 'Add first provider');
+  String get addProviderCardTitle => _pick('新增接口', '新增介面', 'Add provider');
+  String get addProviderCardSub => _pick('OpenAI 兼容协议', 'OpenAI 相容協議', 'OpenAI-compatible');
+
+  String get appearanceTitle => _pick('外观主题', '外觀主題', 'Appearance');
+  String get appearanceSub => _pick(
+        '暖米白羊皮纸浅色与温润炭黑深色，与顶栏一键切换同步',
+        '暖米白羊皮紙淺色與溫潤炭黑深色，與頂欄一鍵切換同步',
+        'Warm parchment light and calm charcoal dark modes, synced with the header toggle',
+      );
+  String get themeSystem => _pick('跟随系统', '跟隨系統', 'System');
+  String get themeLight => _pick('暖纸浅色', '暖紙淺色', 'Light');
+  String get themeDark => _pick('炭黑暗色', '炭黑暗色', 'Dark');
+
+  String get languageTitle => _pick('界面语言', '介面語言', 'Language');
+  String get languageSub => _pick(
+        '切换界面显示语言（简体中文 / 繁體中文 / English），切换后立即生效',
+        '切換介面顯示語言（简体中文 / 繁體中文 / English），切換後立即生效',
+        'Switch display language (Simplified Chinese / Traditional Chinese / English) immediately',
+      );
+
+  String get autoMemoryTitle => _pick('长期记忆自动整理', '長期記憶自動整理', 'Automatic Memory Distillation');
+  String get autoMemorySub => _pick(
+        '达到设定对话轮数后在后台静默提炼细节并更新前情摘要',
+        '達到設定對話輪數後在背景靜默提煉細節並更新前情摘要',
+        'Silently extracts noteworthy details and updates the summary after a set number of turns',
+      );
+  String get autoMemoryToggleTitle =>
+      _pick('定时静默提炼长期记忆', '定時靜默提煉長期記憶', 'Background silent distillation');
+  String get autoMemoryToggleSub => _pick(
+        '不打扰正常聊天，提炼结果可在「记忆」页随时审核与开关',
+        '不打擾正常聊天，提煉結果可在「記憶」頁隨時審核與開關',
+        'Runs quietly in the background; review or toggle items anytime in Memory',
+      );
+  String get triggerInterval => _pick('触发间隔', '觸發間隔', 'Interval');
+  String everyNTurns(int n) => _pick('每 $n 轮', '每 $n 輪', 'Every $n turns');
+
+  String get backupTitle => _pick('纯本地存储与迁移', '純本機儲存與遷移', 'Local Storage & Migration');
+  String get backupSub => _pick(
+        '所有对话与记忆仅存于本机 SQLite，无云端账号依赖',
+        '所有對話與記憶僅存於本機 SQLite，無雲端帳號依賴',
+        'All conversations and memories stay in local SQLite with zero cloud account required',
+      );
+  String get exportBackupTitle => _pick('导出 JSON 备份', '匯出 JSON 備份', 'Export JSON backup');
+  String get exportBackupSub => _pick(
+        '打包所有人设、聊天记录和长期记忆（默认不含 API Key）',
+        '打包所有人設、聊天紀錄與長期記憶（預設不含 API Key）',
+        'Bundle personas, chats, and memories (API keys excluded by default)',
+      );
+  String get importBackupTitle => _pick('从 JSON 导入恢复', '從 JSON 匯入還原', 'Import JSON backup');
+  String get importBackupSub => _pick(
+        '支持与现有数据增量合并或整库覆盖恢复',
+        '支援與現有資料增量合併或整庫覆蓋還原',
+        'Merge incrementally with existing data or replace the full database',
+      );
+
+  // Backup dialogs
+  String get exportModalTitle => _pick('导出本地数据备份', '匯出本機資料備份', 'Export Local Backup');
+  String get exportModalSub => _pick(
+        '方便在 Windows 桌面端与 Android 之间迁移',
+        '方便在 Windows 桌面端與 Android 之間遷移',
+        'Easily migrate between Windows desktop and Android',
+      );
+  String get exportModalDesc => _pick(
+        '将所有朋友人设、聊天记录和长期记忆打包为一个 JSON 文件。',
+        '將所有朋友人設、聊天紀錄與長期記憶打包為一個 JSON 檔案。',
+        'Package all personas, chat history, and long-term memories into a single JSON file.',
+      );
+  String get includeProvidersTitle =>
+      _pick('同时导出 API 配置与 Key', '同時匯出 API 設定與 Key', 'Include API configs & keys');
+  String get includeProvidersSub => _pick(
+        '默认关闭，避免误将密钥分享给他人',
+        '預設關閉，避免誤將金鑰分享給他人',
+        'Off by default to avoid accidentally sharing API keys',
+      );
+  String get chooseSaveLocation => _pick('选择保存位置', '選擇儲存位置', 'Choose location');
+  String get exportDialogTitle =>
+      _pick('导出 DearFriend 备份', '匯出 DearFriend 備份', 'Export DearFriend Backup');
+  String exportSuccessToast(int personas, int msgs, int mems) => _pick(
+        '导出成功（$personas 位朋友 · $msgs 条消息 · $mems 条记忆）',
+        '匯出成功（$personas 位朋友 · $msgs 則訊息 · $mems 則記憶）',
+        'Exported ($personas friends · $msgs messages · $mems memories)',
+      );
+  String exportFailToast(Object err) =>
+      _pick('导出失败：$err', '匯出失敗：$err', 'Export failed: $err');
+
+  String get importModalTitle => _pick('确认导入备份', '確認匯入備份', 'Confirm Backup Import');
+  String importModalSummary(int personas, int msgs, int mems, int providers) {
+    final provPart = providers > 0
+        ? _pick(' · $providers 个 API', ' · $providers 個 API', ' · $providers APIs')
+        : '';
+    return _pick(
+      '$personas 位朋友 · $msgs 条消息 · $mems 条记忆$provPart',
+      '$personas 位朋友 · $msgs 則訊息 · $mems 則記憶$provPart',
+      '$personas friends · $msgs messages · $mems memories$provPart',
+    );
+  }
+
+  String get importMergeTitle => _pick('合并导入（推荐）', '合併匯入（推薦）', 'Merge import (Recommended)');
+  String get importMergeSub => _pick(
+        '保留当前已有记录，按 ID 增量合并备份数据',
+        '保留目前已有紀錄，按 ID 增量合併備份資料',
+        'Keep existing records and merge backup items by ID',
+      );
+  String get importReplaceTitle => _pick('覆盖恢复', '覆蓋還原', 'Replace all');
+  String get importReplaceSub => _pick(
+        '清空当前所有朋友与聊天记录，完全替换为备份内容',
+        '清空目前所有朋友與聊天紀錄，完全替換為備份內容',
+        'Wipe current personas and chats, replacing them with the backup',
+      );
+  String get importIncludeProviders =>
+      _pick('同时导入备份里的 API 配置', '同時匯入備份裡的 API 設定', 'Also import API configs from backup');
+  String get startImport => _pick('开始导入', '開始匯入', 'Import');
+  String importSuccessToast(int personas, int msgs, int mems) => _pick(
+        '导入完成：$personas 位朋友，$msgs 条消息，$mems 条记忆',
+        '匯入完成：$personas 位朋友，$msgs 則訊息，$mems 則記憶',
+        'Imported: $personas friends, $msgs messages, $mems memories',
+      );
+  String importFailToast(Object err) =>
+      _pick('导入失败：$err', '匯入失敗：$err', 'Import failed: $err');
+
+  // Provider Editor Dialog
+  String get addProviderModalTitle =>
+      _pick('添加 OpenAI 兼容 API', '新增 OpenAI 相容 API', 'Add OpenAI-Compatible API');
+  String get editProviderModalTitle =>
+      _pick('编辑 API 配置', '編輯 API 設定', 'Edit API Provider');
+  String get providerModalSub => _pick(
+        '所有密钥仅安全存储于本机系统凭证库',
+        '所有金鑰僅安全儲存於本機系統憑證庫',
+        'Keys are stored securely in your OS credential vault',
+      );
+  String get presetsHint =>
+      _pick('常用预设（点击快速填充）', '常用預設（點擊快速填入）', 'Quick presets (tap to fill)');
+  String get providerNameLabel => _pick('配置名称 *', '設定名稱 *', 'Provider name *');
+  String get providerNameHint =>
+      _pick('例如：DeepSeek / 我的中转站', '例如：DeepSeek / 我的中轉站', 'e.g. DeepSeek / My Relay');
+  String get providerNameRequired => _pick('请输入配置名称', '請輸入設定名稱', 'Enter a provider name');
+  String get baseUrlRequired => _pick('请输入 Base URL', '請輸入 Base URL', 'Enter a Base URL');
+  String get modelIdLabel => _pick('模型名称 (Model ID) *', '模型名稱 (Model ID) *', 'Model ID *');
+  String get modelIdHint => _pick(
+        '例如：deepseek-chat / gpt-4o-mini',
+        '例如：deepseek-chat / gpt-4o-mini',
+        'e.g. deepseek-chat / gpt-4o-mini',
+      );
+  String get modelIdRequired => _pick('请输入模型名称', '請輸入模型名稱', 'Enter a model ID');
+  String get fetchModels => _pick('拉取模型', '拉取模型', 'Fetch');
+  String fetchedModelsToast(int count) =>
+      _pick('已获取 $count 个可用模型', '已取得 $count 個可用模型', 'Fetched $count available models');
+  String get pickFetchedModel =>
+      _pick('从拉取到的模型中选择', '從拉取到的模型中選擇', 'Pick from fetched models');
+  String get contextLimitLabel => _pick('携带上下文条数', '攜帶上下文則數', 'Context messages');
+  String contextLimitValue(int n) => _pick('$n 条', '$n 則', '$n msgs');
+  String get testingConnection => _pick('测试中…', '測試中…', 'Testing…');
+  String get testConnection => _pick('测试连接', '測試連線', 'Test connection');
+  String get saveConfig => _pick('保存配置', '儲存設定', 'Save provider');
+  String get providerSavedToast => _pick('API 配置已保存', 'API 設定已儲存', 'API provider saved');
+
+  // AppState runtime errors
+  String get noApiRuntimeError => _pick(
+        '还没有配置 API 接口，请先前往「设置」添加你的 OpenAI 兼容 API。',
+        '還沒有設定 API 介面，請先前往「設定」新增你的 OpenAI 相容 API。',
+        'No API provider configured yet. Please add an OpenAI-compatible API in Settings.',
+      );
+  String replyFailedPrefix(Object err) =>
+      _pick('回复失败：$err', '回覆失敗：$err', 'Reply failed: $err');
+  String get needApiForMemoryError => _pick(
+        '请先在设置中配置一个可用的 API 接口',
+        '請先在設定中設定一個可用的 API 介面',
+        'Please configure a valid API provider in Settings first',
+      );
+}
+
+/// InheritedWidget providing [AppL10n] down the widget tree.
+class AppL10nScope extends InheritedWidget {
+  const AppL10nScope({
+    super.key,
+    required this.l10n,
+    required super.child,
+  });
+
+  final AppL10n l10n;
+
+  static AppL10n? maybeOf(BuildContext context) {
+    return context.dependOnInheritedWidgetOfExactType<AppL10nScope>()?.l10n;
+  }
+
+  @override
+  bool updateShouldNotify(covariant AppL10nScope oldWidget) {
+    return oldWidget.l10n.language != l10n.language;
+  }
+}
+
+extension AppL10nContext on BuildContext {
+  AppL10n get l10n {
+    final scoped = AppL10nScope.maybeOf(this);
+    if (scoped != null) return scoped;
+    try {
+      final lang = select<AppState, AppLanguage>((s) => s.language);
+      return AppL10n.of(lang);
+    } catch (_) {
+      return AppL10n.zhHans;
+    }
+  }
+}

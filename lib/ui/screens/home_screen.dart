@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
@@ -35,14 +36,6 @@ class _HomeScreenState extends State<HomeScreen> {
   int _lastMessageCount = 0;
   String _lastStreamingSnapshot = '';
   int _heroPromptIndex = 0;
-
-  static const _heroPrompts = [
-    '今天想和谁聊聊？',
-    '找一位老朋友，慢慢说会儿话。',
-    '把今天的小事，留给懂你的人听。',
-    '不必着急，这里随时有人在。',
-    '挑一位合拍的伙伴，从一句问候开始。',
-  ];
 
   @override
   void dispose() {
@@ -80,14 +73,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openCommandPalette(AppState state) {
+    final l10n = context.l10n;
     final actions = <CladePaletteAction>[
       ...state.personas.map(
         (p) => CladePaletteAction(
-          group: '朋友对话',
+          group: l10n.paletteGroupFriends,
           title: p.name,
-          subtitle: p.tagline.isNotEmpty ? p.tagline : '点击切换对话',
+          subtitle: p.tagline.isNotEmpty ? p.tagline : l10n.paletteSwitchChatSub,
           persona: p,
-          shortcut: p.id == state.activePersonaId ? '当前' : '↵',
+          shortcut: p.id == state.activePersonaId ? l10n.current : '↵',
           onSelect: () {
             state.selectPersona(p.id);
             setState(() => _activeTab = _WorkspaceTab.chat);
@@ -95,44 +89,46 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
       CladePaletteAction(
-        group: '工作区',
-        title: '对话',
-        subtitle: '回到当前聊天画布',
+        group: l10n.paletteGroupWorkspaces,
+        title: l10n.navChat,
+        subtitle: l10n.paletteChatSub,
         icon: Icons.chat_bubble_outline_rounded,
         onSelect: () => setState(() => _activeTab = _WorkspaceTab.chat),
       ),
       CladePaletteAction(
-        group: '工作区',
-        title: '朋友画廊',
-        subtitle: '浏览、编辑或新建朋友角色',
+        group: l10n.paletteGroupWorkspaces,
+        title: l10n.paletteFriendsTitle,
+        subtitle: l10n.paletteFriendsSub,
         icon: Icons.style_outlined,
         onSelect: () => setState(() => _activeTab = _WorkspaceTab.friends),
       ),
       CladePaletteAction(
-        group: '工作区',
-        title: '长期记忆',
-        subtitle: '查看前情摘要与透明记忆库',
+        group: l10n.paletteGroupWorkspaces,
+        title: l10n.paletteMemoryTitle,
+        subtitle: l10n.paletteMemorySub,
         icon: Icons.bookmark_border_rounded,
         onSelect: () => setState(() => _activeTab = _WorkspaceTab.memory),
       ),
       CladePaletteAction(
-        group: '工作区',
-        title: '全局设置',
-        subtitle: '管理 API 接口、主题与 JSON 备份',
+        group: l10n.paletteGroupWorkspaces,
+        title: l10n.paletteSettingsTitle,
+        subtitle: l10n.paletteSettingsSub,
         icon: Icons.tune_rounded,
         onSelect: () => setState(() => _activeTab = _WorkspaceTab.settings),
       ),
       CladePaletteAction(
-        group: '快捷操作',
-        title: '创建新朋友',
-        subtitle: '自定义人设、头像与节奏',
+        group: l10n.paletteGroupActions,
+        title: l10n.createNewFriend,
+        subtitle: l10n.paletteNewFriendSub,
         icon: Icons.person_add_outlined,
         onSelect: () => _openPersonaEditor(),
       ),
       CladePaletteAction(
-        group: '快捷操作',
-        title: context.isDarkMode ? '切换到暖纸浅色主题' : '切换到炭黑暗色主题',
-        subtitle: '即时切换全局视觉风格',
+        group: l10n.paletteGroupActions,
+        title: context.isDarkMode
+            ? l10n.paletteSwitchLightTitle
+            : l10n.paletteSwitchDarkTitle,
+        subtitle: l10n.paletteThemeToggleSub,
         icon: context.isDarkMode
             ? Icons.wb_sunny_outlined
             : Icons.dark_mode_outlined,
@@ -144,30 +140,31 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _confirmClearChat(Persona persona) async {
+    final l10n = context.l10n;
     final confirmed = await showCladeModal<bool>(
       context: context,
-      title: '清空与「${persona.name}」的聊天记录？',
-      subtitle: '长期记忆库将被完整保留',
+      title: l10n.clearChatTitle(persona.name),
+      subtitle: l10n.clearChatSubtitle,
       maxWidth: 440,
       bodyBuilder: (ctx) => Text(
-        '这会清除当前的聊天记录和前情摘要，但不会影响你为 TA 保存的长期记忆。',
+        ctx.l10n.clearChatBody,
         style: TextStyle(color: ctx.warm.body, fontSize: 14, height: 1.55),
       ),
       actionsBuilder: (ctx) => [
         TextButton(
           onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('取消'),
+          child: Text(ctx.l10n.cancel),
         ),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: ctx.warm.danger),
           onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('确认清空'),
+          child: Text(ctx.l10n.confirmClear),
         ),
       ],
     );
     if (confirmed == true && mounted) {
       await context.read<AppState>().clearCurrentConversation();
-      if (mounted) showCladeToast(context, '聊天记录已清空');
+      if (mounted) showCladeToast(context, l10n.chatClearedToast);
     }
   }
 
@@ -290,6 +287,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required bool isCompactMast,
   }) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final isDark = context.isDarkMode;
     final showSearchLabel = MediaQuery.sizeOf(context).width >= 980;
 
@@ -305,7 +303,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (isCompactMast && _activeTab == _WorkspaceTab.chat) ...[
             CladeCircleButton(
               icon: Icons.menu_rounded,
-              tooltip: '朋友列表',
+              tooltip: l10n.friendsListTooltip,
               size: 30,
               onTap: () => _scaffoldKey.currentState?.openDrawer(),
             ),
@@ -351,22 +349,22 @@ class _HomeScreenState extends State<HomeScreen> {
           if (!isCompactMast) ...[
             const SizedBox(width: 24),
             _MastNavItem(
-              label: '对话',
+              label: l10n.navChat,
               active: _activeTab == _WorkspaceTab.chat,
               onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
             ),
             _MastNavItem(
-              label: '朋友',
+              label: l10n.navFriends,
               active: _activeTab == _WorkspaceTab.friends,
               onTap: () => setState(() => _activeTab = _WorkspaceTab.friends),
             ),
             _MastNavItem(
-              label: '记忆',
+              label: l10n.navMemory,
               active: _activeTab == _WorkspaceTab.memory,
               onTap: () => setState(() => _activeTab = _WorkspaceTab.memory),
             ),
             _MastNavItem(
-              label: '设置',
+              label: l10n.navSettings,
               active: _activeTab == _WorkspaceTab.settings,
               onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
             ),
@@ -384,7 +382,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ] else ...[
             CladeCircleButton(
               icon: Icons.search_rounded,
-              tooltip: '快速搜索',
+              tooltip: l10n.quickSearchTooltip,
               size: 30,
               onTap: () => _openCommandPalette(state),
             ),
@@ -393,7 +391,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (state.providers.isEmpty) ...[
             CladeCircleButton(
               icon: Icons.key_outlined,
-              tooltip: '尚未配置 API 接口，点击前往设置',
+              tooltip: l10n.noApiWarningTooltip,
               size: isCompactMast ? 30 : 32,
               warning: true,
               onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
@@ -404,7 +402,9 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: isDark
                 ? Icons.wb_sunny_outlined
                 : Icons.dark_mode_outlined,
-            tooltip: isDark ? '切换为暖纸浅色' : '切换为炭黑暗色',
+            tooltip: isDark
+                ? l10n.switchToLightTooltip
+                : l10n.switchToDarkTooltip,
             size: isCompactMast ? 30 : 32,
             onTap: () => _toggleQuickTheme(state),
           ),
@@ -416,11 +416,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Mobile / narrow bottom workspace bar harmonized with Clade's hairline aesthetic.
   Widget _buildMobileBottomNav(BuildContext context) {
     final warm = context.warm;
-    final items = const [
-      (_WorkspaceTab.chat, '对话', Icons.chat_bubble_outline_rounded),
-      (_WorkspaceTab.friends, '朋友', Icons.style_outlined),
-      (_WorkspaceTab.memory, '记忆', Icons.bookmark_border_rounded),
-      (_WorkspaceTab.settings, '设置', Icons.tune_rounded),
+    final l10n = context.l10n;
+    final items = [
+      (_WorkspaceTab.chat, l10n.navChat, Icons.chat_bubble_outline_rounded),
+      (_WorkspaceTab.friends, l10n.navFriends, Icons.style_outlined),
+      (_WorkspaceTab.memory, l10n.navMemory, Icons.bookmark_border_rounded),
+      (_WorkspaceTab.settings, l10n.navSettings, Icons.tune_rounded),
     ];
 
     return Container(
@@ -513,6 +514,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required bool closeDrawerOnSelect,
   }) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final activeId = state.activePersonaId;
 
     return Column(
@@ -522,7 +524,7 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Row(
             children: [
               Text(
-                '朋友',
+                l10n.navFriends,
                 style: CladeFonts.mono(
                   context,
                   size: 11.5,
@@ -542,7 +544,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const Spacer(),
               CladeCircleButton(
                 icon: Icons.add_rounded,
-                tooltip: '新建朋友',
+                tooltip: l10n.newFriendTooltip,
                 size: 28,
                 iconSize: 15,
                 onTap: () {
@@ -607,7 +609,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            state.activeProvider?.name ?? '未配置 API',
+                            state.activeProvider?.name ?? l10n.unconfiguredApi,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -618,7 +620,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           const SizedBox(height: 1),
                           Text(
-                            state.activeProvider?.model ?? '点击前往设置配置接口',
+                            state.activeProvider?.model ??
+                                l10n.tapToConfigureApi,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: CladeFonts.mono(
@@ -647,332 +650,316 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// Right chat canvas pane.
+  /// Right chat canvas pane (clean warm-paper background without decorative flower).
   Widget _buildChatPane(
     BuildContext context,
     AppState state, {
     required bool isWide,
   }) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final persona = state.activePersona;
 
     if (persona == null) {
-      return Stack(
-        children: [
-          const Positioned.fill(
-            child: CladeBackdrop(kind: CladeBackdropKind.starburst),
-          ),
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: CladeEmptyState(
-                icon: Icons.chat_bubble_outline_rounded,
-                title: '还没有朋友角色',
-                subtitle: '创建你的第一位聊天伙伴，开启一段自然有温度的对话。',
-                action: FilledButton.icon(
-                  onPressed: () => _openPersonaEditor(),
-                  icon: const Icon(Icons.add_rounded, size: 17),
-                  label: const Text('创建第一位朋友'),
-                ),
-              ),
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: CladeEmptyState(
+            icon: Icons.chat_bubble_outline_rounded,
+            title: l10n.noPersonaTitle,
+            subtitle: l10n.noPersonaSubtitle,
+            action: FilledButton.icon(
+              onPressed: () => _openPersonaEditor(),
+              icon: const Icon(Icons.add_rounded, size: 17),
+              label: Text(l10n.createFirstFriend),
             ),
           ),
-        ],
+        ),
       );
     }
 
     final messages = state.messages;
     final activeMemCount = state.memories.where((m) => m.enabled).length;
 
-    return Stack(
+    return Column(
       children: [
-        const Positioned.fill(
-          child: CladeBackdrop(kind: CladeBackdropKind.starburst),
-        ),
-        Column(
-          children: [
-            // Minimal editorial chat canvas sub-header
-            Container(
-              height: 54,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: warm.canvas.withValues(alpha: 0.92),
-                border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-              ),
-              child: Row(
-                children: [
-                  if (isWide) ...[
-                    CladeCircleButton(
-                      icon: _sidebarOpen
-                          ? Icons.menu_open_rounded
-                          : Icons.view_sidebar_outlined,
-                      tooltip: _sidebarOpen ? '收起侧栏' : '展开侧栏',
-                      onTap: () => setState(() => _sidebarOpen = !_sidebarOpen),
+        // Minimal editorial chat canvas sub-header
+        Container(
+          height: 54,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: warm.canvas,
+            border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
+          ),
+          child: Row(
+            children: [
+              if (isWide) ...[
+                CladeCircleButton(
+                  icon: _sidebarOpen
+                      ? Icons.menu_open_rounded
+                      : Icons.view_sidebar_outlined,
+                  tooltip: _sidebarOpen
+                      ? l10n.collapseSidebarTooltip
+                      : l10n.expandSidebarTooltip,
+                  onTap: () => setState(() => _sidebarOpen = !_sidebarOpen),
+                ),
+                const SizedBox(width: 12),
+              ],
+              PersonaAvatar(persona: persona, size: 30),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      persona.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: CladeFonts.serif(
+                        context,
+                        size: 18,
+                        height: 1.15,
+                      ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(height: 1),
+                    Text(
+                      state.isGenerating
+                          ? l10n.typingNow
+                          : (state.activeProvider?.model ??
+                              l10n.unconfiguredApiLong),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: CladeFonts.mono(
+                        context,
+                        size: 11,
+                        color: state.isGenerating
+                            ? warm.primary
+                            : warm.mutedSoft,
+                      ),
+                    ),
                   ],
-                  PersonaAvatar(persona: persona, size: 30),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                ),
+              ),
+              CladePillBadge(
+                icon: Icons.bookmark_border_rounded,
+                label: l10n.memoryBadgeCount(activeMemCount),
+                accent: activeMemCount > 0,
+                onTap: () => setState(() => _activeTab = _WorkspaceTab.memory),
+              ),
+              const SizedBox(width: 8),
+              CladeCircleButton(
+                icon: Icons.person_outline_rounded,
+                tooltip: l10n.editPersona,
+                onTap: () => _openPersonaEditor(existing: persona),
+              ),
+              const SizedBox(width: 6),
+              PopupMenuButton<String>(
+                tooltip: l10n.moreActions,
+                offset: const Offset(0, 38),
+                child: Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: warm.surfaceElevated,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: warm.hairline),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    Icons.more_horiz_rounded,
+                    size: 16,
+                    color: warm.muted,
+                  ),
+                ),
+                onSelected: (val) {
+                  switch (val) {
+                    case 'edit':
+                      _openPersonaEditor(existing: persona);
+                    case 'memory':
+                      setState(() => _activeTab = _WorkspaceTab.memory);
+                    case 'settings':
+                      setState(() => _activeTab = _WorkspaceTab.settings);
+                    case 'clear':
+                      _confirmClearChat(persona);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'edit',
+                    child: Row(
                       children: [
-                        Text(
-                          persona.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: CladeFonts.serif(
-                            context,
-                            size: 18,
-                            height: 1.15,
-                          ),
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          state.isGenerating
-                              ? '正在输入中…'
-                              : (state.activeProvider?.model ?? '未配置 API 接口'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: CladeFonts.mono(
-                            context,
-                            size: 11,
-                            color: state.isGenerating
-                                ? warm.primary
-                                : warm.mutedSoft,
-                          ),
-                        ),
+                        const Icon(Icons.person_outline_rounded, size: 17),
+                        const SizedBox(width: 10),
+                        Text(l10n.editPersona),
                       ],
                     ),
                   ),
-                  CladePillBadge(
-                    icon: Icons.bookmark_border_rounded,
-                    label: '$activeMemCount 条记忆',
-                    accent: activeMemCount > 0,
-                    onTap: () =>
-                        setState(() => _activeTab = _WorkspaceTab.memory),
-                  ),
-                  const SizedBox(width: 8),
-                  CladeCircleButton(
-                    icon: Icons.person_outline_rounded,
-                    tooltip: '编辑人设',
-                    onTap: () => _openPersonaEditor(existing: persona),
-                  ),
-                  const SizedBox(width: 6),
-                  PopupMenuButton<String>(
-                    tooltip: '更多操作',
-                    offset: const Offset(0, 38),
-                    child: Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        color: warm.surfaceElevated,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: warm.hairline),
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(
-                        Icons.more_horiz_rounded,
-                        size: 16,
-                        color: warm.muted,
-                      ),
+                  PopupMenuItem(
+                    value: 'memory',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.bookmark_border_rounded, size: 17),
+                        const SizedBox(width: 10),
+                        Text(l10n.manageLongTermMemory),
+                      ],
                     ),
-                    onSelected: (val) {
-                      switch (val) {
-                        case 'edit':
-                          _openPersonaEditor(existing: persona);
-                        case 'memory':
-                          setState(() => _activeTab = _WorkspaceTab.memory);
-                        case 'settings':
-                          setState(() => _activeTab = _WorkspaceTab.settings);
-                        case 'clear':
-                          _confirmClearChat(persona);
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(
-                        value: 'edit',
-                        child: Row(
-                          children: [
-                            Icon(Icons.person_outline_rounded, size: 17),
-                            SizedBox(width: 10),
-                            Text('编辑人设'),
-                          ],
+                  ),
+                  PopupMenuItem(
+                    value: 'settings',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.tune_rounded, size: 17),
+                        const SizedBox(width: 10),
+                        Text(l10n.apiAndGlobalSettings),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuDivider(),
+                  PopupMenuItem(
+                    value: 'clear',
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.cleaning_services_outlined,
+                          size: 17,
+                          color: warm.danger,
                         ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'memory',
-                        child: Row(
-                          children: [
-                            Icon(Icons.bookmark_border_rounded, size: 17),
-                            SizedBox(width: 10),
-                            Text('管理长期记忆'),
-                          ],
+                        const SizedBox(width: 10),
+                        Text(
+                          l10n.clearChatHistory,
+                          style: TextStyle(color: warm.danger),
                         ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'settings',
-                        child: Row(
-                          children: [
-                            Icon(Icons.tune_rounded, size: 17),
-                            SizedBox(width: 10),
-                            Text('API 与全局设置'),
-                          ],
-                        ),
-                      ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        value: 'clear',
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.cleaning_services_outlined,
-                              size: 17,
-                              color: warm.danger,
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              '清空聊天记录',
-                              style: TextStyle(color: warm.danger),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ),
-            ),
+            ],
+          ),
+        ),
 
-            // Clade `.env-banner` style prompt when no provider configured
-            if (state.providers.isEmpty)
-              Container(
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                decoration: BoxDecoration(
-                  color: warm.primaryWash,
-                  border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-                ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 760),
-                    child: Row(
-                      children: [
-                        Icon(Icons.key_outlined, size: 16, color: warm.primary),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            '接入你自己的 OpenAI 兼容 API 后，就可以和 ${persona.name} 开始聊天了。',
-                            style: TextStyle(color: warm.ink, fontSize: 13),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        FilledButton(
-                          onPressed: () => setState(
-                            () => _activeTab = _WorkspaceTab.settings,
-                          ),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            minimumSize: const Size(0, 30),
-                          ),
-                          child: const Text('去配置'),
-                        ),
-                      ],
+        // Clade `.env-banner` style prompt when no provider configured
+        if (state.providers.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            decoration: BoxDecoration(
+              color: warm.primaryWash,
+              border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: Row(
+                  children: [
+                    Icon(Icons.key_outlined, size: 16, color: warm.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        l10n.apiBannerMessage(persona.name),
+                        style: TextStyle(color: warm.ink, fontSize: 13),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 10),
+                    FilledButton(
+                      onPressed: () =>
+                          setState(() => _activeTab = _WorkspaceTab.settings),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        minimumSize: const Size(0, 30),
+                      ),
+                      child: Text(l10n.goConfigure),
+                    ),
+                  ],
                 ),
               ),
+            ),
+          ),
 
-            // Single-column editorial conversation stream
-            Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 760),
-                  child: ListView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-                    itemCount: messages.length + (state.isGenerating ? 1 : 0),
-                    itemBuilder: (ctx, index) {
-                      if (index == messages.length) {
-                        if (state.streamingContent.isNotEmpty) {
-                          return MessageBubble(
-                            message: ChatMessage(
-                              id: 'streaming',
-                              personaId: persona.id,
-                              role: MessageRole.assistant,
-                              content: state.streamingContent,
-                              createdAt: DateTime.now(),
-                            ),
-                            persona: persona,
-                            showAssistantHeader: messages.isEmpty ||
-                                messages.last.role != MessageRole.assistant,
-                          );
-                        }
-                        return Align(
-                          alignment: Alignment.centerLeft,
-                          child: TypingIndicator(
-                            name: persona.name,
-                            showSkip: state.isPacingBubbles,
-                            onSkip: state.skipPacing,
-                          ),
-                        );
-                      }
-
-                      final msg = messages[index];
-                      final prev = index > 0 ? messages[index - 1] : null;
-                      final showTimeDivider = prev == null ||
-                          msg.createdAt.difference(prev.createdAt).inMinutes >=
-                              5;
-
-                      final showAssistantHeader =
-                          msg.role == MessageRole.assistant &&
-                              (prev == null ||
-                                  prev.role != MessageRole.assistant ||
-                                  showTimeDivider);
-
-                      final isLastAssistant =
-                          msg.role == MessageRole.assistant &&
-                              index == messages.length - 1 &&
-                              !state.isGenerating;
-
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (showTimeDivider)
-                            TimeDivider(timestamp: msg.createdAt),
-                          MessageBubble(
-                            message: msg,
-                            persona: persona,
-                            showAssistantHeader: showAssistantHeader,
-                            isLastAssistant: isLastAssistant,
-                            onRegenerate: isLastAssistant
-                                ? state.regenerateLastReply
-                                : null,
-                            onDelete: () => state.deleteMessage(msg),
-                          ),
-                        ],
+        // Single-column editorial conversation stream
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: ListView.builder(
+                controller: _scrollController,
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+                itemCount: messages.length + (state.isGenerating ? 1 : 0),
+                itemBuilder: (ctx, index) {
+                  if (index == messages.length) {
+                    if (state.streamingContent.isNotEmpty) {
+                      return MessageBubble(
+                        message: ChatMessage(
+                          id: 'streaming',
+                          personaId: persona.id,
+                          role: MessageRole.assistant,
+                          content: state.streamingContent,
+                          createdAt: DateTime.now(),
+                        ),
+                        persona: persona,
+                        showAssistantHeader: messages.isEmpty ||
+                            messages.last.role != MessageRole.assistant,
                       );
-                    },
-                  ),
-                ),
+                    }
+                    return Align(
+                      alignment: Alignment.centerLeft,
+                      child: TypingIndicator(
+                        name: persona.name,
+                        showSkip: state.isPacingBubbles,
+                        onSkip: state.skipPacing,
+                      ),
+                    );
+                  }
+
+                  final msg = messages[index];
+                  final prev = index > 0 ? messages[index - 1] : null;
+                  final showTimeDivider = prev == null ||
+                      msg.createdAt.difference(prev.createdAt).inMinutes >= 5;
+
+                  final showAssistantHeader =
+                      msg.role == MessageRole.assistant &&
+                          (prev == null ||
+                              prev.role != MessageRole.assistant ||
+                              showTimeDivider);
+
+                  final isLastAssistant = msg.role == MessageRole.assistant &&
+                      index == messages.length - 1 &&
+                      !state.isGenerating;
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (showTimeDivider)
+                        TimeDivider(timestamp: msg.createdAt),
+                      MessageBubble(
+                        message: msg,
+                        persona: persona,
+                        showAssistantHeader: showAssistantHeader,
+                        isLastAssistant: isLastAssistant,
+                        onRegenerate:
+                            isLastAssistant ? state.regenerateLastReply : null,
+                        onDelete: () => state.deleteMessage(msg),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
+          ),
+        ),
 
-            // Bottom floating Clade paper composer
-            ChatComposer(
-              personaName: persona.name,
-              isGenerating: state.isGenerating,
-              humanizedPacing: persona.humanizedPacing,
-              onTogglePacing: state.toggleHumanizedPacingForActive,
-              onSend: state.sendMessage,
-              onStop: state.stopGeneration,
-            ),
-          ],
+        // Bottom floating Clade paper composer
+        ChatComposer(
+          personaName: persona.name,
+          isGenerating: state.isGenerating,
+          humanizedPacing: persona.humanizedPacing,
+          onTogglePacing: state.toggleHumanizedPacingForActive,
+          onSend: state.sendMessage,
+          onStop: state.stopGeneration,
         ),
       ],
     );
@@ -981,7 +968,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Workspace 2: Clade Launchpad / `.book-grid` editorial Friends Gallery.
   Widget _buildFriendsGallery(BuildContext context, AppState state) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final personas = state.personas;
+    final prompts = l10n.heroPrompts;
+    final promptText = prompts[_heroPromptIndex % prompts.length];
 
     return Stack(
       children: [
@@ -1009,13 +999,13 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: GestureDetector(
                             onTap: () => setState(() {
                               _heroPromptIndex =
-                                  (_heroPromptIndex + 1) % _heroPrompts.length;
+                                  (_heroPromptIndex + 1) % prompts.length;
                             }),
                             child: AnimatedSwitcher(
                               duration: CladeMotion.base,
                               child: Text(
-                                _heroPrompts[_heroPromptIndex],
-                                key: ValueKey(_heroPromptIndex),
+                                promptText,
+                                key: ValueKey('${l10n.language.code}_$_heroPromptIndex'),
                                 style: CladeFonts.serif(
                                   context,
                                   size: 32,
@@ -1028,7 +1018,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '每位朋友都有独立的人设、聊天节奏、绑定模型与隔离的长期记忆库。',
+                          l10n.friendsGallerySubtitle,
                           style: TextStyle(color: warm.muted, fontSize: 13.5),
                         ),
                       ],
@@ -1036,7 +1026,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     FilledButton.icon(
                       onPressed: () => _openPersonaEditor(),
                       icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const Text('创建新朋友'),
+                      label: Text(l10n.createNewFriend),
                     ),
                   ],
                 ),
@@ -1082,8 +1072,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           width: cardW,
                           child: CladeDashedCardButton(
                             icon: Icons.add_rounded,
-                            label: '新建一位朋友',
-                            subtitle: '自由设定性格、称呼与开场白',
+                            label: l10n.newFriendCardTitle,
+                            subtitle: l10n.newFriendCardSubtitle,
                             minHeight: 204,
                             onTap: () => _openPersonaEditor(),
                           ),
@@ -1180,6 +1170,7 @@ class _MastSearchButtonState extends State<_MastSearchButton> {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -1202,7 +1193,7 @@ class _MastSearchButtonState extends State<_MastSearchButton> {
               if (widget.showLabel) ...[
                 const SizedBox(width: 7),
                 Text(
-                  '快速跳转…',
+                  l10n.quickJumpHint,
                   style: TextStyle(color: warm.mutedSoft, fontSize: 12.5),
                 ),
                 const SizedBox(width: 14),
@@ -1275,9 +1266,7 @@ class _SidebarPersonaItemState extends State<_SidebarPersonaItem> {
                       : Colors.transparent,
               borderRadius: BorderRadius.circular(CladeRadius.tile - 2),
               border: Border.all(
-                color: widget.selected
-                    ? warm.hairline
-                    : Colors.transparent,
+                color: widget.selected ? warm.hairline : Colors.transparent,
               ),
             ),
             child: Row(
@@ -1366,6 +1355,7 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final p = widget.persona;
 
     return MouseRegion(
@@ -1431,8 +1421,8 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
                                 ),
                                 if (widget.isSelected) ...[
                                   const SizedBox(width: 8),
-                                  const CladePillBadge(
-                                    label: '当前',
+                                  CladePillBadge(
+                                    label: l10n.current,
                                     accent: true,
                                   ),
                                 ],
@@ -1462,14 +1452,16 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
                     runSpacing: 6,
                     children: [
                       CladeMonoTag(
-                        label: widget.providerModel ?? '未绑定接口',
+                        label: widget.providerModel ?? l10n.unboundApiTag,
                         highlight: widget.providerModel != null,
                       ),
                       CladeMonoTag(
-                        label: p.humanizedPacing ? '拟人分段' : '流式单段',
+                        label: p.humanizedPacing
+                            ? l10n.pacingHumanized
+                            : l10n.pacingStream,
                       ),
                       if (p.userNickname.isNotEmpty)
-                        CladeMonoTag(label: '称呼: ${p.userNickname}'),
+                        CladeMonoTag(label: l10n.nicknameTag(p.userNickname)),
                     ],
                   ),
                 ],
@@ -1486,12 +1478,12 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
                       ),
                       minimumSize: const Size(0, 32),
                     ),
-                    child: const Text('开始对话'),
+                    child: Text(l10n.startChat),
                   ),
                   const Spacer(),
                   CladeCircleButton(
                     icon: Icons.bookmark_border_rounded,
-                    tooltip: '长期记忆',
+                    tooltip: l10n.paletteMemoryTitle,
                     size: 30,
                     iconSize: 15,
                     onTap: widget.onMemory,
@@ -1499,7 +1491,7 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
                   const SizedBox(width: 6),
                   CladeCircleButton(
                     icon: Icons.edit_outlined,
-                    tooltip: '编辑人设',
+                    tooltip: l10n.editPersona,
                     size: 30,
                     iconSize: 15,
                     onTap: widget.onEdit,

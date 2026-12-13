@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
 
 /// Shows a Clade-style dark floating toast (`#181715` bg, `#FAF9F5` text, hairline border;
@@ -813,7 +814,7 @@ Future<T?> showCladeModal<T>({
                           ),
                           CladeCircleButton(
                             icon: Icons.close_rounded,
-                            tooltip: '关闭',
+                            tooltip: dialogCtx.l10n.close,
                             onTap: () => Navigator.of(dialogCtx).pop(),
                           ),
                         ],

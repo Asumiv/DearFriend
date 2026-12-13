@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
 
 class TypingIndicator extends StatefulWidget {
@@ -85,7 +86,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
                 ),
                 const SizedBox(width: 9),
                 Text(
-                  '${widget.name} 正在输入…',
+                  context.l10n.typingIndicatorText(widget.name),
                   style: TextStyle(
                     color: warm.muted,
                     fontSize: 12.5,
@@ -109,7 +110,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
                     border: Border.all(color: warm.hairline),
                   ),
                   child: Text(
-                    '立即显示',
+                    context.l10n.showImmediately,
                     style: TextStyle(
                       fontSize: 12,
                       color: warm.primary,

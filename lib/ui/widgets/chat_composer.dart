@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
 
 class ChatComposer extends StatefulWidget {
@@ -71,6 +72,7 @@ class _ChatComposerState extends State<ChatComposer> {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
 
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
@@ -142,7 +144,7 @@ class _ChatComposerState extends State<ChatComposer> {
                       height: 1.55,
                     ),
                     decoration: InputDecoration(
-                      hintText: '和 ${widget.personaName} 聊点什么…',
+                      hintText: l10n.composerHint(widget.personaName),
                       hintStyle: TextStyle(
                         color: warm.mutedSoft,
                         fontSize: 14,
@@ -162,8 +164,8 @@ class _ChatComposerState extends State<ChatComposer> {
                     if (widget.onTogglePacing != null)
                       Tooltip(
                         message: widget.humanizedPacing
-                            ? '拟人化分段模式：像真人一样分多条气泡发送（点击切换）'
-                            : '标准流式模式：单段实时流式输出（点击切换）',
+                            ? l10n.pacingHumanizedTooltip
+                            : l10n.pacingStreamTooltip,
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
@@ -200,7 +202,9 @@ class _ChatComposerState extends State<ChatComposer> {
                                   ),
                                   const SizedBox(width: 5),
                                   Text(
-                                    widget.humanizedPacing ? '拟人分段' : '流式单段',
+                                    widget.humanizedPacing
+                                        ? l10n.pacingHumanized
+                                        : l10n.pacingStream,
                                     style: TextStyle(
                                       color: widget.humanizedPacing
                                           ? warm.primary
@@ -218,7 +222,7 @@ class _ChatComposerState extends State<ChatComposer> {
                     const Spacer(),
                     if (_isDesktop && MediaQuery.sizeOf(context).width >= 540) ...[
                       Text(
-                        'Enter 发送 · Shift+Enter 换行',
+                        l10n.composerDesktopHint,
                         style: CladeFonts.mono(
                           context,
                           size: 10.5,
@@ -229,7 +233,7 @@ class _ChatComposerState extends State<ChatComposer> {
                     ],
                     if (widget.isGenerating)
                       _SendActionButton(
-                        tooltip: '停止生成',
+                        tooltip: l10n.stopGenerating,
                         onTap: widget.onStop,
                         background: warm.ink,
                         foreground: warm.canvas,
@@ -237,7 +241,9 @@ class _ChatComposerState extends State<ChatComposer> {
                       )
                     else
                       _SendActionButton(
-                        tooltip: _isDesktop ? '发送 (Enter)' : '发送',
+                        tooltip: _isDesktop
+                            ? l10n.sendDesktopTooltip
+                            : l10n.sendMobileTooltip,
                         onTap: _hasText ? _submit : null,
                         background: _hasText
                             ? warm.primary

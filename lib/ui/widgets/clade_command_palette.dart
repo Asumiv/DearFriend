@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
 import '../../data/models/persona.dart';
 import 'persona_avatar.dart';
@@ -159,7 +160,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                               },
                               style: TextStyle(color: warm.ink, fontSize: 14.5),
                               decoration: InputDecoration(
-                                hintText: '搜索朋友、页面或快捷操作…',
+                                hintText: context.l10n.palettePlaceholder,
                                 hintStyle: TextStyle(
                                   color: warm.mutedSoft,
                                   fontSize: 14,
@@ -206,7 +207,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                         ? Padding(
                             padding: const EdgeInsets.symmetric(vertical: 34),
                             child: Text(
-                              '没有找到匹配的结果',
+                              context.l10n.paletteEmpty,
                               style: TextStyle(
                                 color: warm.mutedSoft,
                                 fontSize: 13,

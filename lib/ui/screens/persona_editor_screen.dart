@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/persona.dart';
@@ -34,6 +35,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
   String? _avatarImagePath;
   late bool _humanizedPacing;
   String? _providerId;
+  bool _greetingInitialized = false;
 
   bool get _isEditing => widget.existing != null;
 
@@ -58,14 +60,21 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
     _taglineCtrl = TextEditingController(text: e?.tagline ?? '');
     _emojiCtrl = TextEditingController(text: e?.avatarEmoji ?? '🌿');
     _nicknameCtrl = TextEditingController(text: e?.userNickname ?? '');
-    _greetingCtrl = TextEditingController(
-      text: e?.greeting ?? '嗨，我来了。今天想聊点什么？',
-    );
+    _greetingCtrl = TextEditingController(text: e?.greeting ?? '');
     _promptCtrl = TextEditingController(text: e?.systemPrompt ?? '');
     _avatarColor = e?.avatarColor ?? kWarmAvatarColors.first;
     _avatarImagePath = e?.avatarImagePath;
     _humanizedPacing = e?.humanizedPacing ?? true;
     _providerId = e?.providerId;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_greetingInitialized && !_isEditing && _greetingCtrl.text.isEmpty) {
+      _greetingCtrl.text = context.l10n.defaultGreeting;
+      _greetingInitialized = true;
+    }
   }
 
   @override
@@ -79,11 +88,13 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
     super.dispose();
   }
 
-  Persona _previewPersona() {
+  Persona _previewPersona(AppL10n l10n) {
     final now = DateTime.now();
     return Persona(
       id: widget.existing?.id ?? 'preview',
-      name: _nameCtrl.text.trim().isEmpty ? '新朋友' : _nameCtrl.text.trim(),
+      name: _nameCtrl.text.trim().isEmpty
+          ? l10n.createNewFriend
+          : _nameCtrl.text.trim(),
       tagline: _taglineCtrl.text.trim(),
       systemPrompt: _promptCtrl.text.trim(),
       greeting: _greetingCtrl.text.trim(),
@@ -108,6 +119,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     final state = context.read<AppState>();
+    final l10n = context.l10n;
     final now = DateTime.now();
     final base = widget.existing;
 
@@ -131,7 +143,10 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
 
     await state.savePersona(persona, isNew: !_isEditing);
     if (mounted) {
-      showCladeToast(context, _isEditing ? '人设已保存' : '已创建新朋友「${persona.name}」');
+      showCladeToast(
+        context,
+        _isEditing ? l10n.personaSavedToast : l10n.personaCreatedToast(persona.name),
+      );
       Navigator.pop(context);
     }
   }
@@ -139,31 +154,32 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
   Future<void> _confirmDelete() async {
     final existing = widget.existing;
     if (existing == null) return;
+    final l10n = context.l10n;
     final confirmed = await showCladeModal<bool>(
       context: context,
-      title: '删除「${existing.name}」？',
-      subtitle: '此操作无法撤销',
+      title: l10n.deletePersonaTitle(existing.name),
+      subtitle: l10n.cannotBeUndone,
       maxWidth: 440,
       bodyBuilder: (ctx) => Text(
-        '这会一并删除该角色的聊天记录和长期记忆库。如需留存，建议先在「设置 → 本地备份」导出 JSON。',
+        ctx.l10n.deletePersonaBody,
         style: TextStyle(color: ctx.warm.body, fontSize: 14, height: 1.55),
       ),
       actionsBuilder: (ctx) => [
         TextButton(
           onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('取消'),
+          child: Text(ctx.l10n.cancel),
         ),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: ctx.warm.danger),
           onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('确认删除'),
+          child: Text(ctx.l10n.confirmDelete),
         ),
       ],
     );
     if (confirmed == true && mounted) {
       await context.read<AppState>().deletePersona(existing.id);
       if (mounted) {
-        showCladeToast(context, '已删除「${existing.name}」');
+        showCladeToast(context, l10n.personaDeletedToast(existing.name));
         Navigator.pop(context);
       }
     }
@@ -172,6 +188,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final l10n = context.l10n;
     final providers = context.watch<AppState>().providers;
     final validProviderId =
         providers.any((p) => p.id == _providerId) ? _providerId : null;
@@ -193,19 +210,21 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                 children: [
                   CladeCircleButton(
                     icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
+                    tooltip: l10n.back,
                     onTap: () => Navigator.of(context).pop(),
                   ),
                   const SizedBox(width: 12),
                   Text(
-                    _isEditing ? '编辑朋友人设' : '创建新朋友',
+                    _isEditing
+                        ? l10n.editPersonaScreenTitle
+                        : l10n.createPersonaScreenTitle,
                     style: CladeFonts.serif(context, size: 19),
                   ),
                   const Spacer(),
                   if (_isEditing) ...[
                     CladeCircleButton(
                       icon: Icons.delete_outline_rounded,
-                      tooltip: '删除角色',
+                      tooltip: l10n.deletePersonaTooltip,
                       danger: true,
                       onTap: _confirmDelete,
                     ),
@@ -213,7 +232,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                   ],
                   FilledButton(
                     onPressed: _save,
-                    child: const Text('保存'),
+                    child: Text(l10n.save),
                   ),
                 ],
               ),
@@ -249,7 +268,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                   Row(
                                     children: [
                                       PersonaAvatar(
-                                        persona: _previewPersona(),
+                                        persona: _previewPersona(l10n),
                                         size: 56,
                                       ),
                                       const SizedBox(width: 16),
@@ -260,7 +279,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                           children: [
                                             Text(
                                               _nameCtrl.text.trim().isEmpty
-                                                  ? '给 TA 起个名字'
+                                                  ? l10n.namePlaceholderTitle
                                                   : _nameCtrl.text.trim(),
                                               style: CladeFonts.serif(
                                                 context,
@@ -288,7 +307,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                                     Icons.image_outlined,
                                                     size: 15,
                                                   ),
-                                                  label: const Text('选择本地图片'),
+                                                  label: Text(
+                                                    l10n.pickLocalImage,
+                                                  ),
                                                 ),
                                                 if (_avatarImagePath != null)
                                                   TextButton(
@@ -296,7 +317,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                                       () => _avatarImagePath =
                                                           null,
                                                     ),
-                                                    child: const Text('恢复符号头像'),
+                                                    child: Text(
+                                                      l10n.restoreSymbolAvatar,
+                                                    ),
                                                   ),
                                               ],
                                             ),
@@ -309,7 +332,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                   Divider(height: 1, color: warm.hairline),
                                   const SizedBox(height: 14),
                                   Text(
-                                    '氛围底色与符号',
+                                    l10n.avatarToneAndSymbol,
                                     style: TextStyle(
                                       color: warm.muted,
                                       fontSize: 12.5,
@@ -404,7 +427,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
 
                             // 2. Identity & System Prompt
                             Text(
-                              '角色设定',
+                              l10n.personaSettingsSection,
                               style: CladeFonts.serif(context, size: 19),
                             ),
                             const SizedBox(height: 10),
@@ -418,14 +441,14 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                         Expanded(
                                           child: TextFormField(
                                             controller: _nameCtrl,
-                                            decoration: const InputDecoration(
-                                              labelText: '朋友名字 *',
-                                              hintText: '例如：林深、小满、阿泽',
+                                            decoration: InputDecoration(
+                                              labelText: l10n.friendNameLabel,
+                                              hintText: l10n.friendNameHint,
                                             ),
                                             onChanged: (_) => setState(() {}),
                                             validator: (v) =>
                                                 (v == null || v.trim().isEmpty)
-                                                    ? '请输入名字'
+                                                    ? l10n.friendNameRequired
                                                     : null,
                                           ),
                                         ),
@@ -433,9 +456,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                         Expanded(
                                           child: TextFormField(
                                             controller: _nicknameCtrl,
-                                            decoration: const InputDecoration(
-                                              labelText: 'TA 怎么称呼你（可选）',
-                                              hintText: '留空则自然称呼“你”',
+                                            decoration: InputDecoration(
+                                              labelText: l10n.nicknameLabel,
+                                              hintText: l10n.nicknameHint,
                                             ),
                                           ),
                                         ),
@@ -444,9 +467,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                     const SizedBox(height: 14),
                                     TextFormField(
                                       controller: _taglineCtrl,
-                                      decoration: const InputDecoration(
-                                        labelText: '一句话简介',
-                                        hintText: '例如：温和靠谱的深夜倾听者',
+                                      decoration: InputDecoration(
+                                        labelText: l10n.taglineLabel,
+                                        hintText: l10n.taglineHint,
                                       ),
                                     ),
                                     const SizedBox(height: 14),
@@ -454,10 +477,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                       controller: _promptCtrl,
                                       minLines: 5,
                                       maxLines: 12,
-                                      decoration: const InputDecoration(
-                                        labelText: '人设与说话风格（System Prompt）',
-                                        hintText:
-                                            '描述 TA 的性格、背景、表达习惯、你们之间的关系等…',
+                                      decoration: InputDecoration(
+                                        labelText: l10n.systemPromptLabel,
+                                        hintText: l10n.systemPromptHint,
                                         alignLabelWithHint: true,
                                       ),
                                     ),
@@ -466,9 +488,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                       controller: _greetingCtrl,
                                       minLines: 2,
                                       maxLines: 4,
-                                      decoration: const InputDecoration(
-                                        labelText: '开场问候语',
-                                        hintText: '首次对话或清空记录后 TA 会先说的话',
+                                      decoration: InputDecoration(
+                                        labelText: l10n.greetingLabel,
+                                        hintText: l10n.greetingHint,
                                         alignLabelWithHint: true,
                                       ),
                                     ),
@@ -481,16 +503,15 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
 
                             // 3. Pacing & API Routing
                             Text(
-                              '节奏与接口路由',
+                              l10n.pacingAndRoutingSection,
                               style: CladeFonts.serif(context, size: 19),
                             ),
                             const SizedBox(height: 10),
                             CladeSetCard(
                               children: [
                                 CladeSetRow(
-                                  title: '拟人化分段回复',
-                                  subtitle:
-                                      '开启后像真人发消息一样拆成多条短气泡并模拟打字节奏；关闭则走实时流式单段输出。',
+                                  title: l10n.humanizedPacingTitle,
+                                  subtitle: l10n.humanizedPacingSub,
                                   trailing: CladeSwitch(
                                     value: _humanizedPacing,
                                     onChanged: (v) =>
@@ -502,13 +523,13 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                   child: DropdownButtonFormField<String?>(
                                     initialValue: validProviderId,
                                     dropdownColor: warm.canvas,
-                                    decoration: const InputDecoration(
-                                      labelText: '绑定的 API 接口',
+                                    decoration: InputDecoration(
+                                      labelText: l10n.boundApiLabel,
                                     ),
                                     items: [
-                                      const DropdownMenuItem<String?>(
+                                      DropdownMenuItem<String?>(
                                         value: null,
-                                        child: Text('跟随全局默认 API'),
+                                        child: Text(l10n.followGlobalDefaultApi),
                                       ),
                                       ...providers.map(
                                         (p) => DropdownMenuItem<String?>(
