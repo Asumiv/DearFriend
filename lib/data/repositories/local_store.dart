@@ -36,26 +36,17 @@ class LocalStore {
   final SecretStore _secretStore;
   final _uuid = const Uuid();
 
+  static const String legacyDefaultLinId = 'persona-default-lin';
+  static const String defaultDaFeiYuId = 'persona-default-dafeiyu';
+
   static String _providerSecretKey(String providerId) =>
       'dearfriend_api_key_$providerId';
 
   Future<Database> get _db => _dbHelper.database;
 
-  // ---------------------------------------------------------------------------
-  // Seed default friends on first launch
-  // ---------------------------------------------------------------------------
-  Future<void> seedDefaultsIfEmpty() async {
-    final db = await _db;
-    final count = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM personas'),
-        ) ??
-        0;
-    if (count > 0) return;
-
-    final now = DateTime.now();
-
-    final dafeiyu = Persona(
-      id: 'persona-default-dafeiyu',
+  Persona _buildDefaultDaFeiYu(DateTime now) {
+    return Persona(
+      id: defaultDaFeiYuId,
       name: '大肥鱼',
       tagline: '嘴硬心软的蓝色小鲸鱼娘，爱吃白饭也爱黏着你聊天',
       avatarEmoji: '🐳',
@@ -81,6 +72,22 @@ class LocalStore {
       createdAt: now,
       updatedAt: now,
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Seed default friends on first launch & migrate legacy preset
+  // ---------------------------------------------------------------------------
+  Future<void> seedDefaultsIfEmpty() async {
+    final db = await _db;
+    final count = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM personas'),
+        ) ??
+        0;
+    if (count > 0) return;
+
+    final now = DateTime.now();
+
+    final dafeiyu = _buildDefaultDaFeiYu(now);
 
     final su = Persona(
       id: 'persona-default-su',
@@ -120,6 +127,41 @@ class LocalStore {
         createdAt: now,
       ),
     );
+  }
+
+  /// One-time migration for upgrades from earlier builds whose default preset
+  /// was `persona-default-lin` ("林深") instead of `persona-default-dafeiyu`.
+  Future<bool> migrateLegacyDefaultLinToDaFeiYu() async {
+    final legacy = await getPersona(legacyDefaultLinId);
+    if (legacy == null) return false;
+
+    final existingDaFeiYu = await getPersona(defaultDaFeiYuId);
+    if (existingDaFeiYu != null) return false;
+
+    final now = DateTime.now();
+    final memories = await getMemories(legacyDefaultLinId);
+    final shouldReplaceLegacy =
+        legacy.name.trim() == '林深' && memories.isEmpty;
+
+    final dafeiyu = _buildDefaultDaFeiYu(now).copyWith(
+      providerId: shouldReplaceLegacy ? legacy.providerId : null,
+    );
+
+    if (shouldReplaceLegacy) {
+      await deletePersona(legacyDefaultLinId);
+    }
+
+    await upsertPersona(dafeiyu);
+    await insertMessage(
+      ChatMessage(
+        id: _uuid.v4(),
+        personaId: dafeiyu.id,
+        role: MessageRole.assistant,
+        content: dafeiyu.greeting,
+        createdAt: now,
+      ),
+    );
+    return true;
   }
 
   // ---------------------------------------------------------------------------

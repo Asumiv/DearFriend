@@ -7,6 +7,7 @@ import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/persona.dart';
+import '../../services/desktop_window_service.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/persona_avatar.dart';
@@ -199,42 +200,49 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
         child: Column(
           children: [
             // Clade 52px flat editorial header
-            Container(
-              height: 52,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: warm.canvas,
-                border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-              ),
-              child: Row(
-                children: [
-                  CladeCircleButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: l10n.back,
-                    onTap: () => Navigator.of(context).pop(),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    _isEditing
-                        ? l10n.editPersonaScreenTitle
-                        : l10n.createPersonaScreenTitle,
-                    style: CladeFonts.serif(context, size: 19),
-                  ),
-                  const Spacer(),
-                  if (_isEditing) ...[
+            DesktopWindowDragBar(
+              child: Container(
+                height: 52,
+                padding: EdgeInsets.only(
+                  left: DesktopWindowService.isMacOSDesktop ? 76 : 16,
+                  right: DesktopWindowService.isWindowsDesktop ? 10 : 16,
+                ),
+                decoration: BoxDecoration(
+                  color: warm.canvas,
+                  border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
+                ),
+                child: Row(
+                  children: [
                     CladeCircleButton(
-                      icon: Icons.delete_outline_rounded,
-                      tooltip: l10n.deletePersonaTooltip,
-                      danger: true,
-                      onTap: _confirmDelete,
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: l10n.back,
+                      onTap: () => Navigator.of(context).pop(),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 12),
+                    Text(
+                      _isEditing
+                          ? l10n.editPersonaScreenTitle
+                          : l10n.createPersonaScreenTitle,
+                      style: CladeFonts.serif(context, size: 19),
+                    ),
+                    const Spacer(),
+                    if (_isEditing) ...[
+                      CladeCircleButton(
+                        icon: Icons.delete_outline_rounded,
+                        tooltip: l10n.deletePersonaTooltip,
+                        danger: true,
+                        onTap: _confirmDelete,
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    FilledButton(
+                      onPressed: _save,
+                      child: Text(l10n.save),
+                    ),
+                    if (DesktopWindowService.isWindowsDesktop)
+                      const DesktopWindowControls(),
                   ],
-                  FilledButton(
-                    onPressed: _save,
-                    child: Text(l10n.save),
-                  ),
-                ],
+                ),
               ),
             ),
 

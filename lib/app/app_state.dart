@@ -33,6 +33,7 @@ class AppState extends ChangeNotifier {
   static const _prefActivePersonaId = 'active_persona_id';
   static const _prefAutoMemoryEnabled = 'auto_memory_enabled';
   static const _prefAutoMemoryInterval = 'auto_memory_interval';
+  static const _prefMigratedDefaultDaFeiYu = 'migrated_default_dafeiyu_v1';
 
   static const int defaultAutoMemoryInterval = 6;
 
@@ -130,6 +131,19 @@ class AppState extends ChangeNotifier {
     await _store.seedDefaultsIfEmpty();
 
     final prefs = await SharedPreferences.getInstance();
+    if (!(prefs.getBool(_prefMigratedDefaultDaFeiYu) ?? false)) {
+      final migrated = await _store.migrateLegacyDefaultLinToDaFeiYu();
+      await prefs.setBool(_prefMigratedDefaultDaFeiYu, true);
+      if (migrated &&
+          prefs.getString(_prefActivePersonaId) ==
+              LocalStore.legacyDefaultLinId) {
+        await prefs.setString(
+          _prefActivePersonaId,
+          LocalStore.defaultDaFeiYuId,
+        );
+      }
+    }
+
     final themeStr = prefs.getString(_prefThemeMode) ?? 'system';
     _themeMode = switch (themeStr) {
       'light' => ThemeMode.light,

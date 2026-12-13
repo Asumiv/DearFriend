@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +8,7 @@ import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
 import '../../data/models/persona.dart';
+import '../../services/desktop_window_service.dart';
 import '../widgets/chat_composer.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_command_palette.dart';
@@ -21,13 +23,25 @@ import 'settings_screen.dart';
 enum _WorkspaceTab { chat, friends, memory, settings }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({
+    super.key,
+    this.nowProvider,
+    this.onExitApp,
+  });
+
+  /// Optional clock override for deterministic testing of double-back exit.
+  final DateTime Function()? nowProvider;
+
+  /// Optional exit callback override for testing (defaults to [SystemNavigator.pop]).
+  final VoidCallback? onExitApp;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const _doubleBackExitWindow = Duration(seconds: 2);
+
   final _scrollController = ScrollController();
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
@@ -37,6 +51,33 @@ class _HomeScreenState extends State<HomeScreen> {
   int _lastMessageCount = 0;
   String _lastStreamingSnapshot = '';
   int _heroPromptIndex = 0;
+  DateTime? _lastBackPressedAt;
+
+  bool get _isAndroidMobile =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  void _handleMobileBackPress() {
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      _scaffoldKey.currentState?.closeDrawer();
+      return;
+    }
+
+    final now = (widget.nowProvider ?? DateTime.now)();
+    final last = _lastBackPressedAt;
+    if (last == null || now.difference(last) > _doubleBackExitWindow) {
+      _lastBackPressedAt = now;
+      showCladeToast(
+        context,
+        context.l10n.pressBackAgainToExit,
+        icon: Icons.info_outline_rounded,
+        duration: _doubleBackExitWindow,
+      );
+      return;
+    }
+
+    _lastBackPressedAt = null;
+    (widget.onExitApp ?? SystemNavigator.pop)();
+  }
 
   @override
   void dispose() {
@@ -221,61 +262,68 @@ class _HomeScreenState extends State<HomeScreen> {
     final isWide = width >= 820;
     final isCompactMast = width < 700;
 
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
-            _openCommandPalette(state),
-        const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
-            _openCommandPalette(state),
+    return PopScope(
+      canPop: !_isAndroidMobile,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !_isAndroidMobile) return;
+        _handleMobileBackPress();
       },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-          key: _scaffoldKey,
-          backgroundColor: warm.canvas,
-          drawer: (!isWide && _activeTab == _WorkspaceTab.chat)
-              ? Drawer(
-                  width: 280,
-                  backgroundColor: warm.canvas,
-                  shape: Border(right: BorderSide(color: warm.hairline)),
-                  child: SafeArea(
-                    child: _buildSidebarContent(
-                      context,
-                      state,
-                      closeDrawerOnSelect: true,
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
+              _openCommandPalette(state),
+          const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
+              _openCommandPalette(state),
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            key: _scaffoldKey,
+            backgroundColor: warm.canvas,
+            drawer: (!isWide && _activeTab == _WorkspaceTab.chat)
+                ? Drawer(
+                    width: 280,
+                    backgroundColor: warm.canvas,
+                    shape: Border(right: BorderSide(color: warm.hairline)),
+                    child: SafeArea(
+                      child: _buildSidebarContent(
+                        context,
+                        state,
+                        closeDrawerOnSelect: true,
+                      ),
+                    ),
+                  )
+                : null,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  _buildMasthead(
+                    context,
+                    state,
+                    isWide: isWide,
+                    isCompactMast: isCompactMast,
+                  ),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: CladeMotion.base,
+                      switchInCurve: CladeMotion.editorial,
+                      switchOutCurve: CladeMotion.editorial,
+                      child: KeyedSubtree(
+                        key: ValueKey(_activeTab),
+                        child: switch (_activeTab) {
+                          _WorkspaceTab.chat =>
+                            _buildChatWorkspace(context, state, isWide: isWide),
+                          _WorkspaceTab.friends =>
+                            _buildFriendsGallery(context, state),
+                          _WorkspaceTab.memory => const MemoryView(),
+                          _WorkspaceTab.settings => const SettingsView(),
+                        },
+                      ),
                     ),
                   ),
-                )
-              : null,
-          body: SafeArea(
-            child: Column(
-              children: [
-                _buildMasthead(
-                  context,
-                  state,
-                  isWide: isWide,
-                  isCompactMast: isCompactMast,
-                ),
-                Expanded(
-                  child: AnimatedSwitcher(
-                    duration: CladeMotion.base,
-                    switchInCurve: CladeMotion.editorial,
-                    switchOutCurve: CladeMotion.editorial,
-                    child: KeyedSubtree(
-                      key: ValueKey(_activeTab),
-                      child: switch (_activeTab) {
-                        _WorkspaceTab.chat =>
-                          _buildChatWorkspace(context, state, isWide: isWide),
-                        _WorkspaceTab.friends =>
-                          _buildFriendsGallery(context, state),
-                        _WorkspaceTab.memory => const MemoryView(),
-                        _WorkspaceTab.settings => const SettingsView(),
-                      },
-                    ),
-                  ),
-                ),
-                if (isCompactMast) _buildMobileBottomNav(context),
-              ],
+                  if (isCompactMast) _buildMobileBottomNav(context),
+                ],
+              ),
             ),
           ),
         ),
@@ -295,124 +343,144 @@ class _HomeScreenState extends State<HomeScreen> {
     final isDark = context.isDarkMode;
     final showSearchLabel = MediaQuery.sizeOf(context).width >= 980;
 
-    return Container(
-      height: 52,
-      padding: EdgeInsets.symmetric(horizontal: isCompactMast ? 12 : 22),
-      decoration: BoxDecoration(
-        color: warm.canvas,
-        border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-      ),
-      child: Row(
-        children: [
-          if (isCompactMast && _activeTab == _WorkspaceTab.chat) ...[
-            CladeCircleButton(
-              icon: Icons.menu_rounded,
-              tooltip: l10n.friendsListTooltip,
-              size: 30,
-              onTap: () => _scaffoldKey.currentState?.openDrawer(),
-            ),
-            const SizedBox(width: 8),
-          ],
-          // Serif wordmark
-          Flexible(
-            flex: isCompactMast ? 1 : 0,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 7.5,
-                      height: 7.5,
-                      decoration: BoxDecoration(
-                        color: warm.primary,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'DearFriend',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: CladeFonts.serif(
-                          context,
-                          size: isCompactMast ? 18.5 : 21,
-                          letterSpacing: -0.45,
-                          color: warm.ink,
+    final showWindowsControls = DesktopWindowService.isWindowsDesktop;
+    final reserveMacTrafficLights = DesktopWindowService.isMacOSDesktop;
+
+    return DesktopWindowDragBar(
+      child: Container(
+        height: 52,
+        padding: EdgeInsets.only(
+          left: reserveMacTrafficLights
+              ? 76
+              : (isCompactMast ? 12 : 22),
+          right: showWindowsControls ? 10 : (isCompactMast ? 12 : 22),
+        ),
+        decoration: BoxDecoration(
+          color: warm.canvas,
+          border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
+        ),
+        child: Row(
+          children: [
+            if (isCompactMast && _activeTab == _WorkspaceTab.chat) ...[
+              CladeCircleButton(
+                icon: Icons.menu_rounded,
+                tooltip: l10n.friendsListTooltip,
+                size: 30,
+                onTap: () => _scaffoldKey.currentState?.openDrawer(),
+              ),
+              const SizedBox(width: 8),
+            ],
+            // Serif wordmark
+            Flexible(
+              flex: isCompactMast ? 1 : 0,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: isCompactMast ? 22 : 24,
+                        height: isCompactMast ? 22 : 24,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6.5),
+                          border: Border.all(
+                            color: warm.hairline,
+                            width: 0.6,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Image.asset(
+                          'assets/icon/app_icon.png',
+                          fit: BoxFit.cover,
+                          filterQuality: FilterQuality.high,
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 9),
+                      Flexible(
+                        child: Text(
+                          'DearFriend',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: CladeFonts.serif(
+                            context,
+                            size: isCompactMast ? 18.5 : 21,
+                            letterSpacing: -0.45,
+                            color: warm.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          if (!isCompactMast) ...[
-            const SizedBox(width: 24),
-            _MastNavItem(
-              label: l10n.navChat,
-              active: _activeTab == _WorkspaceTab.chat,
-              onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
-            ),
-            _MastNavItem(
-              label: l10n.navFriends,
-              active: _activeTab == _WorkspaceTab.friends,
-              onTap: () => setState(() => _activeTab = _WorkspaceTab.friends),
-            ),
-            _MastNavItem(
-              label: l10n.navMemory,
-              active: _activeTab == _WorkspaceTab.memory,
-              onTap: () => setState(() => _activeTab = _WorkspaceTab.memory),
-            ),
-            _MastNavItem(
-              label: l10n.navSettings,
-              active: _activeTab == _WorkspaceTab.settings,
-              onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
-            ),
-            const Spacer(),
-          ] else
-            const SizedBox(width: 8),
+            if (!isCompactMast) ...[
+              const SizedBox(width: 24),
+              _MastNavItem(
+                label: l10n.navChat,
+                active: _activeTab == _WorkspaceTab.chat,
+                onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
+              ),
+              _MastNavItem(
+                label: l10n.navFriends,
+                active: _activeTab == _WorkspaceTab.friends,
+                onTap: () => setState(() => _activeTab = _WorkspaceTab.friends),
+              ),
+              _MastNavItem(
+                label: l10n.navMemory,
+                active: _activeTab == _WorkspaceTab.memory,
+                onTap: () => setState(() => _activeTab = _WorkspaceTab.memory),
+              ),
+              _MastNavItem(
+                label: l10n.navSettings,
+                active: _activeTab == _WorkspaceTab.settings,
+                onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
+              ),
+              const Spacer(),
+            ] else
+              const Spacer(),
 
-          // Right .mast-tools
-          if (!isCompactMast) ...[
-            _MastSearchButton(
-              showLabel: showSearchLabel,
-              onTap: () => _openCommandPalette(state),
-            ),
-            const SizedBox(width: 8),
-          ] else ...[
+            // Right .mast-tools
+            if (!isCompactMast) ...[
+              _MastSearchButton(
+                showLabel: showSearchLabel,
+                onTap: () => _openCommandPalette(state),
+              ),
+              const SizedBox(width: 8),
+            ] else ...[
+              CladeCircleButton(
+                icon: Icons.search_rounded,
+                tooltip: l10n.quickSearchTooltip,
+                size: 30,
+                onTap: () => _openCommandPalette(state),
+              ),
+              const SizedBox(width: 6),
+            ],
+            if (state.providers.isEmpty) ...[
+              CladeCircleButton(
+                icon: Icons.key_outlined,
+                tooltip: l10n.noApiWarningTooltip,
+                size: isCompactMast ? 30 : 32,
+                warning: true,
+                onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
+              ),
+              SizedBox(width: isCompactMast ? 6 : 8),
+            ],
             CladeCircleButton(
-              icon: Icons.search_rounded,
-              tooltip: l10n.quickSearchTooltip,
-              size: 30,
-              onTap: () => _openCommandPalette(state),
-            ),
-            const SizedBox(width: 6),
-          ],
-          if (state.providers.isEmpty) ...[
-            CladeCircleButton(
-              icon: Icons.key_outlined,
-              tooltip: l10n.noApiWarningTooltip,
+              icon: isDark
+                  ? Icons.wb_sunny_outlined
+                  : Icons.dark_mode_outlined,
+              tooltip: isDark
+                  ? l10n.switchToLightTooltip
+                  : l10n.switchToDarkTooltip,
               size: isCompactMast ? 30 : 32,
-              warning: true,
-              onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
+              onTap: () => _toggleQuickTheme(state),
             ),
-            SizedBox(width: isCompactMast ? 6 : 8),
+            if (showWindowsControls) const DesktopWindowControls(),
           ],
-          CladeCircleButton(
-            icon: isDark
-                ? Icons.wb_sunny_outlined
-                : Icons.dark_mode_outlined,
-            tooltip: isDark
-                ? l10n.switchToLightTooltip
-                : l10n.switchToDarkTooltip,
-            size: isCompactMast ? 30 : 32,
-            onTap: () => _toggleQuickTheme(state),
-          ),
-        ],
+        ),
       ),
     );
   }

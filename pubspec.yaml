@@ -72,6 +72,7 @@ flutter:
 
   assets:
     - assets/avatars/
+    - assets/icon/app_icon.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

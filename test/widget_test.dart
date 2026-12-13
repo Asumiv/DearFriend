@@ -505,6 +505,80 @@ void main() {
       expect((await store.getMessages(persona.id)).any((m) => m.id == 'msg-keep-1'), isTrue);
       expect((await store.getMemories(persona.id)).any((m) => m.id == 'mem-keep-1'), isTrue);
     });
+
+    test('migrates legacy persona-default-lin to Da Fei Yu once and preserves API binding', () async {
+      final now = DateTime.now();
+      await store.upsertPersona(
+        Persona(
+          id: LocalStore.legacyDefaultLinId,
+          name: '林深',
+          tagline: '旧默认',
+          systemPrompt: '你是林深',
+          greeting: '嗨',
+          providerId: 'api-custom-1',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      await store.upsertPersona(
+        Persona(
+          id: 'persona-default-su',
+          name: '苏夏',
+          tagline: '',
+          systemPrompt: '你是苏夏',
+          greeting: '哈喽',
+          createdAt: now.subtract(const Duration(seconds: 1)),
+          updatedAt: now.subtract(const Duration(seconds: 1)),
+        ),
+      );
+
+      SharedPreferences.setMockInitialValues({
+        'active_persona_id': LocalStore.legacyDefaultLinId,
+      });
+
+      final state = AppState(store: store, chatService: OpenAiChatService());
+      await state.initialize();
+
+      expect(state.personas.any((p) => p.id == LocalStore.legacyDefaultLinId), isFalse);
+      final dafeiyu = state.personas.firstWhere((p) => p.id == LocalStore.defaultDaFeiYuId);
+      expect(dafeiyu.name, '大肥鱼');
+      expect(dafeiyu.avatarImagePath, 'assets/avatars/dafeiyu.png');
+      expect(dafeiyu.providerId, 'api-custom-1');
+      expect(state.activePersonaId, LocalStore.defaultDaFeiYuId);
+      expect(state.messages.single.content, dafeiyu.greeting);
+
+      state.dispose();
+    });
+
+    test('preserves legacy persona-default-lin with memories while adding Da Fei Yu', () async {
+      final now = DateTime.now();
+      await store.upsertPersona(
+        Persona(
+          id: LocalStore.legacyDefaultLinId,
+          name: '林深',
+          tagline: '有记忆的老朋友',
+          systemPrompt: '你是林深',
+          greeting: '嗨',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      await store.upsertMemory(
+        MemoryItem(
+          id: 'm-lin-1',
+          personaId: LocalStore.legacyDefaultLinId,
+          content: '重要记忆',
+          createdAt: now,
+        ),
+      );
+
+      final migrated = await store.migrateLegacyDefaultLinToDaFeiYu();
+      expect(migrated, isTrue);
+      final personas = await store.getPersonas();
+      expect(personas.any((p) => p.id == LocalStore.legacyDefaultLinId), isTrue);
+      expect(personas.any((p) => p.id == LocalStore.defaultDaFeiYuId), isTrue);
+      expect((await store.getMemories(LocalStore.legacyDefaultLinId)).length, 1);
+    });
   });
 
   group('AppState persona switching, context retention & auto-memory', () {
@@ -939,5 +1013,167 @@ void main() {
       state.dispose();
       await tester.runAsync(() => dbHelper.close());
     });
+
+    testWidgets(
+      'requires double back press within 2s to exit on Android mobile and closes drawer first',
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        DatabaseHelper.ensurePlatformInitialized();
+        late DatabaseHelper dbHelper;
+        late AppState state;
+
+        await tester.runAsync(() async {
+          dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+          final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+          state = AppState(
+            store: store,
+            chatService: OpenAiChatService(),
+          );
+          await state.initialize();
+        });
+
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var fakeNow = DateTime(2026, 12, 14, 1, 0, 0);
+        var exitCalls = 0;
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider.value(
+            value: state,
+            child: MaterialApp(
+              theme: AppTheme.build(Brightness.light),
+              home: HomeScreen(
+                nowProvider: () => fakeNow,
+                onExitApp: () => exitCalls++,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // 1. Open drawer, press back -> closes drawer without exiting or showing exit toast
+        await tester.tap(find.byIcon(Icons.menu_rounded));
+        await tester.pumpAndSettle();
+        expect(find.byType(Drawer), findsOneWidget);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(Drawer), findsNothing);
+        expect(exitCalls, 0);
+        expect(find.text('再按一次返回退出应用'), findsNothing);
+
+        // 2. First back press on root -> shows toast, does not exit
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(exitCalls, 0);
+        expect(find.text('再按一次返回退出应用'), findsOneWidget);
+
+        // 3. Back press after >2s window -> still shows toast, does not exit
+        fakeNow = fakeNow.add(const Duration(milliseconds: 2500));
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(exitCalls, 0);
+
+        // 4. Second back press within 2s window -> exits app
+        fakeNow = fakeNow.add(const Duration(milliseconds: 800));
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(exitCalls, 1);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        state.dispose();
+        await tester.runAsync(() => dbHelper.close());
+      },
+    );
+
+    testWidgets(
+      'renders Settings segmented controls cleanly on narrow 360px mobile with large text scale',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        DatabaseHelper.ensurePlatformInitialized();
+        late DatabaseHelper dbHelper;
+        late AppState state;
+
+        await tester.runAsync(() async {
+          dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+          final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+          state = AppState(
+            store: store,
+            chatService: OpenAiChatService(),
+          );
+          await state.initialize();
+        });
+
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider.value(
+            value: state,
+            child: MaterialApp(
+              theme: AppTheme.build(Brightness.light),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: const TextScaler.linear(1.25),
+                ),
+                child: child!,
+              ),
+              home: const HomeScreen(),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // Navigate to Settings on mobile bottom nav
+        await tester.tap(find.text('设置'));
+        await tester.pump(const Duration(milliseconds: 500));
+
+        final settingsScrollable = find.byType(Scrollable).last;
+
+        // Scroll to Appearance theme segmented control
+        await tester.scrollUntilVisible(
+          find.text('跟随系统'),
+          180,
+          scrollable: settingsScrollable,
+        );
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(tester.takeException(), isNull);
+
+        // Verify each theme segment's text stays strictly inside its pill bounds
+        for (final label in ['跟随系统', '暖纸浅色', '炭黑暗色']) {
+          final textFinder = find.text(label);
+          expect(textFinder, findsOneWidget);
+          final pillFinder = find.ancestor(
+            of: textFinder,
+            matching: find.byType(AnimatedContainer),
+          ).first;
+          final textRect = tester.getRect(textFinder);
+          final pillRect = tester.getRect(pillFinder);
+          expect(textRect.left, greaterThanOrEqualTo(pillRect.left));
+          expect(textRect.right, lessThanOrEqualTo(pillRect.right));
+        }
+
+        // Scroll down to auto-memory interval slider and verify zero overflow
+        await tester.scrollUntilVisible(
+          find.byType(Slider),
+          200,
+          scrollable: settingsScrollable,
+        );
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byType(Slider), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        state.dispose();
+        await tester.runAsync(() => dbHelper.close());
+      },
+    );
   });
 }

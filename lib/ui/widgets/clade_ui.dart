@@ -11,6 +11,7 @@ void showCladeToast(
   BuildContext context,
   String message, {
   bool isError = false,
+  IconData? icon,
   Duration duration = const Duration(seconds: 2),
 }) {
   final warm = context.warm;
@@ -30,7 +31,10 @@ void showCladeToast(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
+            icon ??
+                (isError
+                    ? Icons.error_outline_rounded
+                    : Icons.check_circle_outline_rounded),
             size: 16,
             color: isError ? Colors.white : warm.primary,
           ),
@@ -483,73 +487,96 @@ class CladeSegmentedControl<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: warm.surfaceSoft,
-        borderRadius: BorderRadius.circular(CladeRadius.tooltip),
-        border: Border.all(color: warm.hairline),
-      ),
-      child: Row(
-        mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-        children: items.map((item) {
-          final isSelected = item.$1 == selected;
-          final child = MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              onTap: () => onChanged(item.$1),
-              child: AnimatedContainer(
-                duration: CladeMotion.base,
-                curve: CladeMotion.editorial,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: isSelected ? warm.canvas : Colors.transparent,
-                  borderRadius: BorderRadius.circular(CladeRadius.control - 1),
-                  border: Border.all(
-                    color: isSelected ? warm.hairline : Colors.transparent,
-                  ),
-                  boxShadow: isSelected
-                      ? [
-                          BoxShadow(
-                            color: warm.hoverShadow,
-                            blurRadius: 3,
-                            offset: const Offset(0, 1),
-                          ),
-                        ]
-                      : null,
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (item.$3 != null) ...[
-                      Icon(
-                        item.$3,
-                        size: 15,
-                        color: isSelected ? warm.ink : warm.muted,
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Text(
-                      item.$2,
-                      style: TextStyle(
-                        color: isSelected ? warm.ink : warm.muted,
-                        fontSize: 13,
-                        fontWeight:
-                            isSelected ? FontWeight.w500 : FontWeight.w400,
-                      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final slotWidth =
+            (expand && constraints.hasBoundedWidth && items.isNotEmpty)
+                ? (constraints.maxWidth - 8) / items.length
+                : double.infinity;
+        final compact = slotWidth < 120;
+
+        return Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: warm.surfaceSoft,
+            borderRadius: BorderRadius.circular(CladeRadius.tooltip),
+            border: Border.all(color: warm.hairline),
+          ),
+          child: Row(
+            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+            children: items.map((item) {
+              final isSelected = item.$1 == selected;
+              final content = Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (item.$3 != null) ...[
+                    Icon(
+                      item.$3,
+                      size: compact ? 14 : 15,
+                      color: isSelected ? warm.ink : warm.muted,
                     ),
+                    SizedBox(width: compact ? 4 : 6),
                   ],
+                  Text(
+                    item.$2,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      color: isSelected ? warm.ink : warm.muted,
+                      fontSize: compact ? 12.5 : 13,
+                      fontWeight:
+                          isSelected ? FontWeight.w500 : FontWeight.w400,
+                    ),
+                  ),
+                ],
+              );
+
+              final child = MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onChanged(item.$1),
+                  child: AnimatedContainer(
+                    duration: CladeMotion.base,
+                    curve: CladeMotion.editorial,
+                    alignment: Alignment.center,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 6 : 12,
+                      vertical: compact ? 8 : 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isSelected ? warm.canvas : Colors.transparent,
+                      borderRadius:
+                          BorderRadius.circular(CladeRadius.control - 1),
+                      border: Border.all(
+                        color: isSelected ? warm.hairline : Colors.transparent,
+                      ),
+                      boxShadow: isSelected
+                          ? [
+                              BoxShadow(
+                                color: warm.hoverShadow,
+                                blurRadius: 3,
+                                offset: const Offset(0, 1),
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: expand
+                        ? FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.center,
+                            child: content,
+                          )
+                        : content,
+                  ),
                 ),
-              ),
-            ),
-          );
-          return expand ? Expanded(child: child) : child;
-        }).toList(),
-      ),
+              );
+              return expand ? Expanded(child: child) : child;
+            }).toList(),
+          ),
+        );
+      },
     );
   }
 }

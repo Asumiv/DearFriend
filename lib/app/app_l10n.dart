@@ -187,6 +187,15 @@ class AppL10n {
       );
   String get confirmClear => _pick('确认清空', '確認清空', 'Clear chat');
   String get chatClearedToast => _pick('聊天记录已清空', '聊天紀錄已清空', 'Chat cleared');
+  String get pressBackAgainToExit => _pick(
+        '再按一次返回退出应用',
+        '再按一次返回退出應用程式',
+        'Press back again to exit',
+      );
+  String get windowMinimizeTooltip => _pick('最小化', '最小化', 'Minimize');
+  String get windowMaximizeTooltip => _pick('最大化', '最大化', 'Maximize');
+  String get windowRestoreTooltip => _pick('向下还原', '還原視窗', 'Restore');
+  String get windowCloseTooltip => _pick('关闭', '關閉', 'Close');
 
   // ---------------------------------------------------------------------------
   // Composer & Message Bubble
@@ -398,7 +407,7 @@ class AppL10n {
   String get personaSettingsSection => _pick('角色设定', '角色設定', 'Persona Identity');
   String get friendNameLabel => _pick('朋友名字 *', '朋友名字 *', 'Name *');
   String get friendNameHint =>
-      _pick('例如：林深、小满、阿泽', '例如：林深、小滿、阿澤', 'e.g. Lin, Alex, Maya');
+      _pick('例如：大肥鱼、小满、阿泽', '例如：大肥魚、小滿、阿澤', 'e.g. Da Fei Yu, Alex, Maya');
   String get friendNameRequired => _pick('请输入名字', '請輸入名字', 'Please enter a name');
   String get nicknameLabel =>
       _pick('TA 怎么称呼你（可选）', 'TA 怎麼稱呼你（選填）', 'Your nickname (optional)');

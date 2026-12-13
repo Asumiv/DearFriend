@@ -16,6 +16,22 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+
+#ifndef DWMWCP_ROUND
+#define DWMWCP_ROUND 2
+#endif
+
+void ExtendFrameIntoClientArea(HWND hwnd) {
+  const MARGINS margins = {0, 0, 1, 0};
+  DwmExtendFrameIntoClientArea(hwnd, &margins);
+  const DWORD corner_pref = DWMWCP_ROUND;
+  DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner_pref,
+                        sizeof(corner_pref));
+}
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -145,6 +161,14 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   UpdateTheme(window);
+  ExtendFrameIntoClientArea(window);
+
+  // Trigger WM_NCCALCSIZE immediately so the native title bar is hidden from
+  // the very first frame while preserving native shadow, rounded corners, and
+  // resize borders.
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
 
   return OnCreate();
 }
@@ -179,6 +203,44 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_NCCALCSIZE: {
+      if (wparam == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        const HMONITOR monitor =
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+        const int frame_x = GetSystemMetricsForDpi(SM_CXFRAME, dpi) +
+                            GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int frame_y = GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
+                            GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+
+        // Keep native left/right/bottom resize borders and trim top title bar.
+        params->rgrc[0].left += frame_x;
+        params->rgrc[0].right -= frame_x;
+        params->rgrc[0].bottom -= frame_y;
+        if (IsZoomed(hwnd)) {
+          params->rgrc[0].top += frame_y;
+        }
+        return 0;
+      }
+      break;
+    }
+
+    case WM_GETMINMAXINFO: {
+      auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+      const HMONITOR monitor =
+          MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+      const double scale = dpi / 96.0;
+      info->ptMinTrackSize.x = Scale(640, scale);
+      info->ptMinTrackSize.y = Scale(500, scale);
+      return 0;
+    }
+
+    case WM_DWMCOMPOSITIONCHANGED:
+      ExtendFrameIntoClientArea(hwnd);
+      return 0;
+
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();

@@ -7,6 +7,7 @@ import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/memory_item.dart';
+import '../../services/desktop_window_service.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/persona_avatar.dart';
@@ -25,28 +26,36 @@ class MemoryScreen extends StatelessWidget {
       body: SafeArea(
         child: Column(
           children: [
-            Container(
-              height: 52,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: warm.canvas,
-                border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-              ),
-              child: Row(
-                children: [
-                  CladeCircleButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: l10n.back,
-                    onTap: () => Navigator.of(context).pop(),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    persona != null
-                        ? l10n.memoryScreenTitle(persona.name)
-                        : l10n.paletteMemoryTitle,
-                    style: CladeFonts.serif(context, size: 19),
-                  ),
-                ],
+            DesktopWindowDragBar(
+              child: Container(
+                height: 52,
+                padding: EdgeInsets.only(
+                  left: DesktopWindowService.isMacOSDesktop ? 76 : 16,
+                  right: DesktopWindowService.isWindowsDesktop ? 10 : 16,
+                ),
+                decoration: BoxDecoration(
+                  color: warm.canvas,
+                  border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
+                ),
+                child: Row(
+                  children: [
+                    CladeCircleButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: l10n.back,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      persona != null
+                          ? l10n.memoryScreenTitle(persona.name)
+                          : l10n.paletteMemoryTitle,
+                      style: CladeFonts.serif(context, size: 19),
+                    ),
+                    const Spacer(),
+                    if (DesktopWindowService.isWindowsDesktop)
+                      const DesktopWindowControls(),
+                  ],
+                ),
               ),
             ),
             const Expanded(child: MemoryView(showPersonaSwitcher: false)),

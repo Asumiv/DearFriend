@@ -12,6 +12,7 @@ import '../../app/theme.dart';
 import '../../data/models/api_provider.dart';
 import '../../data/models/backup_bundle.dart';
 import '../../data/repositories/local_store.dart';
+import '../../services/desktop_window_service.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
 
@@ -28,26 +29,34 @@ class SettingsScreen extends StatelessWidget {
       body: SafeArea(
         child: Column(
           children: [
-            Container(
-              height: 52,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: warm.canvas,
-                border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-              ),
-              child: Row(
-                children: [
-                  CladeCircleButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: l10n.back,
-                    onTap: () => Navigator.of(context).pop(),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    l10n.paletteSettingsTitle,
-                    style: CladeFonts.serif(context, size: 19),
-                  ),
-                ],
+            DesktopWindowDragBar(
+              child: Container(
+                height: 52,
+                padding: EdgeInsets.only(
+                  left: DesktopWindowService.isMacOSDesktop ? 76 : 16,
+                  right: DesktopWindowService.isWindowsDesktop ? 10 : 16,
+                ),
+                decoration: BoxDecoration(
+                  color: warm.canvas,
+                  border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
+                ),
+                child: Row(
+                  children: [
+                    CladeCircleButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: l10n.back,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      l10n.paletteSettingsTitle,
+                      style: CladeFonts.serif(context, size: 19),
+                    ),
+                    const Spacer(),
+                    if (DesktopWindowService.isWindowsDesktop)
+                      const DesktopWindowControls(),
+                  ],
+                ),
               ),
             ),
             const Expanded(child: SettingsView()),
@@ -313,7 +322,9 @@ class _SettingsViewState extends State<SettingsView> {
     final warm = context.warm;
     final l10n = context.l10n;
     final state = context.watch<AppState>();
-    final isWide = MediaQuery.sizeOf(context).width >= 860;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isWide = screenWidth >= 860;
+    final isCompact = screenWidth < 600;
 
     return Stack(
       children: [
@@ -389,7 +400,12 @@ class _SettingsViewState extends State<SettingsView> {
                   constraints: const BoxConstraints(maxWidth: 760),
                   child: ListView(
                     controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(28, 28, 28, 72),
+                    padding: EdgeInsets.fromLTRB(
+                      isCompact ? 16 : 28,
+                      isCompact ? 20 : 28,
+                      isCompact ? 16 : 28,
+                      isCompact ? 48 : 72,
+                    ),
                     children: [
                       Text(
                         l10n.settingsHeadline,
@@ -482,7 +498,7 @@ class _SettingsViewState extends State<SettingsView> {
                       ),
                       const SizedBox(height: 12),
                       CladeSetCard(
-                        padding: const EdgeInsets.all(14),
+                        padding: EdgeInsets.all(isCompact ? 8 : 14),
                         children: [
                           CladeSegmentedControl<ThemeMode>(
                             expand: true,
@@ -519,7 +535,7 @@ class _SettingsViewState extends State<SettingsView> {
                       ),
                       const SizedBox(height: 12),
                       CladeSetCard(
-                        padding: const EdgeInsets.all(14),
+                        padding: EdgeInsets.all(isCompact ? 8 : 14),
                         children: [
                           CladeSegmentedControl<AppLanguage>(
                             expand: true,
@@ -560,40 +576,81 @@ class _SettingsViewState extends State<SettingsView> {
                             Padding(
                               padding:
                                   const EdgeInsets.fromLTRB(18, 12, 18, 14),
-                              child: Row(
-                                children: [
-                                  Text(
-                                    l10n.triggerInterval,
-                                    style: TextStyle(
-                                      color: warm.ink,
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w500,
+                              child: isCompact
+                                  ? Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Text(
+                                              l10n.triggerInterval,
+                                              style: TextStyle(
+                                                color: warm.ink,
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                            const Spacer(),
+                                            CladeMonoTag(
+                                              label: l10n.everyNTurns(
+                                                state.autoMemoryInterval,
+                                              ),
+                                              highlight: true,
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Slider(
+                                          value: state.autoMemoryInterval
+                                              .clamp(2, 30)
+                                              .toDouble(),
+                                          min: 2,
+                                          max: 30,
+                                          divisions: 28,
+                                          onChanged: (val) =>
+                                              state.setAutoMemorySettings(
+                                            enabled: true,
+                                            interval: val.round(),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Row(
+                                      children: [
+                                        Text(
+                                          l10n.triggerInterval,
+                                          style: TextStyle(
+                                            color: warm.ink,
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        CladeMonoTag(
+                                          label: l10n.everyNTurns(
+                                            state.autoMemoryInterval,
+                                          ),
+                                          highlight: true,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Slider(
+                                            value: state.autoMemoryInterval
+                                                .clamp(2, 30)
+                                                .toDouble(),
+                                            min: 2,
+                                            max: 30,
+                                            divisions: 28,
+                                            onChanged: (val) =>
+                                                state.setAutoMemorySettings(
+                                              enabled: true,
+                                              interval: val.round(),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  CladeMonoTag(
-                                    label:
-                                        l10n.everyNTurns(state.autoMemoryInterval),
-                                    highlight: true,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Slider(
-                                      value: state.autoMemoryInterval
-                                          .clamp(2, 30)
-                                          .toDouble(),
-                                      min: 2,
-                                      max: 30,
-                                      divisions: 28,
-                                      onChanged: (val) =>
-                                          state.setAutoMemorySettings(
-                                        enabled: true,
-                                        interval: val.round(),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
                             ),
                         ],
                       ),
