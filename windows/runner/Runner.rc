@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.afriend" "\0"
-            VALUE "FileDescription", "a_friend" "\0"
+            VALUE "CompanyName", "com.dearfriend" "\0"
+            VALUE "FileDescription", "DearFriend" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "a_friend" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.afriend. All rights reserved." "\0"
-            VALUE "OriginalFilename", "a_friend.exe" "\0"
-            VALUE "ProductName", "a_friend" "\0"
+            VALUE "InternalName", "DearFriend" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 DearFriend. All rights reserved." "\0"
+            VALUE "OriginalFilename", "DearFriend.exe" "\0"
+            VALUE "ProductName", "DearFriend" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

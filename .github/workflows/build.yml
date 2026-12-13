@@ -1,8 +1,6 @@
 name: Build Windows & Android
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -35,7 +33,7 @@ jobs:
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: a-friend-android-apk
+          name: dear-friend-android-apk
           path: build/app/outputs/flutter-apk/app-release.apk
 
   build-windows:
@@ -58,5 +56,5 @@ jobs:
       - run: flutter build windows --release
       - uses: actions/upload-artifact@v4
         with:
-          name: a-friend-windows-x64
+          name: dear-friend-windows-x64
           path: build/windows/x64/runner/Release/

@@ -11,7 +11,7 @@ class DatabaseHelper {
   /// Allows passing `inMemoryDatabasePath` in unit tests.
   final String? customPath;
 
-  static const _dbName = 'a_friend.db';
+  static const _dbName = 'dear_friend.db';
   static const _dbVersion = 1;
 
   Database? _database;

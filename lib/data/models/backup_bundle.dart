@@ -24,7 +24,7 @@ class BackupBundle {
 
   Map<String, dynamic> toJson() {
     return {
-      'app': 'A Friend',
+      'app': 'DearFriend',
       'schemaVersion': schemaVersion,
       'exportedAt': exportedAt.toIso8601String(),
       'personas': personas.map((e) => e.toJson()).toList(),

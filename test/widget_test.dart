@@ -1,17 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:a_friend/data/db/database_helper.dart';
-import 'package:a_friend/data/models/api_provider.dart';
-import 'package:a_friend/data/models/backup_bundle.dart';
-import 'package:a_friend/data/models/chat_message.dart';
-import 'package:a_friend/data/models/memory_item.dart';
-import 'package:a_friend/data/models/persona.dart';
-import 'package:a_friend/data/repositories/local_store.dart';
-import 'package:a_friend/services/memory_extractor.dart';
-import 'package:a_friend/services/openai_chat_service.dart';
-import 'package:a_friend/services/pacing_engine.dart';
-import 'package:a_friend/services/prompt_builder.dart';
+import 'package:dear_friend/data/db/database_helper.dart';
+import 'package:dear_friend/data/models/api_provider.dart';
+import 'package:dear_friend/data/models/backup_bundle.dart';
+import 'package:dear_friend/data/models/chat_message.dart';
+import 'package:dear_friend/data/models/memory_item.dart';
+import 'package:dear_friend/data/models/persona.dart';
+import 'package:dear_friend/data/repositories/local_store.dart';
+import 'package:dear_friend/services/memory_extractor.dart';
+import 'package:dear_friend/services/openai_chat_service.dart';
+import 'package:dear_friend/services/pacing_engine.dart';
+import 'package:dear_friend/services/prompt_builder.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -284,7 +284,7 @@ void main() {
       final mem = MemoryItem(
         id: 'mem-1',
         personaId: personas.first.id,
-        content: '正在开发 A Friend',
+        content: '正在开发 DearFriend',
         category: '经历',
         createdAt: DateTime.now(),
       );

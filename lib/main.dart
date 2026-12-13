@@ -22,20 +22,20 @@ void main() {
         store: store,
         chatService: chatService,
       )..initialize(),
-      child: const AFriendApp(),
+      child: const DearFriendApp(),
     ),
   );
 }
 
-class AFriendApp extends StatelessWidget {
-  const AFriendApp({super.key});
+class DearFriendApp extends StatelessWidget {
+  const DearFriendApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     final themeMode = context.select<AppState, ThemeMode>((s) => s.themeMode);
 
     return MaterialApp(
-      title: 'A Friend',
+      title: 'DearFriend',
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
       theme: AppTheme.build(Brightness.light),

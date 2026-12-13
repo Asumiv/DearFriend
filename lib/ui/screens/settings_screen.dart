@@ -80,10 +80,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final jsonStr = bundle.toPrettyJson();
       final bytes = utf8.encode(jsonStr);
       final fileName =
-          'a_friend_backup_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.json';
+          'dear_friend_backup_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.json';
 
       final savedUri = await FilePicker.saveFile(
-        dialogTitle: '导出 A Friend 备份',
+        dialogTitle: '导出 DearFriend 备份',
         fileName: fileName,
         mimeType: 'application/json',
         bytes: bytes,

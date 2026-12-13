@@ -1,4 +1,4 @@
-# A Friend
+# DearFriend
 
 一款面向 **Windows 桌面端** 与 **Android** 的极简、温润风格纯聊天 AI 客户端（基于 Flutter）。
 
@@ -26,7 +26,7 @@ C:\src\flutter\bin\flutter.bat test
 flutter run -d windows
 flutter build windows --release
 ```
-构建产物位于 `build/windows/x64/runner/Release/`。
+构建产物位于 `build/windows/x64/runner/Release/`（可执行文件 `DearFriend.exe`）。
 
 ### 运行 / 打包 Android APK
 需要安装 **Android Studio & Android SDK** 并完成 `flutter doctor --android-licenses`，然后执行：
@@ -36,4 +36,4 @@ flutter build apk --release
 ```
 构建产物位于 `build/app/outputs/flutter-apk/app-release.apk`。
 
-> **免本地重型环境打包**：仓库已内置 `.github/workflows/build.yml`，推送到 GitHub 后可在 Actions 页面直接下载自动构建好的 Windows ZIP 和 Android APK。
+> **云端手动打包**：仓库已内置 `.github/workflows/build.yml`（默认不会随 `git push` 自动触发）。需要打包时，前往 GitHub 仓库的 **Actions** 页面，点击 **Build Windows & Android** → **Run workflow** 即可手动构建并下载 Windows 压缩包和 Android APK。

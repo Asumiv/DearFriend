@@ -196,7 +196,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(width: 10),
               Text(
-                'A Friend',
+                'DearFriend',
                 style: TextStyle(
                   color: warm.textPrimary,
                   fontSize: 16,

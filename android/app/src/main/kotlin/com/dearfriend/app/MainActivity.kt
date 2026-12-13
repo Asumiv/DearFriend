@@ -1,4 +1,4 @@
-package com.afriend.a_friend
+package com.dearfriend.app
 
 import io.flutter.embedding.android.FlutterActivity
 
