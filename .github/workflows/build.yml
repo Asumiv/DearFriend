@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release 版本号（留空则自动生成，例如 v1.0.0）'
+        description: 'Release 版本号（例如 v1.0.1 或 1.0.1，留空则自动按时间生成）'
         required: false
         default: ''
 
@@ -14,8 +14,32 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      numeric_version: ${{ steps.meta.outputs.numeric_version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve release tag & version
+        id: meta
+        run: |
+          PUB_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          RAW_TAG="${{ inputs.release_tag }}"
+          if [ -z "$RAW_TAG" ]; then
+            TAG="build-$(date -u +%Y%m%d-%H%M)"
+            VER="$TAG"
+          else
+            TAG="$RAW_TAG"
+            VER="${RAW_TAG#v}"
+          fi
+          if echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            NUM_VER=$(echo "$VER" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
+          else
+            NUM_VER="${PUB_VER:-1.0.0}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "numeric_version=$NUM_VER" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -38,15 +62,17 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter build apk --release
-      - name: Prepare standalone APK
+      - run: flutter build apk --release --target-platform android-arm64
+      - name: Prepare standalone arm64-v8a APK
+        env:
+          APP_VER: ${{ needs.test.outputs.version }}
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/DearFriend-Android.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/DearFriend-${APP_VER}-arm64-v8a.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: staging-android
-          path: dist/DearFriend-Android.apk
+          path: dist/DearFriend-*-arm64-v8a.apk
           retention-days: 1
 
   build-windows:
@@ -74,20 +100,20 @@ jobs:
       - run: flutter build windows --release
       - name: Build Windows Installer (.exe)
         shell: pwsh
+        env:
+          APP_VER: ${{ needs.test.outputs.version }}
+          NUM_VER: ${{ needs.test.outputs.numeric_version }}
         run: |
-          $version = "${{ inputs.release_tag }}" -replace '^v', ''
-          if (-not $version -or $version -notmatch '^\d+\.\d+\.\d+') {
-            $version = "1.0.0"
-          }
-          iscc "/DMyAppVersion=$version" windows\installer\dearfriend.iss
+          $outputName = "DearFriend-$env:APP_VER-windows-x64-setup"
+          iscc "/DMyAppVersion=$env:NUM_VER" "/DOutputName=$outputName" windows\installer\dearfriend.iss
       - uses: actions/upload-artifact@v4
         with:
           name: staging-windows
-          path: build/installer/DearFriend-Installer.exe
+          path: build/installer/DearFriend-*-windows-x64-setup.exe
           retention-days: 1
 
   publish-release:
-    needs: [build-android, build-windows]
+    needs: [test, build-android, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -98,29 +124,24 @@ jobs:
         with:
           name: staging-windows
           path: release-assets
-      - name: Resolve release tag
-        id: meta
-        run: |
-          TAG="${{ inputs.release_tag }}"
-          if [ -z "$TAG" ]; then
-            TAG="build-$(date -u +%Y%m%d-%H%M)"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-      - name: Publish direct installer.exe and apk to GitHub Releases
+      - name: Publish direct installer and apk to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: DearFriend ${{ steps.meta.outputs.tag }}
+          tag_name: ${{ needs.test.outputs.tag }}
+          name: DearFriend ${{ needs.test.outputs.tag }}
           body: |
             直接下载安装文件（无压缩包）：
-            - **Windows 安装程序**：`DearFriend-Installer.exe`
-            - **Android 安装包**：`DearFriend-Android.apk`
+            - **Windows 安装程序**：`DearFriend-${{ needs.test.outputs.version }}-windows-x64-setup.exe`
+            - **Android 安装包**：`DearFriend-${{ needs.test.outputs.version }}-arm64-v8a.apk`
           files: |
-            release-assets/DearFriend-Installer.exe
-            release-assets/DearFriend-Android.apk
+            release-assets/DearFriend-${{ needs.test.outputs.version }}-windows-x64-setup.exe
+            release-assets/DearFriend-${{ needs.test.outputs.version }}-arm64-v8a.apk
       - name: Write download links to summary
+        env:
+          REL_TAG: ${{ needs.test.outputs.tag }}
+          APP_VER: ${{ needs.test.outputs.version }}
         run: |
           echo "### DearFriend 构建完成（直接下载，无压缩包）" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Release 页面：https://github.com/${{ github.repository }}/releases/tag/${{ steps.meta.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Windows 安装程序：\`DearFriend-Installer.exe\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Android 安装包：\`DearFriend-Android.apk\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release 页面：https://github.com/${{ github.repository }}/releases/tag/${REL_TAG}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Windows 安装程序：\`DearFriend-${APP_VER}-windows-x64-setup.exe\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Android 安装包：\`DearFriend-${APP_VER}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"

@@ -36,4 +36,4 @@ flutter build apk --release
 ```
 构建产物位于 `build/app/outputs/flutter-apk/app-release.apk`。
 
-> **云端手动打包**：仓库已内置 `.github/workflows/build.yml`（默认不会随 `git push` 自动触发）。需要打包时，前往 GitHub 仓库的 **Actions** 页面，点击 **Build Windows & Android** → **Run workflow**，构建完成后会直接发布到仓库的 **Releases** 页面，可不经过压缩包直接下载 `DearFriend-Installer.exe`（Windows 安装程序）和 `DearFriend-Android.apk`（Android 安装包）。
+> **云端手动打包**：仓库已内置 `.github/workflows/build.yml`（默认不会随 `git push` 自动触发）。需要打包时，前往 GitHub 仓库的 **Actions** 页面，点击 **Build Windows & Android** → **Run workflow**，构建完成后会直接发布到仓库的 **Releases** 页面，可不经过压缩包直接下载 `DearFriend-<版本号>-windows-x64-setup.exe`（Windows 安装程序）和 `DearFriend-<版本号>-arm64-v8a.apk`（Android 安装包）。

@@ -1,6 +1,9 @@
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
 #endif
+#ifndef OutputName
+  #define OutputName "DearFriend-" + MyAppVersion + "-windows-x64-setup"
+#endif
 
 [Setup]
 AppId={{7E8C3A42-9F1B-4D6A-A8E5-2C3D4E5F6A7B}
@@ -12,7 +15,7 @@ DefaultGroupName=DearFriend
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\..\build\installer
-OutputBaseFilename=DearFriend-Installer
+OutputBaseFilename={#OutputName}
 SetupIconFile=..\runner\resources\app_icon.ico
 Compression=lzma2/max
 SolidCompression=yes
