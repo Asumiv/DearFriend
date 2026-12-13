@@ -3,7 +3,8 @@
 给在这个仓库里工作的 AI agent 看的施工说明。人读的开发指南见
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)，这里只讲「怎么做才不会踩坑」。
 
-本机私有的路径与环境细节放在 `AGENTS.local.md`（不进仓库），两份会一起加载。
+本机私有的路径与环境细节可以放在 `AGENTS.local.md`，并自行加进
+`.git/info/exclude`（仓库的 `.gitignore` 里没有这条，别指望它自动被忽略）。
 
 ---
 
@@ -47,7 +48,7 @@ impellerc failure: Compilation failed for target: RuntimeStageVulkan
 ```bash
 flutter pub get
 flutter analyze         # 提交前必跑，当前基线是 0 issue
-flutter test            # 当前基线 14 个测试全过
+flutter test            # 提交前必跑，全过才算干净
 flutter build windows --debug
 ```
 
@@ -130,6 +131,10 @@ Text('上下文预算')                       // ❌ 切到英文就露馅
 旧页文字会透到新页上，看起来像「残留」。`transitionBuilder` 里给每页套一张
 不透明底（`ColoredBox(color: warm.canvas)`）就能得到干净的溶解。
 
+一个坑：`transitionBuilder` 拿到的 `animation` **已经套过** `switchInCurve`，
+不要再包一层 `CurvedAnimation`——那是双重缓动，而且每次 build 都会新建一个
+不会 dispose 的 `CurvedAnimation`。
+
 ### 数据库改了要升版本
 
 `DatabaseHelper._dbVersion` 加一，并在 `_onUpgrade` 里写迁移。
@@ -138,29 +143,25 @@ Text('上下文预算')                       // ❌ 切到英文就露馅
 ## 4. git 工作流
 
 ```bash
-git switch main
-git pull --ff-only upstream main    # 拉上游更新
 git switch -c fix/xxx               # 开分支，不要在 main 上直接改
 git add -A && git commit
-git push -u origin <branch>
+git push -u origin <branch>          # 推到自己的 fork，再向上游开 PR
 ```
 
-fork 后本地有两个 remote：
-
-- `origin` → 自己的 fork（可推）
-- `upstream` → 上游仓库（只读，用来同步）
-
-提交信息用英文 subject + 中文正文：
+提交信息沿用仓库既有风格：英文 Conventional Commits，`type(scope): 描述`。
+正文可以写中文，说明为什么这么改。
 
 ```
-fix(ui): 页签切换不再重叠
+fix(ui): keep tab switch from leaving ghost text
 
 具体说明为什么这么改、改了什么。
 ```
 
 ### Windows 换行符
 
-仓库里 `.gitattributes` 已把 Flutter 生成的这四个文件固定为 LF：
+`core.autocrlf=true` 时，Flutter 的 `pub get` / `build` 会用 LF 重写下面这几个
+生成文件，而 git 期望工作区是 CRLF，于是 `git status` 冒出几个假 `M`
+（`git diff` 是空的、`git hash-object` 也和索引一致）：
 
 ```
 windows/flutter/generated_plugin_registrant.cc
@@ -169,8 +170,9 @@ windows/flutter/generated_plugins.cmake
 macos/Flutter/GeneratedPluginRegistrant.swift
 ```
 
-没这个声明时，`core.autocrlf=true` 会让 `pub get` / `build` 之后 `git status`
-冒出四个假 `M`（`git diff` 是空的）。加了之后状态就干净了。
+**建议**：在仓库根加一个 `.gitattributes` 给它们声明 `text eol=lf`，状态就干净了。
+仓库目前还没有这个文件；没有它的时候，提交前先 `git checkout --` 掉这几个文件，
+别把假改动带进 commit。
 
 ### 不要跑 `dart format`
 
@@ -183,11 +185,14 @@ diff 炸成几百行纯缩进变更，既难看也无法跟上游干净合并。
 
 | 问题 | 位置 | 影响 |
 |---|---|---|
-| release 用 debug keystore 签名 | `android/app/build.gradle.kts:36` | 任何人能用公开的 debug key 签出同包名 APK |
 | CI 的 actions 按 tag 固定 | `.github/workflows/*.yml` | `@v4`、`@v2` 可被改指向，建议 pin 到 commit SHA |
 | `baseUrl` 无 scheme 校验 | `lib/data/models/api_provider.dart` | 填 `http://` 在 macOS 上会明文传 Bearer token |
 | 记忆写进 system prompt | `lib/services/prompt_builder.dart` | 模型输出可能被持久化成系统级指令 |
-| 备份导入无边界 | `api_provider.dart` 的 `fromJson` | `maxTokens`、`contextTokenBudget` 不做上限夹取 |
+| 备份导入无边界 | `api_provider.dart` 的 `fromJson` | `maxTokens`、`contextTokenLimit` 不做上限夹取 |
+
+> Android release 签名已在 `fix(android): use consistent release signing keystore`
+> 中统一为 `key.properties` 方式，不再用 debug keystore，见
+> `android/key.properties.example`。
 
 ## 6. 安全相关
 
@@ -196,4 +201,4 @@ diff 炸成几百行纯缩进变更，既难看也无法跟上游干净合并。
 - **Android 禁止备份**（`allowBackup="false"` + `dataExtractionRules`），
   因为备份会把数据库带走。
 - 备份导出默认**不含 API Key**（`includeProviders: false`），此行为有测试保护，不要改。
-- `read_image` 等工具的返回值里不要打印 key、token 之类的敏感字符串。
+- 日志、错误提示、任何要展示给用户或写进文件的字符串里，都不要带出 key 或 token。

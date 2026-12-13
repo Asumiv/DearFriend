@@ -90,7 +90,8 @@ export NO_PROXY="127.0.0.1,localhost,::1"   # bash
 | Windows | `%APPDATA%\com.dearfriend\DearFriend\dear_friend.db` |
 | Android | 应用私有目录下的 `dear_friend.db` |
 
-> ⚠️ 这个库里也有你自己配的 API Key 和全部聊天记录。**删之前先复制一份备份。**
+> ⚠️ 这个库里有全部聊天记录、记忆和 API 配置（Key 本身在系统密钥库里，不在库内，
+> 但配置记录会丢）。**删之前先复制一份备份。**
 
 ## 代码结构
 
@@ -103,14 +104,18 @@ lib/
 │   └── theme.dart                主题、WarmPalette 配色、CladeMotion 时长
 ├── data/
 │   ├── db/database_helper.dart   SQLite 建表与迁移
-│   ├── models/                   数据模型（Persona / ChatMessage / MemoryItem…）
+│   ├── models/                   数据模型（Persona / ChatMessage / MemoryItem /
+│   │                             ContextSummaryChunk …）
 │   └── repositories/
 │       ├── local_store.dart      数据读写、备份导入导出
 │       └── secret_store.dart     API Key 的平台密钥库封装
 ├── services/
 │   ├── openai_chat_service.dart  OpenAI 兼容接口（SSE 流式 + 非流式）
 │   ├── prompt_builder.dart       组装请求消息、按 token 预算裁剪历史
+│   ├── token_estimator.dart      轻量 token 估算（中英混排）
+│   ├── context_compressor.dart   把较早的对话压缩成摘要、摘要过多时归档合并
 │   ├── memory_extractor.dart     长期记忆提炼
+│   ├── desktop_window_service.dart  桌面端无边框窗口控制
 │   └── pacing_engine.dart        「拟人化分段」的节奏控制
 └── ui/
     ├── screens/                  对话、朋友、记忆、设置四个工作区
@@ -134,5 +139,6 @@ flutter test        # 必须全过
 
 ## 已知限制
 
-- release 构建目前用 debug keystore 签名，不适合分发（详见 `AGENTS.md` 的已知问题表）
-- 没有实现 token 计量，上下文裁剪靠估算
+- 上下文压缩靠估算 token（`token_estimator.dart`，中英混排系数），不是真实分词，
+  预算会略微偏保守
+- 摘要质量取决于压缩所用模型，小模型下可能出现细节丢失
