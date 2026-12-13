@@ -30,7 +30,7 @@ flutter build windows --release
 构建产物位于 `build/windows/x64/runner/Release/`（可执行文件 `DearFriend.exe`）。
 
 ### 运行 / 打包 macOS 桌面端（Universal：Apple Silicon + Intel）
-需要在 macOS 上安装 **Xcode 与 CocoaPods**，然后执行：
+需要在 macOS 上安装 **Xcode**（macOS 插件已全部通过 Swift Package Manager 管理，无需 CocoaPods），然后执行：
 ```bash
 flutter run -d macos
 flutter build macos --release
