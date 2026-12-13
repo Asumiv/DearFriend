@@ -305,28 +305,43 @@ class _MessageBubbleState extends State<MessageBubble> {
 
   MarkdownStyleSheet _markdownStyle(BuildContext context) {
     final warm = context.warm;
+    final fontFamily = AppTheme.platformFontFamily;
+    final fontFallback = AppTheme.platformFontFallback;
     return MarkdownStyleSheet(
-      p: TextStyle(color: warm.textPrimary, fontSize: 15, height: 1.62),
+      p: TextStyle(
+        color: warm.textPrimary,
+        fontSize: 15,
+        height: 1.62,
+        fontFamily: fontFamily,
+        fontFamilyFallback: fontFallback,
+      ),
       h1: TextStyle(
         color: warm.textPrimary,
         fontSize: 20,
         fontWeight: FontWeight.w700,
+        fontFamily: fontFamily,
+        fontFamilyFallback: fontFallback,
       ),
       h2: TextStyle(
         color: warm.textPrimary,
         fontSize: 18,
         fontWeight: FontWeight.w600,
+        fontFamily: fontFamily,
+        fontFamilyFallback: fontFallback,
       ),
       h3: TextStyle(
         color: warm.textPrimary,
         fontSize: 16,
         fontWeight: FontWeight.w600,
+        fontFamily: fontFamily,
+        fontFamilyFallback: fontFallback,
       ),
       code: TextStyle(
         color: warm.accent,
         backgroundColor: warm.surfaceElevated,
         fontSize: 13.5,
-        fontFamily: 'monospace',
+        fontFamily: AppTheme.isWindowsDesktop ? 'Consolas' : 'monospace',
+        fontFamilyFallback: fontFallback,
       ),
       codeblockDecoration: BoxDecoration(
         color: warm.surfaceElevated,

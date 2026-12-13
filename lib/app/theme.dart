@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Design tokens for the warm minimalist theme (inspired by warm paper & calm charcoal).
@@ -131,9 +134,20 @@ extension WarmThemeContext on BuildContext {
 }
 
 class AppTheme {
+  static bool get isWindowsDesktop => !kIsWeb && Platform.isWindows;
+
+  static String? get platformFontFamily =>
+      isWindowsDesktop ? 'Microsoft YaHei UI' : null;
+
+  static List<String>? get platformFontFallback => isWindowsDesktop
+      ? const ['Microsoft YaHei', 'Segoe UI', 'Segoe UI Emoji']
+      : null;
+
   static ThemeData build(Brightness brightness) {
     final isDark = brightness == Brightness.dark;
     final palette = isDark ? WarmPalette.dark : WarmPalette.light;
+    final fontFamily = platformFontFamily;
+    final fontFallback = platformFontFallback;
 
     final colorScheme = ColorScheme(
       brightness: brightness,
@@ -151,6 +165,8 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFallback,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: palette.canvas,
       dividerColor: palette.border,
@@ -168,6 +184,8 @@ class AppTheme {
           fontSize: 16,
           fontWeight: FontWeight.w600,
           letterSpacing: -0.2,
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFallback,
         ),
       ),
       cardTheme: CardThemeData(
@@ -218,7 +236,12 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+          textStyle: TextStyle(
+            fontWeight: FontWeight.w600,
+            fontSize: 14,
+            fontFamily: fontFamily,
+            fontFamilyFallback: fontFallback,
+          ),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -243,7 +266,11 @@ class AppTheme {
         backgroundColor: isDark
             ? const Color(0xFF33302D)
             : const Color(0xFF2B2825),
-        contentTextStyle: const TextStyle(color: Color(0xFFFAF8F5)),
+        contentTextStyle: TextStyle(
+          color: const Color(0xFFFAF8F5),
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFallback,
+        ),
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
