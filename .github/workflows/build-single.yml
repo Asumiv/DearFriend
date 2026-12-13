@@ -1,0 +1,168 @@
+name: Build Single Platform (Windows / Android v8a)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: '选择要打包的目标（仅打包所选项，不发布 Release）'
+        type: choice
+        required: true
+        default: 'windows'
+        options:
+          - windows
+          - android-arm64-v8a
+      version:
+        description: '产物版本号标识（例如 1.1.1，留空则自动按 pubspec.yaml + 时间生成）'
+        type: string
+        required: false
+        default: ''
+      run_tests:
+        description: '打包前是否运行 flutter analyze 和 flutter test'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    if: ${{ inputs.target == 'windows' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve build version
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $match = Select-String -Path pubspec.yaml -Pattern '^version:\s*(\S+)' | Select-Object -First 1
+          $pubVer = if ($match) { ($match.Matches[0].Groups[1].Value -split '\+')[0] } else { "1.0.0" }
+          if ([string]::IsNullOrWhiteSpace($pubVer)) { $pubVer = "1.0.0" }
+
+          $rawVer = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($rawVer)) {
+            $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmm")
+            $ver = "$pubVer-$stamp"
+          } else {
+            $ver = ($rawVer -replace '^v', '') -replace '[\\/:"*?<>|]', '-'
+          }
+
+          if ($ver -match '^(\d+\.\d+\.\d+)') {
+            $numVer = $Matches[1]
+          } else {
+            $numVer = $pubVer
+          }
+
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "numeric_version=$numVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - name: Ensure unzip and Inno Setup are available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+          $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path $isccPath)) {
+            choco install innosetup -y --no-progress
+          }
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Program Files (x86)\Inno Setup 6" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Run flutter analyze
+        if: ${{ inputs.run_tests }}
+        run: flutter analyze
+      - name: Run flutter test
+        if: ${{ inputs.run_tests }}
+        run: flutter test
+      - run: flutter build windows --release
+      - name: Build Windows Installer (.exe)
+        shell: pwsh
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+          NUM_VER: ${{ steps.meta.outputs.numeric_version }}
+        run: |
+          $outputName = "DearFriend-$env:APP_VER-windows-x64-setup"
+          iscc "/DMyAppVersion=$env:NUM_VER" "/DOutputName=$outputName" windows\installer\dearfriend.iss
+          Get-Item "build\installer\$outputName.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DearFriend-${{ steps.meta.outputs.version }}-windows-x64-setup
+          path: build/installer/DearFriend-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
+          retention-days: 14
+          if-no-files-found: error
+      - name: Write build summary
+        shell: pwsh
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          @(
+            "### DearFriend Windows 安装包构建完成（未发布 Release）"
+            "- 目标平台：Windows x64 Installer"
+            "- 产物文件名：``DearFriend-$env:APP_VER-windows-x64-setup.exe``"
+            "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  build-android-arm64-v8a:
+    if: ${{ inputs.target == 'android-arm64-v8a' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve build version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          PUB_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          PUB_VER="${PUB_VER:-1.0.0}"
+          RAW_VER="${INPUT_VERSION#"${INPUT_VERSION%%[![:space:]]*}"}"
+          RAW_VER="${RAW_VER%"${RAW_VER##*[![:space:]]}"}"
+          if [ -z "$RAW_VER" ]; then
+            VER="${PUB_VER}-$(date -u +%Y%m%d-%H%M)"
+          else
+            VER="${RAW_VER#v}"
+            VER=$(printf '%s' "$VER" | tr '/\\:"*?<>|' '-')
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Run flutter analyze
+        if: ${{ inputs.run_tests }}
+        run: flutter analyze
+      - name: Run flutter test
+        if: ${{ inputs.run_tests }}
+        run: flutter test
+      - run: flutter build apk --release --split-per-abi --target-platform android-arm64
+      - name: Prepare arm64-v8a APK
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/DearFriend-${APP_VER}-arm64-v8a.apk"
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DearFriend-${{ steps.meta.outputs.version }}-arm64-v8a
+          path: dist/DearFriend-${{ steps.meta.outputs.version }}-arm64-v8a.apk
+          retention-days: 14
+          if-no-files-found: error
+      - name: Write build summary
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          echo "### DearFriend Android (arm64-v8a) 构建完成（未发布 Release）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 目标平台：Android arm64-v8a" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 产物文件名：\`DearFriend-${APP_VER}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载" >> "$GITHUB_STEP_SUMMARY"
