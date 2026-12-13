@@ -178,7 +178,7 @@ jobs:
         with:
           name: staging-macos
           path: release-assets
-      - name: Generate Chinese release notes
+      - name: Generate bilingual release notes
         env:
           APP_VER: ${{ needs.test.outputs.version }}
           CUSTOM_NOTES: ${{ inputs.release_notes }}
@@ -214,22 +214,22 @@ jobs:
                   ["git", "log", log_range, "--pretty=format:- %s"],
                   text=True,
               ).strip()
-              changelog_section = "### 本次提交变更\n" + (commits or "- 常规维护与稳定性更新")
+              changelog_section = "### 本次提交变更 / Changes\n" + (commits or "- 常规维护与稳定性更新 / General maintenance and stability improvements")
 
           parts = [
-              "## 更新日志",
+              "## 更新日志 / Release Notes",
               "",
               changelog_section,
               "",
               "---",
               "",
-              "## 安装包下载（直出文件，无需解压）",
+              "## 安装包下载 / Downloads（直出文件，无需解压 / Direct Installers）",
               "",
-              f"- **Windows 安装程序（64 位）**：`DearFriend-{ver}-windows-x64-setup.exe`",
-              f"- **macOS 安装镜像（Universal，同时支持 Apple Silicon 与 Intel）**：`DearFriend-{ver}-macos-universal.dmg`",
-              f"- **Android 安装包（推荐，绝大多数现代手机）**：`DearFriend-{ver}-arm64-v8a.apk`",
-              f"- **Android 安装包（旧款 32 位设备）**：`DearFriend-{ver}-armeabi-v7a.apk`",
-              f"- **Android 安装包（模拟器 / x86_64 平板）**：`DearFriend-{ver}-x86_64.apk`",
+              f"- **Windows (x64 安装程序 / Installer)**：`DearFriend-{ver}-windows-x64-setup.exe`",
+              f"- **macOS (Universal 镜像，支持 Apple Silicon & Intel)**：`DearFriend-{ver}-macos-universal.dmg`",
+              f"- **Android (arm64-v8a，推荐大多数现代手机 / Recommended)**：`DearFriend-{ver}-arm64-v8a.apk`",
+              f"- **Android (armeabi-v7a，旧款 32 位设备 / Legacy 32-bit)**：`DearFriend-{ver}-armeabi-v7a.apk`",
+              f"- **Android (x86_64，模拟器与平板 / Emulator & x86_64)**：`DearFriend-{ver}-x86_64.apk`",
           ]
           with open("release_body.md", "w", encoding="utf-8") as f:
               f.write("\n".join(parts).strip() + "\n")

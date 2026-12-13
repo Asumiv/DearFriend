@@ -1,4 +1,16 @@
-# 更新日志
+# 更新日志 / Changelog
+
+## 1.2.1
+
+### 中文更新日志
+- **全新默认预设角色「大肥鱼」**：将原默认预设朋友「林深」替换为性格鲜明、嘴硬心软的蓝色小鲸鱼娘「大肥鱼」，并配套内置高清正面头像资源。
+- **内置静态头像支持**：头像组件新增对打包内嵌 `assets/` 图片的支持，优化头像加载与显示表现。
+- **全新中英双语文档与预览**：全面重写 `README.md` 使用指南，新增全英文文档 `README.en.md`，补充对话、朋友与设置界面实拍预览图及圆角 PNG 应用 Logo。
+
+### English Release Notes
+- **New Default Persona "Da Fei Yu" (大肥鱼)**: Replaced the previous default preset ("Lin Shen") with **Da Fei Yu**, a charming blue whale-girl companion featuring a distinct personality and a bundled front-facing portrait avatar.
+- **Bundled Asset Avatar Support**: Added native support for rendering bundled `assets/` avatar images alongside local files and warm emoji badges.
+- **Revamped Bilingual Docs & Previews**: Rewrote the user guide in `README.md`, added a full English guide in `README.en.md`, and included rounded-corner PNG branding plus real screenshots of the Chat, Friends, and Settings views.
 
 ## 1.2.0
 
