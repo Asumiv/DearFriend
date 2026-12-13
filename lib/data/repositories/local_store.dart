@@ -164,11 +164,16 @@ class LocalStore {
     } else {
       await _secretStore.write(secretKey, provider.apiKey.trim());
     }
-    await db.insert(
+    final map = provider.toDbMap();
+    final updated = await db.update(
       'api_providers',
-      provider.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
+      map,
+      where: 'id = ?',
+      whereArgs: [provider.id],
     );
+    if (updated == 0) {
+      await db.insert('api_providers', map);
+    }
   }
 
   Future<void> deleteProvider(String id) async {
@@ -193,13 +198,33 @@ class LocalStore {
     return rows.map(Persona.fromDbMap).toList();
   }
 
+  Future<Persona?> getPersona(String id) async {
+    final db = await _db;
+    final rows = await db.query(
+      'personas',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return Persona.fromDbMap(rows.first);
+  }
+
+  /// Uses UPDATE-then-INSERT instead of `ConflictAlgorithm.replace` so SQLite
+  /// never performs an internal DELETE that triggers `ON DELETE CASCADE` on
+  /// `messages` and `memories`.
   Future<void> upsertPersona(Persona persona) async {
     final db = await _db;
-    await db.insert(
+    final map = persona.toDbMap();
+    final updated = await db.update(
       'personas',
-      persona.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
+      map,
+      where: 'id = ?',
+      whereArgs: [persona.id],
     );
+    if (updated == 0) {
+      await db.insert('personas', map);
+    }
   }
 
   Future<void> deletePersona(String id) async {
@@ -216,14 +241,17 @@ class LocalStore {
       'messages',
       where: 'persona_id = ?',
       whereArgs: [personaId],
-      orderBy: 'created_at ASC',
+      orderBy: 'created_at ASC, rowid ASC',
     );
     return rows.map(ChatMessage.fromDbMap).toList();
   }
 
   Future<List<ChatMessage>> getAllMessages() async {
     final db = await _db;
-    final rows = await db.query('messages', orderBy: 'created_at ASC');
+    final rows = await db.query(
+      'messages',
+      orderBy: 'created_at ASC, rowid ASC',
+    );
     return rows.map(ChatMessage.fromDbMap).toList();
   }
 
@@ -278,24 +306,32 @@ class LocalStore {
       'memories',
       where: 'persona_id = ?',
       whereArgs: [personaId],
-      orderBy: 'created_at DESC',
+      orderBy: 'created_at DESC, rowid DESC',
     );
     return rows.map(MemoryItem.fromDbMap).toList();
   }
 
   Future<List<MemoryItem>> getAllMemories() async {
     final db = await _db;
-    final rows = await db.query('memories', orderBy: 'created_at DESC');
+    final rows = await db.query(
+      'memories',
+      orderBy: 'created_at DESC, rowid DESC',
+    );
     return rows.map(MemoryItem.fromDbMap).toList();
   }
 
   Future<void> upsertMemory(MemoryItem memory) async {
     final db = await _db;
-    await db.insert(
+    final map = memory.toDbMap();
+    final updated = await db.update(
       'memories',
-      memory.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
+      map,
+      where: 'id = ?',
+      whereArgs: [memory.id],
     );
+    if (updated == 0) {
+      await db.insert('memories', map);
+    }
   }
 
   Future<void> deleteMemory(String id) async {
@@ -349,20 +385,30 @@ class LocalStore {
 
       if (importProviders) {
         for (final provider in bundle.providers) {
-          await txn.insert(
+          final map = provider.toDbMap();
+          final updated = await txn.update(
             'api_providers',
-            provider.toDbMap(),
-            conflictAlgorithm: ConflictAlgorithm.replace,
+            map,
+            where: 'id = ?',
+            whereArgs: [provider.id],
           );
+          if (updated == 0) {
+            await txn.insert('api_providers', map);
+          }
         }
       }
 
       for (final persona in bundle.personas) {
-        await txn.insert(
+        final map = persona.toDbMap();
+        final updated = await txn.update(
           'personas',
-          persona.toDbMap(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
+          map,
+          where: 'id = ?',
+          whereArgs: [persona.id],
         );
+        if (updated == 0) {
+          await txn.insert('personas', map);
+        }
       }
 
       // Only insert messages/memories whose persona exists in DB to satisfy FK.

@@ -34,11 +34,14 @@ class AppState extends ChangeNotifier {
   static const _prefAutoMemoryEnabled = 'auto_memory_enabled';
   static const _prefAutoMemoryInterval = 'auto_memory_interval';
 
+  static const int defaultAutoMemoryInterval = 6;
+
   bool _initialized = false;
+  bool _disposed = false;
   ThemeMode _themeMode = ThemeMode.system;
   AppLanguage _language = AppLanguage.zhHans;
   bool _autoMemoryEnabled = true;
-  int _autoMemoryInterval = 12;
+  int _autoMemoryInterval = defaultAutoMemoryInterval;
 
   List<ApiProviderConfig> _providers = [];
   String? _defaultProviderId;
@@ -53,9 +56,13 @@ class AppState extends ChangeNotifier {
   bool _isGenerating = false;
   bool _isPacingBubbles = false;
   String _streamingContent = '';
-  bool _isExtractingMemory = false;
+  final Set<String> _extractingPersonaIds = <String>{};
 
+  int _personaLoadSeq = 0;
   int _generationToken = 0;
+  String? _generatingPersonaId;
+  String? _generatingGroupId;
+  List<String> _pendingPacingSegments = <String>[];
   StreamSubscription<String>? _streamSub;
   Completer<void>? _skipPacingCompleter;
 
@@ -86,7 +93,18 @@ class AppState extends ChangeNotifier {
   bool get isGenerating => _isGenerating;
   bool get isPacingBubbles => _isPacingBubbles;
   String get streamingContent => _streamingContent;
-  bool get isExtractingMemory => _isExtractingMemory;
+  bool get isExtractingMemory =>
+      _activePersonaId != null &&
+      _extractingPersonaIds.contains(_activePersonaId);
+
+  bool isExtractingMemoryFor(String personaId) =>
+      _extractingPersonaIds.contains(personaId);
+
+  void _safeNotifyListeners() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
 
   ApiProviderConfig? resolveProviderFor(Persona? persona) {
     if (_providers.isEmpty) return null;
@@ -122,11 +140,13 @@ class AppState extends ChangeNotifier {
     _defaultProviderId = prefs.getString(_prefDefaultProviderId);
     _activePersonaId = prefs.getString(_prefActivePersonaId);
     _autoMemoryEnabled = prefs.getBool(_prefAutoMemoryEnabled) ?? true;
-    _autoMemoryInterval = prefs.getInt(_prefAutoMemoryInterval) ?? 12;
+    _autoMemoryInterval =
+        (prefs.getInt(_prefAutoMemoryInterval) ?? defaultAutoMemoryInterval)
+            .clamp(2, 50);
 
     await _reloadAll();
     _initialized = true;
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> _reloadAll() async {
@@ -153,13 +173,19 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadActivePersonaData() async {
     final id = _activePersonaId;
+    final seq = ++_personaLoadSeq;
     if (id == null) {
       _messages = [];
       _memories = [];
       return;
     }
-    _messages = await _store.getMessages(id);
-    _memories = await _store.getMemories(id);
+    final msgs = await _store.getMessages(id);
+    final mems = await _store.getMemories(id);
+    if (_disposed || seq != _personaLoadSeq || _activePersonaId != id) {
+      return;
+    }
+    _messages = msgs;
+    _memories = mems;
   }
 
   // ---------------------------------------------------------------------------
@@ -190,8 +216,8 @@ class AppState extends ChangeNotifier {
     required int interval,
   }) async {
     _autoMemoryEnabled = enabled;
-    _autoMemoryInterval = interval.clamp(4, 50);
-    notifyListeners();
+    _autoMemoryInterval = interval.clamp(2, 50);
+    _safeNotifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefAutoMemoryEnabled, _autoMemoryEnabled);
     await prefs.setInt(_prefAutoMemoryInterval, _autoMemoryInterval);
@@ -245,54 +271,76 @@ class AppState extends ChangeNotifier {
   // Personas
   // ---------------------------------------------------------------------------
   Future<void> selectPersona(String personaId) async {
-    if (_activePersonaId == personaId) return;
-    stopGeneration();
+    final previousPersonaId = _activePersonaId;
+    if (previousPersonaId == personaId) return;
+
+    // Persist any already-generated bubbles or streamed partial text before
+    // leaving the current persona so nothing is lost on switch.
+    await _flushAndStopGeneration(savePartial: true, recordTurn: true);
+
     _activePersonaId = personaId;
     await _loadActivePersonaData();
-    notifyListeners();
+    _safeNotifyListeners();
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefActivePersonaId, personaId);
+
+    // Opportunistically distill memories for the persona we just chatted with
+    // in the background so switching away preserves long-term context too.
+    if (_autoMemoryEnabled && previousPersonaId != null) {
+      unawaited(_maybeExtractMemoryOnLeave(previousPersonaId));
+    }
   }
 
   Future<void> savePersona(Persona persona, {bool isNew = false}) async {
-    await _store.upsertPersona(persona);
-    if (isNew && persona.greeting.trim().isNotEmpty) {
+    var toSave = persona;
+    if (!isNew) {
+      final latest = await _store.getPersona(persona.id);
+      if (latest != null) {
+        toSave = persona.copyWith(
+          conversationSummary: latest.conversationSummary,
+          turnsSinceMemoryExtract: latest.turnsSinceMemoryExtract,
+        );
+      }
+    }
+    await _store.upsertPersona(toSave);
+    if (isNew && toSave.greeting.trim().isNotEmpty) {
       await _store.insertMessage(
         ChatMessage(
           id: _uuid.v4(),
-          personaId: persona.id,
+          personaId: toSave.id,
           role: MessageRole.assistant,
-          content: persona.greeting.trim(),
+          content: toSave.greeting.trim(),
           createdAt: DateTime.now(),
         ),
       );
     }
     _personas = await _store.getPersonas();
     if (isNew || _activePersonaId == null) {
-      _activePersonaId = persona.id;
+      _activePersonaId = toSave.id;
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefActivePersonaId, persona.id);
+      await prefs.setString(_prefActivePersonaId, toSave.id);
     }
     await _loadActivePersonaData();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> toggleHumanizedPacingForActive() async {
     final p = activePersona;
     if (p == null) return;
-    final updated = p.copyWith(
-      humanizedPacing: !p.humanizedPacing,
+    final latest = await _store.getPersona(p.id) ?? p;
+    final updated = latest.copyWith(
+      humanizedPacing: !latest.humanizedPacing,
       updatedAt: DateTime.now(),
     );
     await _store.upsertPersona(updated);
     _personas = await _store.getPersonas();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> deletePersona(String personaId) async {
     if (_activePersonaId == personaId) {
-      stopGeneration();
+      await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     }
     await _store.deletePersona(personaId);
     _personas = await _store.getPersonas();
@@ -305,7 +353,7 @@ class AppState extends ChangeNotifier {
       _activePersonaId = _personas.first.id;
     }
     await _loadActivePersonaData();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   // ---------------------------------------------------------------------------
@@ -316,12 +364,10 @@ class AppState extends ChangeNotifier {
     final persona = activePersona;
     if (text.isEmpty || persona == null) return;
 
-    // If previous bubbles are still pacing in, flush them immediately so the
-    // conversation feels natural when the user replies early.
-    if (_isPacingBubbles) {
-      skipPacing();
-    } else if (_isGenerating) {
-      stopGeneration();
+    // If previous bubbles are still pacing in or streaming, flush already
+    // received text cleanly into SQLite before appending the new user turn.
+    if (_isPacingBubbles || _isGenerating) {
+      await _flushAndStopGeneration(savePartial: true, recordTurn: true);
     }
 
     final userMsg = ChatMessage(
@@ -333,12 +379,15 @@ class AppState extends ChangeNotifier {
     );
 
     await _store.insertMessage(userMsg);
-    _messages = [..._messages, userMsg];
+    if (_activePersonaId == persona.id) {
+      _messages = [..._messages, userMsg];
+    }
 
-    final touchedPersona = persona.copyWith(updatedAt: DateTime.now());
+    final latestPersona = await _store.getPersona(persona.id) ?? persona;
+    final touchedPersona = latestPersona.copyWith(updatedAt: DateTime.now());
     await _store.upsertPersona(touchedPersona);
     _personas = await _store.getPersonas();
-    notifyListeners();
+    _safeNotifyListeners();
 
     await _generateAssistantReply(touchedPersona);
   }
@@ -356,44 +405,46 @@ class AppState extends ChangeNotifier {
         await _store.deleteMessage(lastMsg.id);
       }
       _messages = await _store.getMessages(persona.id);
-      notifyListeners();
+      _safeNotifyListeners();
     }
 
     if (_messages.isEmpty || _messages.last.role != MessageRole.user) return;
-    await _generateAssistantReply(persona);
+    final latestPersona = await _store.getPersona(persona.id) ?? persona;
+    await _generateAssistantReply(latestPersona);
   }
 
   Future<void> deleteMessage(ChatMessage message) async {
     await _store.deleteMessage(message.id);
     _messages = _messages.where((m) => m.id != message.id).toList();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> clearCurrentConversation() async {
     final persona = activePersona;
     if (persona == null) return;
-    stopGeneration();
+    await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     await _store.clearMessages(persona.id);
-    final updated = persona.copyWith(
+    final latest = await _store.getPersona(persona.id) ?? persona;
+    final updated = latest.copyWith(
       conversationSummary: '',
       turnsSinceMemoryExtract: 0,
       updatedAt: DateTime.now(),
     );
     await _store.upsertPersona(updated);
-    if (persona.greeting.trim().isNotEmpty) {
+    if (latest.greeting.trim().isNotEmpty) {
       await _store.insertMessage(
         ChatMessage(
           id: _uuid.v4(),
-          personaId: persona.id,
+          personaId: latest.id,
           role: MessageRole.assistant,
-          content: persona.greeting.trim(),
+          content: latest.greeting.trim(),
           createdAt: DateTime.now(),
         ),
       );
     }
     _personas = await _store.getPersonas();
-    _messages = await _store.getMessages(persona.id);
-    notifyListeners();
+    _messages = await _store.getMessages(latest.id);
+    _safeNotifyListeners();
   }
 
   void skipPacing() {
@@ -403,6 +454,19 @@ class AppState extends ChangeNotifier {
   }
 
   void stopGeneration() {
+    unawaited(_flushAndStopGeneration(savePartial: true, recordTurn: true));
+  }
+
+  Future<void> _flushAndStopGeneration({
+    required bool savePartial,
+    required bool recordTurn,
+    bool notify = true,
+  }) async {
+    final personaId = _generatingPersonaId;
+    final groupId = _generatingGroupId;
+    final pendingSegments = List<String>.from(_pendingPacingSegments);
+    final partialStream = _streamingContent.trim();
+
     _generationToken++;
     _streamSub?.cancel();
     _streamSub = null;
@@ -410,10 +474,68 @@ class AppState extends ChangeNotifier {
       _skipPacingCompleter!.complete();
     }
     _skipPacingCompleter = null;
+    _generatingPersonaId = null;
+    _generatingGroupId = null;
+    _pendingPacingSegments = <String>[];
     _isGenerating = false;
     _isPacingBubbles = false;
     _streamingContent = '';
-    notifyListeners();
+    if (notify) {
+      _safeNotifyListeners();
+    }
+
+    if (!savePartial || personaId == null) return;
+
+    var persistedAny = false;
+    if (pendingSegments.isNotEmpty) {
+      for (final seg in pendingSegments) {
+        final trimmed = seg.trim();
+        if (trimmed.isEmpty) continue;
+        final bubble = ChatMessage(
+          id: _uuid.v4(),
+          personaId: personaId,
+          role: MessageRole.assistant,
+          content: trimmed,
+          createdAt: DateTime.now(),
+          groupId: groupId,
+        );
+        await _store.insertMessage(bubble);
+        if (_activePersonaId == personaId) {
+          _messages = [..._messages, bubble];
+        }
+        persistedAny = true;
+      }
+    } else if (partialStream.isNotEmpty) {
+      final reply = ChatMessage(
+        id: _uuid.v4(),
+        personaId: personaId,
+        role: MessageRole.assistant,
+        content: partialStream,
+        createdAt: DateTime.now(),
+        groupId: groupId,
+      );
+      await _store.insertMessage(reply);
+      if (_activePersonaId == personaId) {
+        _messages = [..._messages, reply];
+      }
+      persistedAny = true;
+    }
+
+    if (persistedAny) {
+      if (_activePersonaId == personaId) {
+        _messages = await _store.getMessages(personaId);
+      }
+      if (notify) {
+        _safeNotifyListeners();
+      }
+      if (recordTurn) {
+        final persona = await _store.getPersona(personaId);
+        final provider = resolveProviderFor(persona);
+        if (provider != null) {
+          await _recordTurnAndMaybeExtractMemory(personaId, provider);
+        }
+      }
+    }
   }
 
   Future<void> _generateAssistantReply(Persona persona) async {
@@ -428,33 +550,49 @@ class AppState extends ChangeNotifier {
         isError: true,
       );
       await _store.insertMessage(errMsg);
-      _messages = [..._messages, errMsg];
-      notifyListeners();
+      if (_activePersonaId == persona.id) {
+        _messages = [..._messages, errMsg];
+      }
+      _safeNotifyListeners();
       return;
     }
 
     final token = ++_generationToken;
+    final groupId = _uuid.v4();
+    _generatingPersonaId = persona.id;
+    _generatingGroupId = groupId;
+    _pendingPacingSegments = <String>[];
     _isGenerating = true;
     _isPacingBubbles = false;
     _streamingContent = '';
-    notifyListeners();
+    _safeNotifyListeners();
+
+    // Always read the freshest persona summary, memories, and history from
+    // SQLite so context stays 100% consistent across persona switches and
+    // background memory extractions.
+    final latestPersona = await _store.getPersona(persona.id) ?? persona;
+    final latestMemories = await _store.getMemories(persona.id);
+    final latestHistory = await _store.getMessages(persona.id);
+    if (token != _generationToken || _disposed) return;
+
+    if (_activePersonaId == persona.id) {
+      _memories = latestMemories;
+    }
 
     final payload = PromptBuilder.buildRequestMessages(
-      persona: persona,
-      memories: _memories,
-      history: _messages,
+      persona: latestPersona,
+      memories: latestMemories,
+      history: latestHistory,
       contextLimit: provider.contextMessageLimit,
     );
 
-    final groupId = _uuid.v4();
-
     try {
-      if (persona.humanizedPacing) {
+      if (latestPersona.humanizedPacing) {
         final fullText = await _chatService.completeChat(
           provider: provider,
           messages: payload,
         );
-        if (token != _generationToken) return;
+        if (token != _generationToken || _disposed) return;
 
         final segments = PacingEngine.splitReply(fullText, enabled: true);
         if (segments.isEmpty) {
@@ -462,12 +600,13 @@ class AppState extends ChangeNotifier {
           return;
         }
 
+        _pendingPacingSegments = List<String>.from(segments);
         _isPacingBubbles = segments.length > 1;
         _skipPacingCompleter = Completer<void>();
-        notifyListeners();
+        _safeNotifyListeners();
 
         for (var i = 0; i < segments.length; i++) {
-          if (token != _generationToken) return;
+          if (token != _generationToken || _disposed) return;
           final delay = PacingEngine.computeTypingDelay(segments[i], index: i);
           if (!_skipPacingCompleter!.isCompleted) {
             await Future.any([
@@ -475,7 +614,11 @@ class AppState extends ChangeNotifier {
               _skipPacingCompleter!.future,
             ]);
           }
-          if (token != _generationToken) return;
+          if (token != _generationToken || _disposed) return;
+
+          if (_pendingPacingSegments.isNotEmpty) {
+            _pendingPacingSegments.removeAt(0);
+          }
 
           final bubble = ChatMessage(
             id: _uuid.v4(),
@@ -486,10 +629,10 @@ class AppState extends ChangeNotifier {
             groupId: groupId,
           );
           await _store.insertMessage(bubble);
-          if (_activePersonaId == persona.id) {
+          if (token == _generationToken && _activePersonaId == persona.id) {
             _messages = [..._messages, bubble];
           }
-          notifyListeners();
+          _safeNotifyListeners();
         }
         _finishGeneration();
       } else {
@@ -500,10 +643,10 @@ class AppState extends ChangeNotifier {
             .streamChatCompletion(provider: provider, messages: payload)
             .listen(
           (chunk) {
-            if (token != _generationToken) return;
+            if (token != _generationToken || _disposed) return;
             buffer.write(chunk);
             _streamingContent = buffer.toString();
-            notifyListeners();
+            _safeNotifyListeners();
           },
           onError: (Object err) {
             if (!streamDone.isCompleted) streamDone.completeError(err);
@@ -515,7 +658,7 @@ class AppState extends ChangeNotifier {
         );
 
         await streamDone.future;
-        if (token != _generationToken) return;
+        if (token != _generationToken || _disposed) return;
 
         final finalText = buffer.toString().trim();
         if (finalText.isNotEmpty) {
@@ -538,7 +681,7 @@ class AppState extends ChangeNotifier {
       // Increment turn counter and optionally trigger background memory extract.
       await _recordTurnAndMaybeExtractMemory(persona.id, provider);
     } catch (e) {
-      if (token != _generationToken) return;
+      if (token != _generationToken || _disposed) return;
       final errorBubble = ChatMessage(
         id: _uuid.v4(),
         personaId: persona.id,
@@ -559,10 +702,13 @@ class AppState extends ChangeNotifier {
   void _finishGeneration() {
     _streamSub = null;
     _skipPacingCompleter = null;
+    _generatingPersonaId = null;
+    _generatingGroupId = null;
+    _pendingPacingSegments = <String>[];
     _isGenerating = false;
     _isPacingBubbles = false;
     _streamingContent = '';
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   // ---------------------------------------------------------------------------
@@ -572,7 +718,7 @@ class AppState extends ChangeNotifier {
     await _store.upsertMemory(item);
     if (item.personaId == _activePersonaId) {
       _memories = await _store.getMemories(item.personaId);
-      notifyListeners();
+      _safeNotifyListeners();
     }
   }
 
@@ -583,21 +729,41 @@ class AppState extends ChangeNotifier {
   Future<void> deleteMemory(String id) async {
     await _store.deleteMemory(id);
     _memories = _memories.where((m) => m.id != id).toList();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> updateConversationSummary(String summary) async {
     final p = activePersona;
     if (p == null) return;
-    final updated = p.copyWith(conversationSummary: summary.trim());
+    final latest = await _store.getPersona(p.id) ?? p;
+    final updated = latest.copyWith(conversationSummary: summary.trim());
     await _store.upsertPersona(updated);
     _personas = await _store.getPersonas();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<int> extractMemoriesNow({bool silent = false}) async {
-    final persona = activePersona;
-    if (persona == null || _isExtractingMemory) return 0;
+    final id = _activePersonaId;
+    if (id == null) return 0;
+    return extractMemoriesForPersona(id, silent: silent);
+  }
+
+  /// Extracts long-term memories and updates the rolling summary for a specific
+  /// persona independently of whichever persona is currently active in the UI.
+  Future<int> extractMemoriesForPersona(
+    String personaId, {
+    bool silent = false,
+  }) async {
+    if (_disposed || _extractingPersonaIds.contains(personaId)) return 0;
+
+    Persona? persona;
+    try {
+      persona = await _store.getPersona(personaId);
+    } catch (_) {
+      if (!silent) rethrow;
+      return 0;
+    }
+    if (persona == null || _disposed) return 0;
 
     final provider = resolveProviderFor(persona);
     if (provider == null) {
@@ -607,39 +773,76 @@ class AppState extends ChangeNotifier {
       return 0;
     }
 
-    _isExtractingMemory = true;
-    notifyListeners();
+    _extractingPersonaIds.add(personaId);
+    _safeNotifyListeners();
 
     try {
+      final existingMemories = await _store.getMemories(personaId);
+      final recentMessages = await _store.getMessages(personaId);
+      final capturedTurns = persona.turnsSinceMemoryExtract;
+
       final result = await _memoryExtractor.extract(
         provider: provider,
         persona: persona,
-        existingMemories: _memories,
-        recentMessages: _messages,
+        existingMemories: existingMemories,
+        recentMessages: recentMessages,
       );
+
+      if (_disposed) return 0;
+
+      // Verify the persona still exists before writing to avoid FK failures if
+      // the user deleted it while extraction was in flight.
+      final latestPersona = await _store.getPersona(personaId);
+      if (latestPersona == null) return 0;
 
       for (final mem in result.newMemories) {
         await _store.upsertMemory(mem);
       }
 
-      final updatedPersona = persona.copyWith(
-        conversationSummary:
-            result.updatedSummary ?? persona.conversationSummary,
-        turnsSinceMemoryExtract: 0,
-      );
-      await _store.upsertPersona(updatedPersona);
+      if (result.parsed) {
+        final remainingTurns =
+            (latestPersona.turnsSinceMemoryExtract - capturedTurns)
+                .clamp(0, 1 << 30);
+        final nextSummary = (result.updatedSummary != null &&
+                result.updatedSummary!.isNotEmpty)
+            ? result.updatedSummary!
+            : latestPersona.conversationSummary;
+        final updatedPersona = latestPersona.copyWith(
+          conversationSummary: nextSummary,
+          turnsSinceMemoryExtract: remainingTurns,
+        );
+        await _store.upsertPersona(updatedPersona);
+      }
 
       _personas = await _store.getPersonas();
-      if (_activePersonaId == persona.id) {
-        _memories = await _store.getMemories(persona.id);
+      if (_activePersonaId == personaId) {
+        _memories = await _store.getMemories(personaId);
       }
       return result.newMemories.length;
     } catch (_) {
       if (!silent) rethrow;
       return 0;
     } finally {
-      _isExtractingMemory = false;
-      notifyListeners();
+      _extractingPersonaIds.remove(personaId);
+      _safeNotifyListeners();
+    }
+  }
+
+  Future<void> _maybeExtractMemoryOnLeave(String personaId) async {
+    if (_disposed ||
+        !_autoMemoryEnabled ||
+        _extractingPersonaIds.contains(personaId)) {
+      return;
+    }
+    try {
+      final persona = await _store.getPersona(personaId);
+      if (_disposed || persona == null || persona.turnsSinceMemoryExtract <= 0) {
+        return;
+      }
+      if (resolveProviderFor(persona) == null) return;
+      await extractMemoriesForPersona(personaId, silent: true);
+    } catch (_) {
+      // Silent background extraction should never surface uncaught errors.
     }
   }
 
@@ -647,10 +850,9 @@ class AppState extends ChangeNotifier {
     String personaId,
     ApiProviderConfig provider,
   ) async {
-    final idx = _personas.indexWhere((p) => p.id == personaId);
-    if (idx < 0) return;
+    final current = await _store.getPersona(personaId);
+    if (current == null) return;
 
-    final current = _personas[idx];
     final nextTurns = current.turnsSinceMemoryExtract + 1;
     final updated = current.copyWith(
       turnsSinceMemoryExtract: nextTurns,
@@ -658,13 +860,12 @@ class AppState extends ChangeNotifier {
     );
     await _store.upsertPersona(updated);
     _personas = await _store.getPersonas();
-    notifyListeners();
+    _safeNotifyListeners();
 
     if (_autoMemoryEnabled &&
         nextTurns >= _autoMemoryInterval &&
-        _activePersonaId == personaId &&
-        !_isExtractingMemory) {
-      unawaited(extractMemoriesNow(silent: true));
+        !_extractingPersonaIds.contains(personaId)) {
+      unawaited(extractMemoriesForPersona(personaId, silent: true));
     }
   }
 
@@ -680,20 +881,27 @@ class AppState extends ChangeNotifier {
     ImportMode mode = ImportMode.merge,
     bool importProviders = false,
   }) async {
-    stopGeneration();
+    await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     final res = await _store.importBackup(
       bundle,
       mode: mode,
       importProviders: importProviders,
     );
     await _reloadAll();
-    notifyListeners();
+    _safeNotifyListeners();
     return res;
   }
 
   @override
   void dispose() {
-    stopGeneration();
+    _disposed = true;
+    _generationToken++;
+    _streamSub?.cancel();
+    _streamSub = null;
+    if (_skipPacingCompleter != null && !_skipPacingCompleter!.isCompleted) {
+      _skipPacingCompleter!.complete();
+    }
+    _skipPacingCompleter = null;
     _chatService.dispose();
     super.dispose();
   }

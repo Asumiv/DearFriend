@@ -579,10 +579,12 @@ class _SettingsViewState extends State<SettingsView> {
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Slider(
-                                      value: state.autoMemoryInterval.toDouble(),
-                                      min: 4,
+                                      value: state.autoMemoryInterval
+                                          .clamp(2, 30)
+                                          .toDouble(),
+                                      min: 2,
                                       max: 30,
-                                      divisions: 26,
+                                      divisions: 28,
                                       onChanged: (val) =>
                                           state.setAutoMemorySettings(
                                         enabled: true,

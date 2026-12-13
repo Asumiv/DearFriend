@@ -172,6 +172,42 @@ void main() {
       expect(req[2]['role'], 'assistant');
       expect(req[2]['content'], '欢迎回来 ||| 今天累不累');
     });
+
+    test('counts contextLimit by merged turns instead of individual split bubbles', () {
+      final now = DateTime(2026, 12, 13, 20, 0);
+      final persona = Persona(
+        id: 'p1',
+        name: '林深',
+        tagline: '',
+        systemPrompt: '你是朋友。',
+        greeting: '',
+        humanizedPacing: true,
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      final history = [
+        ChatMessage(id: '1', personaId: 'p1', role: MessageRole.user, content: '第一句', createdAt: now),
+        ChatMessage(id: '2', personaId: 'p1', role: MessageRole.assistant, content: '回复1a', createdAt: now),
+        ChatMessage(id: '3', personaId: 'p1', role: MessageRole.assistant, content: '回复1b', createdAt: now),
+        ChatMessage(id: '4', personaId: 'p1', role: MessageRole.assistant, content: '回复1c', createdAt: now),
+        ChatMessage(id: '5', personaId: 'p1', role: MessageRole.user, content: '第二句', createdAt: now),
+      ];
+
+      // contextLimit=3 logical turns should keep all 3 turns (user1, merged assistant1, user2)
+      final req = PromptBuilder.buildRequestMessages(
+        persona: persona,
+        memories: const [],
+        history: history,
+        contextLimit: 3,
+        now: now,
+      );
+
+      expect(req.length, 4); // system + 3 logical turns
+      expect(req[1]['content'], '第一句');
+      expect(req[2]['content'], '回复1a ||| 回复1b ||| 回复1c');
+      expect(req[3]['content'], '第二句');
+    });
   });
 
   group('MemoryExtractor parsing & dedup', () {
@@ -207,12 +243,40 @@ void main() {
         existingMemories: existing,
       );
 
+      expect(result.parsed, isTrue);
       expect(result.newMemories.length, 2);
       expect(result.newMemories[0].category, '约定');
       expect(result.newMemories[0].content, '周末一起看新上映的电影');
       expect(result.newMemories[1].category, '其他');
       expect(result.newMemories[1].content, '养了一只橘猫叫年糕');
       expect(result.updatedSummary, '聊了周末计划和家里的橘猫年糕。');
+    });
+
+    test('strips <think> blocks with braces and flags unparseable responses', () {
+      final extractor = MemoryExtractor(OpenAiChatService());
+      const rawWithThink = '''
+<think>
+先思考一下格式 {这里有花括号但不是最终输出}
+</think>
+{"memories": [{"category": "偏好", "content": "最爱吃芒果"}], "summary": "用户提到喜欢吃芒果。"}
+''';
+
+      final ok = extractor.parseExtractionResponse(
+        raw: rawWithThink,
+        personaId: 'p1',
+        existingMemories: const [],
+      );
+      expect(ok.parsed, isTrue);
+      expect(ok.newMemories.single.content, '最爱吃芒果');
+      expect(ok.updatedSummary, '用户提到喜欢吃芒果。');
+
+      final invalid = extractor.parseExtractionResponse(
+        raw: '抱歉，我无法输出 JSON',
+        personaId: 'p1',
+        existingMemories: const [],
+      );
+      expect(invalid.parsed, isFalse);
+      expect(invalid.newMemories, isEmpty);
     });
   });
 
@@ -389,6 +453,290 @@ void main() {
       final rawRow = (await db.query('api_providers', where: 'id = ?', whereArgs: ['api-1'])).single;
       expect(rawRow['api_key'], '');
       expect((await store.getProviders()).single.apiKey, 'sk-super-secret');
+    });
+
+    test('upsertPersona never cascades deletes to messages or memories', () async {
+      await store.seedDefaultsIfEmpty();
+      final personas = await store.getPersonas();
+      final persona = personas.first;
+
+      await store.insertMessage(
+        ChatMessage(
+          id: 'msg-keep-1',
+          personaId: persona.id,
+          role: MessageRole.user,
+          content: '这条聊天记录绝对不能丢',
+          createdAt: DateTime.now(),
+        ),
+      );
+      await store.upsertMemory(
+        MemoryItem(
+          id: 'mem-keep-1',
+          personaId: persona.id,
+          content: '用户住在北京',
+          category: '经历',
+          createdAt: DateTime.now(),
+        ),
+      );
+
+      // Updating the persona row must use UPDATE rather than DELETE+INSERT.
+      await store.upsertPersona(
+        persona.copyWith(
+          conversationSummary: '更新后的摘要',
+          turnsSinceMemoryExtract: 3,
+          updatedAt: DateTime.now(),
+        ),
+      );
+
+      final messagesAfter = await store.getMessages(persona.id);
+      final memoriesAfter = await store.getMemories(persona.id);
+      expect(messagesAfter.any((m) => m.id == 'msg-keep-1'), isTrue);
+      expect(memoriesAfter.any((m) => m.id == 'mem-keep-1'), isTrue);
+
+      // Merge-importing a backup containing the same persona must also preserve
+      // existing local messages/memories not present in the backup bundle.
+      final partialBundle = BackupBundle(
+        exportedAt: DateTime.now(),
+        personas: [persona.copyWith(tagline: '新签名')],
+        messages: const [],
+        memories: const [],
+      );
+      await store.importBackup(partialBundle, mode: ImportMode.merge);
+      expect((await store.getMessages(persona.id)).any((m) => m.id == 'msg-keep-1'), isTrue);
+      expect((await store.getMemories(persona.id)).any((m) => m.id == 'mem-keep-1'), isTrue);
+    });
+  });
+
+  group('AppState persona switching, context retention & auto-memory', () {
+    late DatabaseHelper dbHelper;
+    late LocalStore store;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      DatabaseHelper.ensurePlatformInitialized();
+      dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+      store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+    });
+
+    tearDown(() async {
+      await dbHelper.close();
+    });
+
+    test(
+      'preserves chat history across persona switches, retains context, and auto-extracts memory on leave',
+      () async {
+        final capturedChatPayloads = <List<Map<String, dynamic>>>[];
+        var memoryExtractCalls = 0;
+
+        final mockClient = MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final msgs = (body['messages'] as List).cast<Map<String, dynamic>>();
+          final sysPrompt = (msgs.first['content'] as String? ?? '');
+
+          if (sysPrompt.contains('对话记忆整理助手')) {
+            memoryExtractCalls++;
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'choices': [
+                    {
+                      'message': {
+                        'content': jsonEncode({
+                          'memories': [
+                            {'category': '偏好', 'content': '最喜欢吃抹茶冰淇淋'},
+                          ],
+                          'summary': '用户分享了自己最喜欢吃抹茶冰淇淋。',
+                        }),
+                      },
+                    },
+                  ],
+                }),
+              ),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+
+          capturedChatPayloads.add(msgs);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content': '收到啦！ ||| 我记住了～',
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        });
+
+        final state = AppState(
+          store: store,
+          chatService: OpenAiChatService(client: mockClient),
+        );
+        await state.initialize();
+
+        await state.saveProvider(
+          const ApiProviderConfig(
+            id: 'api-test',
+            name: 'Mock',
+            baseUrl: 'https://api.example.com',
+            apiKey: 'sk-mock',
+            model: 'mock-model',
+          ),
+        );
+
+        final personaA = state.personas.firstWhere((p) => p.name == '大肥鱼');
+        final personaB = state.personas.firstWhere((p) => p.name == '苏夏');
+        expect(state.activePersonaId, personaA.id);
+
+        // 1. Chat with Persona A
+        await state.sendMessage('我最喜欢吃抹茶冰淇淋');
+        final msgsABeforeSwitch = state.messages.map((m) => m.content).toList();
+        expect(msgsABeforeSwitch, contains('我最喜欢吃抹茶冰淇淋'));
+        expect(msgsABeforeSwitch, contains('收到啦！'));
+        expect(msgsABeforeSwitch, contains('我记住了～'));
+
+        // 2. Switch to Persona B -> should trigger background auto-memory for A
+        await state.selectPersona(personaB.id);
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(memoryExtractCalls, 1);
+
+        // Chat with Persona B
+        await state.sendMessage('苏夏你好呀');
+        expect(state.messages.map((m) => m.content), contains('苏夏你好呀'));
+
+        // 3. Switch back to Persona A -> all chat history & auto-extracted memory must be intact!
+        await state.selectPersona(personaA.id);
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+
+        final msgsAAfterReturn = state.messages.map((m) => m.content).toList();
+        expect(msgsAAfterReturn, equals(msgsABeforeSwitch));
+        expect(state.memories.any((m) => m.content == '最喜欢吃抹茶冰淇淋'), isTrue);
+        expect(state.activePersona!.conversationSummary, '用户分享了自己最喜欢吃抹茶冰淇淋。');
+
+        // 4. Editing Persona A must NOT erase its history, memories, or summary
+        await state.savePersona(
+          state.activePersona!.copyWith(
+            tagline: '编辑后的新简介',
+            conversationSummary: '',
+          ),
+          isNew: false,
+        );
+        expect(state.messages.length, msgsABeforeSwitch.length);
+        expect(state.memories.any((m) => m.content == '最喜欢吃抹茶冰淇淋'), isTrue);
+        expect(state.activePersona!.conversationSummary, '用户分享了自己最喜欢吃抹茶冰淇淋。');
+
+        // 5. Continue chatting with Persona A -> payload must carry prior turns + long-term memory + summary
+        await state.sendMessage('你还记得我喜欢吃什么吗？');
+        final latestPayload = capturedChatPayloads.last;
+        final systemContent = latestPayload.first['content'] as String;
+        expect(systemContent, contains('最喜欢吃抹茶冰淇淋'));
+        expect(systemContent, contains('用户分享了自己最喜欢吃抹茶冰淇淋'));
+        expect(
+          latestPayload.any((m) =>
+              m['role'] == 'user' && (m['content'] as String).contains('我最喜欢吃抹茶冰淇淋')),
+          isTrue,
+        );
+        expect(
+          latestPayload.any((m) =>
+              m['role'] == 'assistant' &&
+              (m['content'] as String).contains('收到啦！ ||| 我记住了～')),
+          isTrue,
+        );
+
+        state.dispose();
+      },
+    );
+
+    test('triggers auto-memory automatically once turn interval is reached in same persona', () async {
+      var extractCalls = 0;
+
+      final mockClient = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final msgs = (body['messages'] as List).cast<Map<String, dynamic>>();
+        final sysPrompt = (msgs.first['content'] as String? ?? '');
+
+        if (sysPrompt.contains('对话记忆整理助手')) {
+          extractCalls++;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content': jsonEncode({
+                        'memories': [
+                          {'category': '约定', 'content': '周五晚上一起打游戏'},
+                        ],
+                        'summary': '约定周五晚上一起打游戏。',
+                      }),
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': '好呀没问题'},
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final state = AppState(
+        store: store,
+        chatService: OpenAiChatService(client: mockClient),
+      );
+      await state.initialize();
+      await state.setAutoMemorySettings(enabled: true, interval: 2);
+      await state.saveProvider(
+        const ApiProviderConfig(
+          id: 'api-auto',
+          name: 'Mock',
+          baseUrl: 'https://api.example.com',
+          apiKey: 'sk-mock',
+          model: 'mock-model',
+        ),
+      );
+
+      await state.sendMessage('这周忙死了');
+      expect(extractCalls, 0);
+      expect(state.activePersona!.turnsSinceMemoryExtract, 1);
+
+      await state.sendMessage('周五晚上一起打游戏吧');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(extractCalls, 1);
+      expect(state.memories.any((m) => m.content == '周五晚上一起打游戏'), isTrue);
+      expect(state.activePersona!.conversationSummary, '约定周五晚上一起打游戏。');
+      expect(state.activePersona!.turnsSinceMemoryExtract, 0);
+
+      // Verify persistence survives reloading from SQLite
+      final personaId = state.activePersonaId!;
+      final storedMsgs = await store.getMessages(personaId);
+      final storedMems = await store.getMemories(personaId);
+      expect(storedMsgs.any((m) => m.content == '周五晚上一起打游戏吧'), isTrue);
+      expect(storedMems.any((m) => m.content == '周五晚上一起打游戏'), isTrue);
+
+      state.dispose();
     });
   });
 

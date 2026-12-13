@@ -12,10 +12,14 @@ class MemoryExtractionResult {
   const MemoryExtractionResult({
     required this.newMemories,
     this.updatedSummary,
+    this.parsed = true,
   });
 
   final List<MemoryItem> newMemories;
   final String? updatedSummary;
+
+  /// Whether the model response was parsed as a valid JSON payload.
+  final bool parsed;
 }
 
 /// Extracts durable, user-relevant long-term memories and an optional rolling
@@ -35,18 +39,32 @@ class MemoryExtractor {
     final validMessages = recentMessages
         .where((m) => !m.isError && m.content.trim().isNotEmpty)
         .toList();
-    if (validMessages.length < 2) {
-      return const MemoryExtractionResult(newMemories: []);
+    final hasUserMessage =
+        validMessages.any((m) => m.role == MessageRole.user);
+    if (validMessages.length < 2 || !hasUserMessage) {
+      return const MemoryExtractionResult(newMemories: [], parsed: false);
     }
 
-    final window = validMessages.length > 24
-        ? validMessages.sublist(validMessages.length - 24)
-        : validMessages;
+    // Merge consecutive bubbles from the same speaker before slicing so split
+    // humanized replies don't crowd out earlier conversation turns.
+    final mergedEntries = <(MessageRole role, String content)>[];
+    for (final m in validMessages) {
+      if (mergedEntries.isNotEmpty && mergedEntries.last.$1 == m.role) {
+        final prev = mergedEntries.removeLast();
+        mergedEntries.add((prev.$1, '${prev.$2} ${m.content}'));
+      } else {
+        mergedEntries.add((m.role, m.content));
+      }
+    }
+
+    final window = mergedEntries.length > 24
+        ? mergedEntries.sublist(mergedEntries.length - 24)
+        : mergedEntries;
 
     final transcript = StringBuffer();
-    for (final m in window) {
-      final speaker = m.role == MessageRole.user ? '用户' : persona.name;
-      transcript.writeln('$speaker: ${m.content}');
+    for (final entry in window) {
+      final speaker = entry.$1 == MessageRole.user ? '用户' : persona.name;
+      transcript.writeln('$speaker: ${entry.$2}');
     }
 
     final existingText = existingMemories.isEmpty
@@ -89,7 +107,7 @@ $transcript
         {'role': 'user', 'content': userMsg},
       ],
       temperature: 0.25,
-      maxTokens: 800,
+      maxTokens: 1024,
     );
 
     return parseExtractionResponse(
@@ -105,10 +123,10 @@ $transcript
     required String personaId,
     required List<MemoryItem> existingMemories,
   }) {
-    final cleaned = _stripCodeFences(raw);
+    final cleaned = _stripCodeFences(_stripThinkBlocks(raw));
     final jsonMap = _tryExtractJsonObject(cleaned);
     if (jsonMap == null) {
-      return const MemoryExtractionResult(newMemories: []);
+      return const MemoryExtractionResult(newMemories: [], parsed: false);
     }
 
     final existingNormalized = existingMemories
@@ -150,7 +168,17 @@ $transcript
       newMemories: extracted,
       updatedSummary:
           (summaryRaw != null && summaryRaw.isNotEmpty) ? summaryRaw : null,
+      parsed: true,
     );
+  }
+
+  String _stripThinkBlocks(String raw) {
+    return raw
+        .replaceAll(
+          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+          '',
+        )
+        .trim();
   }
 
   String _stripCodeFences(String raw) {

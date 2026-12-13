@@ -86,24 +86,30 @@ class PromptBuilder {
 
     final validHistory =
         history.where((m) => !m.isError && m.content.trim().isNotEmpty).toList();
-    final sliced = validHistory.length > contextLimit
-        ? validHistory.sublist(validHistory.length - contextLimit)
-        : validHistory;
 
-    // Merge consecutive messages from the same role if they came from split bubbles
-    // so OpenAI-compatible APIs always see clean alternating turns.
-    for (final msg in sliced) {
+    // Merge consecutive messages from the same role first (e.g. split pacing
+    // bubbles) so `contextLimit` counts logical turns instead of raw bubbles
+    // and OpenAI-compatible APIs always see clean alternating turns.
+    final mergedTurns = <Map<String, String>>[];
+    for (final msg in validHistory) {
       final role = msg.role == MessageRole.user ? 'user' : 'assistant';
-      if (result.length > 1 && result.last['role'] == role) {
+      if (mergedTurns.isNotEmpty && mergedTurns.last['role'] == role) {
         final sep = role == 'assistant' && persona.humanizedPacing
             ? ' $splitDelimiter '
             : '\n';
-        result.last['content'] = '${result.last['content']}$sep${msg.content}';
+        mergedTurns.last['content'] =
+            '${mergedTurns.last['content']}$sep${msg.content}';
       } else {
-        result.add({'role': role, 'content': msg.content});
+        mergedTurns.add({'role': role, 'content': msg.content});
       }
     }
 
+    final limit = contextLimit > 0 ? contextLimit : mergedTurns.length;
+    final sliced = mergedTurns.length > limit
+        ? mergedTurns.sublist(mergedTurns.length - limit)
+        : mergedTurns;
+
+    result.addAll(sliced);
     return result;
   }
 }

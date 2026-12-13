@@ -33,6 +33,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   _WorkspaceTab _activeTab = _WorkspaceTab.chat;
   bool _sidebarOpen = true;
+  String? _lastPersonaId;
   int _lastMessageCount = 0;
   String _lastStreamingSnapshot = '';
   int _heroPromptIndex = 0;
@@ -203,11 +204,14 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    // Auto-scroll when new messages or streaming chunks arrive while in Chat.
+    // Auto-scroll when switching personas or when new messages/chunks arrive.
     if (_activeTab == _WorkspaceTab.chat &&
-        (state.messages.length != _lastMessageCount ||
+        (state.activePersonaId != _lastPersonaId ||
+            state.messages.length != _lastMessageCount ||
             state.streamingContent != _lastStreamingSnapshot)) {
-      final isBulkSwitch = (state.messages.length - _lastMessageCount).abs() > 2;
+      final isBulkSwitch = state.activePersonaId != _lastPersonaId ||
+          (state.messages.length - _lastMessageCount).abs() > 2;
+      _lastPersonaId = state.activePersonaId;
       _lastMessageCount = state.messages.length;
       _lastStreamingSnapshot = state.streamingContent;
       _scrollToBottom(animate: !isBulkSwitch);
