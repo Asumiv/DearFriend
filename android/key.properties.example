@@ -1,0 +1,5 @@
+# Copy this file to android/key.properties (ignored by git) and fill in your signing values.
+storePassword=CHANGE_ME
+keyPassword=CHANGE_ME
+keyAlias=CHANGE_ME
+storeFile=Asumiv.jks

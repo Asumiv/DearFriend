@@ -65,6 +65,46 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && missing+=(ANDROID_KEYSTORE_BASE64)
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && missing+=(ANDROID_KEYSTORE_PASSWORD)
+          [ -z "$ANDROID_KEY_ALIAS" ] && missing+=(ANDROID_KEY_ALIAS)
+          [ -z "$ANDROID_KEY_PASSWORD" ] && missing+=(ANDROID_KEY_PASSWORD)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing required Android signing secrets: ${missing[*]}"
+            exit 1
+          fi
+          python3 - << 'PY'
+          import base64, os
+
+          b64 = "".join(os.environ["ANDROID_KEYSTORE_BASE64"].split())
+          with open("android/app/upload-keystore.jks", "wb") as f:
+              f.write(base64.b64decode(b64))
+
+          def esc(val: str) -> str:
+              return val.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+
+          props = [
+              f"storePassword={esc(os.environ['ANDROID_KEYSTORE_PASSWORD'])}",
+              f"keyPassword={esc(os.environ['ANDROID_KEY_PASSWORD'])}",
+              f"keyAlias={esc(os.environ['ANDROID_KEY_ALIAS'].strip())}",
+              "storeFile=upload-keystore.jks",
+          ]
+          with open("android/key.properties", "w", encoding="utf-8") as f:
+              f.write("\n".join(props) + "\n")
+          PY
+          KEYTOOL_OUT=$(keytool -list -v \
+            -keystore android/app/upload-keystore.jks \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD)
+          printf '%s\n' "$KEYTOOL_OUT" | grep -E 'Alias name:|Owner:|SHA256:|SHA-256:' || true
       - run: flutter pub get
       - run: flutter build apk --release --split-per-abi
       - name: Prepare per-ABI standalone APKs
@@ -76,6 +116,17 @@ jobs:
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist/DearFriend-${APP_VER}-armeabi-v7a.apk"
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist/DearFriend-${APP_VER}-x86_64.apk"
           ls -lh dist/
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            for apk in dist/DearFriend-*.apk; do
+              echo "=== Verifying signature: $apk ==="
+              VERIFY_OUT=$("$APKSIGNER" verify --print-certs "$apk")
+              printf '%s\n' "$VERIFY_OUT" | grep -E 'Signer #1 certificate DN:|SHA-256 digest:' || true
+            done
+          fi
+      - name: Clean up Android signing files
+        if: always()
+        run: rm -f android/key.properties android/app/upload-keystore.jks
       - uses: actions/upload-artifact@v4
         with:
           name: staging-android
