@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release 版本号（例如 v1.0.1 或 1.0.1，留空则自动按时间生成）'
+        description: 'Release 版本号（例如 v1.1.0 或 1.1.0，留空则自动按时间生成）'
+        required: false
+        default: ''
+      release_notes:
+        description: '自定义中文更新日志（留空则自动从 CHANGELOG.md 读取对应版本说明）'
         required: false
         default: ''
 
@@ -62,17 +66,20 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter build apk --release --target-platform android-arm64
-      - name: Prepare standalone arm64-v8a APK
+      - run: flutter build apk --release --split-per-abi
+      - name: Prepare per-ABI standalone APKs
         env:
           APP_VER: ${{ needs.test.outputs.version }}
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/DearFriend-${APP_VER}-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/DearFriend-${APP_VER}-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist/DearFriend-${APP_VER}-armeabi-v7a.apk"
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist/DearFriend-${APP_VER}-x86_64.apk"
+          ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
           name: staging-android
-          path: dist/DearFriend-*-arm64-v8a.apk
+          path: dist/DearFriend-*.apk
           retention-days: 1
 
   build-windows:
@@ -116,6 +123,9 @@ jobs:
     needs: [test, build-android, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: staging-android
@@ -124,24 +134,81 @@ jobs:
         with:
           name: staging-windows
           path: release-assets
-      - name: Publish direct installer and apk to GitHub Releases
+      - name: Generate Chinese release notes
+        env:
+          APP_VER: ${{ needs.test.outputs.version }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          python3 - << 'PY'
+          import os, re, subprocess
+
+          ver = os.environ["APP_VER"]
+          custom = os.environ.get("CUSTOM_NOTES", "").strip()
+          changelog_section = ""
+
+          if custom:
+              changelog_section = custom
+          elif os.path.exists("CHANGELOG.md"):
+              with open("CHANGELOG.md", "r", encoding="utf-8") as f:
+                  content = f.read()
+              pattern = rf"^##\s+v?{re.escape(ver)}\s*$\n(.*?)(?=^##\s+|\Z)"
+              m = re.search(pattern, content, flags=re.MULTILINE | re.DOTALL)
+              if m:
+                  changelog_section = m.group(1).strip()
+
+          if not changelog_section:
+              try:
+                  prev_tag = subprocess.check_output(
+                      ["git", "describe", "--tags", "--abbrev=0"],
+                      stderr=subprocess.DEVNULL,
+                      text=True,
+                  ).strip()
+                  log_range = f"{prev_tag}..HEAD"
+              except Exception:
+                  log_range = "HEAD"
+              commits = subprocess.check_output(
+                  ["git", "log", log_range, "--pretty=format:- %s"],
+                  text=True,
+              ).strip()
+              changelog_section = "### 本次提交变更\n" + (commits or "- 常规维护与稳定性更新")
+
+          parts = [
+              "## 更新日志",
+              "",
+              changelog_section,
+              "",
+              "---",
+              "",
+              "## 安装包下载（直出文件，无需解压）",
+              "",
+              f"- **Windows 安装程序（64 位）**：`DearFriend-{ver}-windows-x64-setup.exe`",
+              f"- **Android 安装包（推荐，绝大多数现代手机）**：`DearFriend-{ver}-arm64-v8a.apk`",
+              f"- **Android 安装包（旧款 32 位设备）**：`DearFriend-{ver}-armeabi-v7a.apk`",
+              f"- **Android 安装包（模拟器 / x86_64 平板）**：`DearFriend-{ver}-x86_64.apk`",
+          ]
+          with open("release_body.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(parts).strip() + "\n")
+          PY
+          cat release_body.md
+      - name: Publish direct installer and APKs to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.test.outputs.tag }}
           name: DearFriend ${{ needs.test.outputs.tag }}
-          body: |
-            直接下载安装文件（无压缩包）：
-            - **Windows 安装程序**：`DearFriend-${{ needs.test.outputs.version }}-windows-x64-setup.exe`
-            - **Android 安装包**：`DearFriend-${{ needs.test.outputs.version }}-arm64-v8a.apk`
+          body_path: release_body.md
           files: |
             release-assets/DearFriend-${{ needs.test.outputs.version }}-windows-x64-setup.exe
             release-assets/DearFriend-${{ needs.test.outputs.version }}-arm64-v8a.apk
+            release-assets/DearFriend-${{ needs.test.outputs.version }}-armeabi-v7a.apk
+            release-assets/DearFriend-${{ needs.test.outputs.version }}-x86_64.apk
       - name: Write download links to summary
         env:
           REL_TAG: ${{ needs.test.outputs.tag }}
           APP_VER: ${{ needs.test.outputs.version }}
         run: |
-          echo "### DearFriend 构建完成（直接下载，无压缩包）" >> "$GITHUB_STEP_SUMMARY"
+          echo "### DearFriend ${REL_TAG} 构建完成（直接下载，无压缩包）" >> "$GITHUB_STEP_SUMMARY"
           echo "- Release 页面：https://github.com/${{ github.repository }}/releases/tag/${REL_TAG}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Windows 安装程序：\`DearFriend-${APP_VER}-windows-x64-setup.exe\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Android 安装包：\`DearFriend-${APP_VER}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Android (arm64-v8a)：\`DearFriend-${APP_VER}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Android (armeabi-v7a)：\`DearFriend-${APP_VER}-armeabi-v7a.apk\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Android (x86_64)：\`DearFriend-${APP_VER}-x86_64.apk\`" >> "$GITHUB_STEP_SUMMARY"
