@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dear_friend/app/app_state.dart';
+import 'package:dear_friend/app/theme.dart';
 import 'package:dear_friend/data/db/database_helper.dart';
 import 'package:dear_friend/data/models/api_provider.dart';
 import 'package:dear_friend/data/models/backup_bundle.dart';
@@ -13,9 +15,13 @@ import 'package:dear_friend/services/memory_extractor.dart';
 import 'package:dear_friend/services/openai_chat_service.dart';
 import 'package:dear_friend/services/pacing_engine.dart';
 import 'package:dear_friend/services/prompt_builder.dart';
+import 'package:dear_friend/ui/screens/home_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -375,6 +381,130 @@ void main() {
       final rawRow = (await db.query('api_providers', where: 'id = ?', whereArgs: ['api-1'])).single;
       expect(rawRow['api_key'], '');
       expect((await store.getProviders()).single.apiKey, 'sk-super-secret');
+    });
+  });
+
+  group('Clade UI workspace smoke tests', () {
+    testWidgets('renders desktop workspace tabs, theme toggle, and command palette cleanly',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      DatabaseHelper.ensurePlatformInitialized();
+      late DatabaseHelper dbHelper;
+      late AppState state;
+
+      await tester.runAsync(() async {
+        dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+        final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+        state = AppState(
+          store: store,
+          chatService: OpenAiChatService(),
+        );
+        await state.initialize();
+      });
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: Consumer<AppState>(
+            builder: (context, s, _) => MaterialApp(
+              themeMode: s.themeMode,
+              theme: AppTheme.build(Brightness.light),
+              darkTheme: AppTheme.build(Brightness.dark),
+              home: const HomeScreen(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Verify Clade masthead & default Chat workspace
+      expect(find.text('DearFriend'), findsOneWidget);
+      expect(find.text('对话'), findsOneWidget);
+      expect(find.text('朋友'), findsWidgets);
+      expect(find.text('记忆'), findsOneWidget);
+      expect(find.text('设置'), findsOneWidget);
+
+      // Switch to Friends gallery
+      await tester.tap(find.text('朋友').first);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('创建新朋友'), findsOneWidget);
+
+      // Switch to Memory archive
+      await tester.tap(find.text('记忆'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('对话前情摘要'), findsOneWidget);
+
+      // Switch to Settings shell
+      await tester.tap(find.text('设置'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('API 接口配置'), findsOneWidget);
+      expect(find.text('外观主题'), findsWidgets);
+
+      // Open Command Palette via search button
+      await tester.tap(find.text('快速跳转…'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('ESC'), findsOneWidget);
+
+      // Close palette & dispose cleanly
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pump(const Duration(milliseconds: 250));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      state.dispose();
+      await tester.runAsync(() => dbHelper.close());
+    });
+
+    testWidgets('renders mobile responsive bottom navigation without overflow',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      DatabaseHelper.ensurePlatformInitialized();
+      late DatabaseHelper dbHelper;
+      late AppState state;
+
+      await tester.runAsync(() async {
+        dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+        final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+        state = AppState(
+          store: store,
+          chatService: OpenAiChatService(),
+        );
+        await state.initialize();
+      });
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: MaterialApp(
+            theme: AppTheme.build(Brightness.dark),
+            home: const HomeScreen(),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('DearFriend'), findsOneWidget);
+      expect(find.text('对话'), findsOneWidget);
+      expect(find.text('朋友'), findsOneWidget);
+      expect(find.text('记忆'), findsOneWidget);
+      expect(find.text('设置'), findsOneWidget);
+
+      await tester.tap(find.text('朋友'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('新建一位朋友'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      state.dispose();
+      await tester.runAsync(() => dbHelper.close());
     });
   });
 }

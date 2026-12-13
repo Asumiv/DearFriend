@@ -43,16 +43,16 @@ class _TypingIndicatorState extends State<TypingIndicator>
   Widget build(BuildContext context) {
     final warm = context.warm;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
             decoration: BoxDecoration(
-              color: warm.surfaceElevated,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: warm.border),
+              color: warm.surfaceSoft,
+              borderRadius: BorderRadius.circular(CladeRadius.full),
+              border: Border.all(color: warm.hairline),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -63,17 +63,18 @@ class _TypingIndicatorState extends State<TypingIndicator>
                     return Row(
                       mainAxisSize: MainAxisSize.min,
                       children: List.generate(3, (i) {
-                        final phase = (_controller.value * 2 * pi) - (i * 0.8);
-                        final opacity = 0.35 + 0.65 * ((sin(phase) + 1) / 2);
-                        final offsetY = -2.0 * ((sin(phase) + 1) / 2);
+                        final phase = (_controller.value * 2 * pi) - (i * 0.85);
+                        final wave = (sin(phase) + 1) / 2;
+                        final opacity = 0.30 + 0.70 * wave;
+                        final offsetY = -1.8 * wave;
                         return Transform.translate(
                           offset: Offset(0, offsetY),
                           child: Container(
-                            width: 6,
-                            height: 6,
-                            margin: EdgeInsets.only(right: i < 2 ? 5 : 0),
+                            width: 5.5,
+                            height: 5.5,
+                            margin: EdgeInsets.only(right: i < 2 ? 4.5 : 0),
                             decoration: BoxDecoration(
-                              color: warm.accent.withValues(alpha: opacity),
+                              color: warm.primary.withValues(alpha: opacity),
                               shape: BoxShape.circle,
                             ),
                           ),
@@ -82,11 +83,11 @@ class _TypingIndicatorState extends State<TypingIndicator>
                     );
                   },
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 9),
                 Text(
-                  '${widget.name} 正在输入...',
+                  '${widget.name} 正在输入…',
                   style: TextStyle(
-                    color: warm.textSecondary,
+                    color: warm.muted,
                     fontSize: 12.5,
                   ),
                 ),
@@ -95,17 +96,27 @@ class _TypingIndicatorState extends State<TypingIndicator>
           ),
           if (widget.showSkip && widget.onSkip != null) ...[
             const SizedBox(width: 8),
-            TextButton(
-              onPressed: widget.onSkip,
-              style: TextButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: Text(
-                '立即显示',
-                style: TextStyle(fontSize: 12, color: warm.textMuted),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: widget.onSkip,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: warm.canvas,
+                    borderRadius: BorderRadius.circular(CladeRadius.full),
+                    border: Border.all(color: warm.hairline),
+                  ),
+                  child: Text(
+                    '立即显示',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: warm.primary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
               ),
             ),
           ],

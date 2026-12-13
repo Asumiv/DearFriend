@@ -40,6 +40,8 @@ class DearFriendApp extends StatelessWidget {
       themeMode: themeMode,
       theme: AppTheme.build(Brightness.light),
       darkTheme: AppTheme.build(Brightness.dark),
+      themeAnimationDuration: CladeMotion.themeSwitch,
+      themeAnimationCurve: CladeMotion.editorial,
       home: const HomeScreen(),
     );
   }

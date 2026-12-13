@@ -1,11 +1,12 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
 import '../../data/models/persona.dart';
+import 'clade_ui.dart';
 import 'persona_avatar.dart';
 
 class TimeDivider extends StatelessWidget {
@@ -32,16 +33,24 @@ class TimeDivider extends StatelessWidget {
   Widget build(BuildContext context) {
     final warm = context.warm;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 18),
-      child: Center(
-        child: Text(
-          formatFriendly(timestamp),
-          style: TextStyle(
-            color: warm.textMuted,
-            fontSize: 11.5,
-            letterSpacing: 0.2,
+      padding: const EdgeInsets.symmetric(vertical: 20),
+      child: Row(
+        children: [
+          Expanded(child: Divider(color: warm.hairlineSoft, height: 1)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              formatFriendly(timestamp),
+              style: CladeFonts.mono(
+                context,
+                size: 11,
+                color: warm.mutedSoft,
+                letterSpacing: 0.3,
+              ),
+            ),
           ),
-        ),
+          Expanded(child: Divider(color: warm.hairlineSoft, height: 1)),
+        ],
       ),
     );
   }
@@ -74,64 +83,73 @@ class _MessageBubbleState extends State<MessageBubble> {
 
   void _copyContent() {
     Clipboard.setData(ClipboardData(text: widget.message.content));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('已复制到剪贴板'),
-        duration: Duration(seconds: 1),
-      ),
-    );
+    showCladeToast(context, '已复制到剪贴板', duration: const Duration(seconds: 1));
   }
 
   void _showMobileActions() {
     final warm = context.warm;
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: warm.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      backgroundColor: warm.canvas,
+      shape: RoundedRectangleBorder(
+        borderRadius:
+            const BorderRadius.vertical(top: Radius.circular(CladeRadius.modal)),
+        side: BorderSide(color: warm.hairline),
       ),
       builder: (ctx) {
         return SafeArea(
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Text(
-                    TimeDivider.formatFriendly(widget.message.createdAt),
-                    style: TextStyle(color: warm.textMuted, fontSize: 12),
+                Container(
+                  width: 34,
+                  height: 3.5,
+                  decoration: BoxDecoration(
+                    color: warm.hairline,
+                    borderRadius: BorderRadius.circular(CladeRadius.full),
                   ),
                 ),
-                ListTile(
-                  leading: Icon(Icons.copy_rounded, color: warm.textSecondary),
-                  title: const Text('复制内容'),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _copyContent();
-                  },
+                const SizedBox(height: 10),
+                Text(
+                  TimeDivider.formatFriendly(widget.message.createdAt),
+                  style: CladeFonts.mono(ctx, size: 11.5, color: warm.mutedSoft),
                 ),
-                if (widget.isLastAssistant && widget.onRegenerate != null)
-                  ListTile(
-                    leading:
-                        Icon(Icons.refresh_rounded, color: warm.textSecondary),
-                    title: const Text('重新生成回复'),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      widget.onRegenerate!();
-                    },
-                  ),
-                if (widget.onDelete != null)
-                  ListTile(
-                    leading:
-                        Icon(Icons.delete_outline_rounded, color: warm.danger),
-                    title: Text('删除此条消息', style: TextStyle(color: warm.danger)),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      widget.onDelete!();
-                    },
-                  ),
+                const SizedBox(height: 10),
+                CladeSetCard(
+                  children: [
+                    CladeSetRow(
+                      leading: Icon(Icons.copy_rounded,
+                          size: 18, color: warm.muted),
+                      title: '复制内容',
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _copyContent();
+                      },
+                    ),
+                    if (widget.isLastAssistant && widget.onRegenerate != null)
+                      CladeSetRow(
+                        leading: Icon(Icons.refresh_rounded,
+                            size: 18, color: warm.muted),
+                        title: '重新生成回复',
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          widget.onRegenerate!();
+                        },
+                      ),
+                    if (widget.onDelete != null)
+                      CladeSetRow(
+                        leading: Icon(Icons.delete_outline_rounded,
+                            size: 18, color: warm.danger),
+                        title: '删除此条消息',
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          widget.onDelete!();
+                        },
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -156,29 +174,30 @@ class _MessageBubbleState extends State<MessageBubble> {
   Widget _buildUserBubble(BuildContext context) {
     final warm = context.warm;
     return Padding(
-      padding: const EdgeInsets.only(top: 12, bottom: 4),
+      padding: const EdgeInsets.only(top: 12, bottom: 3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
               decoration: BoxDecoration(
                 color: warm.userBubble,
                 borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(20),
-                  topRight: Radius.circular(20),
-                  bottomLeft: Radius.circular(20),
-                  bottomRight: Radius.circular(6),
+                  topLeft: Radius.circular(CladeRadius.box),
+                  topRight: Radius.circular(CladeRadius.box),
+                  bottomLeft: Radius.circular(CladeRadius.box),
+                  bottomRight: Radius.circular(5),
                 ),
+                border: Border.all(color: warm.hairline),
               ),
               child: SelectableText(
                 widget.message.content,
                 style: TextStyle(
-                  color: warm.textPrimary,
-                  fontSize: 15,
-                  height: 1.55,
+                  color: warm.ink,
+                  fontSize: 14.5,
+                  height: 1.58,
                 ),
               ),
             ),
@@ -195,7 +214,7 @@ class _MessageBubbleState extends State<MessageBubble> {
 
     return Padding(
       padding: EdgeInsets.only(
-        top: widget.showAssistantHeader ? 14 : 4,
+        top: widget.showAssistantHeader ? 16 : 4,
         bottom: 2,
       ),
       child: Column(
@@ -210,43 +229,65 @@ class _MessageBubbleState extends State<MessageBubble> {
                   const SizedBox(width: 8),
                   Text(
                     widget.persona.name,
-                    style: TextStyle(
-                      color: warm.textSecondary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+                    style: CladeFonts.serif(
+                      context,
+                      size: 15.5,
+                      color: warm.ink,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    DateFormat('HH:mm').format(widget.message.createdAt),
+                    style: CladeFonts.mono(
+                      context,
+                      size: 11,
+                      color: warm.mutedSoft,
                     ),
                   ),
                 ],
               ),
             ),
           Container(
-            padding: isError
-                ? const EdgeInsets.symmetric(horizontal: 14, vertical: 10)
-                : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
             decoration: BoxDecoration(
-              color: isError
-                  ? warm.danger.withValues(alpha: 0.08)
-                  : warm.surface,
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(6),
-                topRight: Radius.circular(18),
-                bottomLeft: Radius.circular(18),
-                bottomRight: Radius.circular(18),
+              color: isError ? warm.dangerWash : warm.surfaceSoft,
+              borderRadius: BorderRadius.only(
+                topLeft: Radius.circular(widget.showAssistantHeader ? 5 : 14),
+                topRight: const Radius.circular(CladeRadius.box),
+                bottomLeft: const Radius.circular(CladeRadius.box),
+                bottomRight: const Radius.circular(CladeRadius.box),
               ),
               border: Border.all(
                 color: isError
-                    ? warm.danger.withValues(alpha: 0.35)
-                    : warm.border.withValues(alpha: 0.75),
+                    ? warm.danger.withValues(alpha: 0.40)
+                    : warm.hairlineSoft,
               ),
             ),
             child: isError
-                ? SelectableText(
-                    widget.message.content,
-                    style: TextStyle(
-                      color: warm.danger,
-                      fontSize: 14,
-                      height: 1.5,
-                    ),
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.error_outline_rounded,
+                          size: 16,
+                          color: warm.danger,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: SelectableText(
+                          widget.message.content,
+                          style: TextStyle(
+                            color: warm.danger,
+                            fontSize: 13.5,
+                            height: 1.55,
+                          ),
+                        ),
+                      ),
+                    ],
                   )
                 : MarkdownBody(
                     data: widget.message.content,
@@ -263,19 +304,24 @@ class _MessageBubbleState extends State<MessageBubble> {
   Widget _buildHoverActions(BuildContext context, {required bool alignEnd}) {
     final warm = context.warm;
     return AnimatedOpacity(
-      duration: const Duration(milliseconds: 140),
+      duration: CladeMotion.fast,
+      curve: CladeMotion.editorial,
       opacity: _hovered ? 1 : 0,
       child: IgnorePointer(
         ignoring: !_hovered,
         child: Padding(
-          padding: const EdgeInsets.only(top: 4),
+          padding: const EdgeInsets.only(top: 5),
           child: Row(
             mainAxisAlignment:
                 alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
             children: [
               Text(
                 DateFormat('HH:mm').format(widget.message.createdAt),
-                style: TextStyle(color: warm.textMuted, fontSize: 11),
+                style: CladeFonts.mono(
+                  context,
+                  size: 10.5,
+                  color: warm.mutedSoft,
+                ),
               ),
               const SizedBox(width: 6),
               _TinyActionButton(
@@ -305,59 +351,50 @@ class _MessageBubbleState extends State<MessageBubble> {
 
   MarkdownStyleSheet _markdownStyle(BuildContext context) {
     final warm = context.warm;
-    final fontFamily = AppTheme.platformFontFamily;
-    final fontFallback = AppTheme.platformFontFallback;
+    final sans = CladeFonts.sansFamily;
+    final sansFallback = CladeFonts.sansFallback;
+
     return MarkdownStyleSheet(
       p: TextStyle(
-        color: warm.textPrimary,
-        fontSize: 15,
-        height: 1.62,
-        fontFamily: fontFamily,
-        fontFamilyFallback: fontFallback,
+        color: warm.bodyStrong,
+        fontSize: 14.5,
+        height: 1.65,
+        fontFamily: sans,
+        fontFamilyFallback: sansFallback,
       ),
-      h1: TextStyle(
-        color: warm.textPrimary,
-        fontSize: 20,
-        fontWeight: FontWeight.w700,
-        fontFamily: fontFamily,
-        fontFamilyFallback: fontFallback,
-      ),
-      h2: TextStyle(
-        color: warm.textPrimary,
-        fontSize: 18,
+      h1: CladeFonts.serif(context, size: 21, height: 1.3),
+      h2: CladeFonts.serif(context, size: 18.5, height: 1.32),
+      h3: CladeFonts.serif(context, size: 16.5, height: 1.35),
+      strong: TextStyle(
+        color: warm.ink,
         fontWeight: FontWeight.w600,
-        fontFamily: fontFamily,
-        fontFamilyFallback: fontFallback,
       ),
-      h3: TextStyle(
-        color: warm.textPrimary,
-        fontSize: 16,
-        fontWeight: FontWeight.w600,
-        fontFamily: fontFamily,
-        fontFamilyFallback: fontFallback,
-      ),
-      code: TextStyle(
-        color: warm.accent,
-        backgroundColor: warm.surfaceElevated,
-        fontSize: 13.5,
-        fontFamily: AppTheme.isWindowsDesktop ? 'Consolas' : 'monospace',
-        fontFamilyFallback: fontFallback,
-      ),
+      code: CladeFonts.mono(
+        context,
+        size: 12.5,
+        color: warm.primary,
+      ).copyWith(backgroundColor: warm.canvas),
+      codeblockPadding: const EdgeInsets.all(12),
       codeblockDecoration: BoxDecoration(
-        color: warm.surfaceElevated,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: warm.border),
+        color: warm.canvas,
+        borderRadius: BorderRadius.circular(CladeRadius.tooltip),
+        border: Border.all(color: warm.hairline),
       ),
       blockquoteDecoration: BoxDecoration(
-        border: Border(left: BorderSide(color: warm.accent, width: 3)),
+        color: warm.canvas.withValues(alpha: 0.6),
+        border: Border(left: BorderSide(color: warm.primary, width: 2.5)),
       ),
-      blockquotePadding: const EdgeInsets.only(left: 12),
-      listBullet: TextStyle(color: warm.textSecondary, fontSize: 15),
+      blockquotePadding:
+          const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      listBullet: TextStyle(color: warm.muted, fontSize: 14.5),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(top: BorderSide(color: warm.hairline)),
+      ),
     );
   }
 }
 
-class _TinyActionButton extends StatelessWidget {
+class _TinyActionButton extends StatefulWidget {
   const _TinyActionButton({
     required this.icon,
     required this.tooltip,
@@ -371,16 +408,39 @@ class _TinyActionButton extends StatelessWidget {
   final Color? color;
 
   @override
+  State<_TinyActionButton> createState() => _TinyActionButtonState();
+}
+
+class _TinyActionButtonState extends State<_TinyActionButton> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final warm = context.warm;
     return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: Icon(icon, size: 14, color: color ?? warm.textMuted),
+      message: widget.tooltip,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: CladeMotion.fast,
+            margin: const EdgeInsets.only(left: 2),
+            padding: const EdgeInsets.all(4.5),
+            decoration: BoxDecoration(
+              color: _hovered ? warm.surfaceCard : Colors.transparent,
+              borderRadius: BorderRadius.circular(CladeRadius.tag),
+            ),
+            child: Icon(
+              widget.icon,
+              size: 13.5,
+              color: _hovered
+                  ? (widget.color ?? warm.ink)
+                  : (widget.color?.withValues(alpha: 0.78) ?? warm.mutedSoft),
+            ),
+          ),
         ),
       ),
     );

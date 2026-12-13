@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme.dart';
 
@@ -13,12 +13,16 @@ class ChatComposer extends StatefulWidget {
     required this.isGenerating,
     required this.onSend,
     required this.onStop,
+    this.humanizedPacing = true,
+    this.onTogglePacing,
   });
 
   final String personaName;
   final bool isGenerating;
   final ValueChanged<String> onSend;
   final VoidCallback onStop;
+  final bool humanizedPacing;
+  final VoidCallback? onTogglePacing;
 
   @override
   State<ChatComposer> createState() => _ChatComposerState();
@@ -28,6 +32,7 @@ class _ChatComposerState extends State<ChatComposer> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
   bool _hasText = false;
+  bool _focused = false;
 
   bool get _isDesktop =>
       !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
@@ -39,6 +44,11 @@ class _ChatComposerState extends State<ChatComposer> {
       final has = _controller.text.trim().isNotEmpty;
       if (has != _hasText) {
         setState(() => _hasText = has);
+      }
+    });
+    _focusNode.addListener(() {
+      if (_focusNode.hasFocus != _focused) {
+        setState(() => _focused = _focusNode.hasFocus);
       }
     });
   }
@@ -63,111 +73,239 @@ class _ChatComposerState extends State<ChatComposer> {
     final warm = context.warm;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
             warm.canvas.withValues(alpha: 0.0),
-            warm.canvas.withValues(alpha: 0.92),
+            warm.canvas.withValues(alpha: 0.94),
             warm.canvas,
           ],
-          stops: const [0.0, 0.28, 1.0],
+          stops: const [0.0, 0.30, 1.0],
         ),
       ),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+          child: AnimatedContainer(
+            duration: CladeMotion.fast,
+            curve: CladeMotion.editorial,
+            padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
             decoration: BoxDecoration(
-              color: warm.surface,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: warm.border),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.04),
-                  blurRadius: 14,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+              color: warm.inputBg,
+              borderRadius: BorderRadius.circular(CladeRadius.card),
+              border: Border.all(
+                color: _focused ? warm.primary : warm.hairline,
+                width: 1,
+              ),
+              boxShadow: _focused
+                  ? [
+                      BoxShadow(
+                        color: warm.primaryRing,
+                        blurRadius: 0,
+                        spreadRadius: 3,
+                      ),
+                    ]
+                  : [
+                      BoxShadow(
+                        color: warm.hoverShadow,
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(
-                  child: Focus(
-                    onKeyEvent: (node, event) {
-                      if (!_isDesktop) return KeyEventResult.ignored;
-                      if (event is KeyDownEvent &&
-                          event.logicalKey == LogicalKeyboardKey.enter &&
-                          !HardwareKeyboard.instance.isShiftPressed) {
-                        _submit();
-                        return KeyEventResult.handled;
-                      }
-                      return KeyEventResult.ignored;
-                    },
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      minLines: 1,
-                      maxLines: 6,
-                      textInputAction: _isDesktop
-                          ? TextInputAction.newline
-                          : TextInputAction.newline,
-                      style: TextStyle(
-                        color: warm.textPrimary,
-                        fontSize: 15,
-                        height: 1.5,
+                Focus(
+                  onKeyEvent: (node, event) {
+                    if (!_isDesktop) return KeyEventResult.ignored;
+                    if (event is KeyDownEvent &&
+                        event.logicalKey == LogicalKeyboardKey.enter &&
+                        !HardwareKeyboard.instance.isShiftPressed) {
+                      _submit();
+                      return KeyEventResult.handled;
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: TextField(
+                    controller: _controller,
+                    focusNode: _focusNode,
+                    minLines: 1,
+                    maxLines: 6,
+                    textInputAction: TextInputAction.newline,
+                    style: TextStyle(
+                      color: warm.ink,
+                      fontSize: 14.5,
+                      height: 1.55,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: '和 ${widget.personaName} 聊点什么…',
+                      hintStyle: TextStyle(
+                        color: warm.mutedSoft,
+                        fontSize: 14,
                       ),
-                      decoration: InputDecoration(
-                        hintText: '和 ${widget.personaName} 聊点什么…',
-                        hintStyle: TextStyle(
-                          color: warm.textMuted,
-                          fontSize: 14.5,
-                        ),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        filled: false,
-                        isDense: true,
-                        contentPadding:
-                            const EdgeInsets.symmetric(vertical: 10),
-                      ),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      isDense: true,
+                      contentPadding:
+                          const EdgeInsets.fromLTRB(0, 4, 4, 8),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 3),
-                  child: widget.isGenerating
-                      ? IconButton.filled(
-                          tooltip: '停止生成',
-                          onPressed: widget.onStop,
-                          style: IconButton.styleFrom(
-                            backgroundColor: warm.textPrimary,
-                            foregroundColor: warm.canvas,
-                            minimumSize: const Size(38, 38),
+                Row(
+                  children: [
+                    if (widget.onTogglePacing != null)
+                      Tooltip(
+                        message: widget.humanizedPacing
+                            ? '拟人化分段模式：像真人一样分多条气泡发送（点击切换）'
+                            : '标准流式模式：单段实时流式输出（点击切换）',
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: widget.onTogglePacing,
+                            child: AnimatedContainer(
+                              duration: CladeMotion.fast,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: widget.humanizedPacing
+                                    ? warm.primaryWash
+                                    : warm.surfaceSoft,
+                                borderRadius:
+                                    BorderRadius.circular(CladeRadius.tag),
+                                border: Border.all(
+                                  color: widget.humanizedPacing
+                                      ? warm.primary.withValues(alpha: 0.30)
+                                      : warm.hairline,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    widget.humanizedPacing
+                                        ? Icons.forum_outlined
+                                        : Icons.subject_rounded,
+                                    size: 13,
+                                    color: widget.humanizedPacing
+                                        ? warm.primary
+                                        : warm.muted,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    widget.humanizedPacing ? '拟人分段' : '流式单段',
+                                    style: TextStyle(
+                                      color: widget.humanizedPacing
+                                          ? warm.primary
+                                          : warm.muted,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                          icon: const Icon(Icons.stop_rounded, size: 20),
-                        )
-                      : IconButton.filled(
-                          tooltip: _isDesktop ? '发送 (Enter)' : '发送',
-                          onPressed: _hasText ? _submit : null,
-                          style: IconButton.styleFrom(
-                            backgroundColor: warm.accent,
-                            disabledBackgroundColor:
-                                warm.border.withValues(alpha: 0.8),
-                            foregroundColor: Colors.white,
-                            disabledForegroundColor: warm.textMuted,
-                            minimumSize: const Size(38, 38),
-                          ),
-                          icon: const Icon(Icons.arrow_upward_rounded, size: 20),
                         ),
+                      ),
+                    const Spacer(),
+                    if (_isDesktop && MediaQuery.sizeOf(context).width >= 540) ...[
+                      Text(
+                        'Enter 发送 · Shift+Enter 换行',
+                        style: CladeFonts.mono(
+                          context,
+                          size: 10.5,
+                          color: warm.mutedSoft,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    if (widget.isGenerating)
+                      _SendActionButton(
+                        tooltip: '停止生成',
+                        onTap: widget.onStop,
+                        background: warm.ink,
+                        foreground: warm.canvas,
+                        icon: Icons.stop_rounded,
+                      )
+                    else
+                      _SendActionButton(
+                        tooltip: _isDesktop ? '发送 (Enter)' : '发送',
+                        onTap: _hasText ? _submit : null,
+                        background: _hasText
+                            ? warm.primary
+                            : warm.primaryDisabled,
+                        foreground:
+                            _hasText ? warm.onPrimary : warm.mutedSoft,
+                        icon: Icons.arrow_upward_rounded,
+                      ),
+                  ],
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SendActionButton extends StatefulWidget {
+  const _SendActionButton({
+    required this.tooltip,
+    required this.onTap,
+    required this.background,
+    required this.foreground,
+    required this.icon,
+  });
+
+  final String tooltip;
+  final VoidCallback? onTap;
+  final Color background;
+  final Color foreground;
+  final IconData icon;
+
+  @override
+  State<_SendActionButton> createState() => _SendActionButtonState();
+}
+
+class _SendActionButtonState extends State<_SendActionButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    final warm = context.warm;
+    final bg = enabled && _hovered && widget.background == warm.primary
+        ? warm.primaryActive
+        : widget.background;
+
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: CladeMotion.fast,
+            curve: CladeMotion.editorial,
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(CladeRadius.control + 2),
+            ),
+            alignment: Alignment.center,
+            child: Icon(widget.icon, size: 18, color: widget.foreground),
           ),
         ),
       ),
