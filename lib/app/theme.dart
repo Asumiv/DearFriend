@@ -170,6 +170,26 @@ class AppTheme {
       colorScheme: colorScheme,
       scaffoldBackgroundColor: palette.canvas,
       dividerColor: palette.border,
+      dividerTheme: DividerThemeData(
+        color: palette.border,
+        thickness: 1,
+        space: 1,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: palette.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 6,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: palette.border),
+        ),
+        textStyle: TextStyle(
+          color: palette.textPrimary,
+          fontSize: 14,
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFallback,
+        ),
+      ),
       splashFactory: InkSparkle.splashFactory,
       extensions: [palette],
       appBarTheme: AppBarTheme(

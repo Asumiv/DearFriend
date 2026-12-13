@@ -505,7 +505,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       title: Text('API 与应用设置'),
                     ),
                   ),
-                  const PopupMenuDivider(),
                   PopupMenuItem(
                     value: 'clear',
                     child: ListTile(

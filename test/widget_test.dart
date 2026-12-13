@@ -25,7 +25,7 @@ void main() {
         name: 'A',
         baseUrl: 'https://api.deepseek.com',
         apiKey: 'k',
-        model: 'deepseek-chat',
+        model: 'deepseek-flash',
       );
       expect(p1.chatCompletionsUrl, 'https://api.deepseek.com/v1/chat/completions');
       expect(p1.modelsUrl, 'https://api.deepseek.com/v1/models');
