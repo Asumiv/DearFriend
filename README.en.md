@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/logo.jpg" width="140" alt="DearFriend Logo" />
+<img src="docs/images/logo.png" width="140" alt="DearFriend Logo" />
 
 # DearFriend
 
