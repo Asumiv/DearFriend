@@ -18,21 +18,20 @@ class PersonaAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bg = Color(persona.avatarColor);
-    final radius = (size * 0.28).clamp(6.0, 16.0);
     final imagePath = persona.avatarImagePath;
 
     if (imagePath != null && imagePath.isNotEmpty) {
       if (imagePath.startsWith('assets/')) {
         return _buildImageFrame(
           context,
-          radius: radius,
           child: Image.asset(
             imagePath,
             width: size,
             height: size,
             fit: BoxFit.cover,
+            filterQuality: FilterQuality.high,
             errorBuilder: (context, error, stack) =>
-                _buildFallback(context, bg, radius),
+                _buildFallback(context, bg),
           ),
         );
       }
@@ -41,40 +40,41 @@ class PersonaAvatar extends StatelessWidget {
       if (file.existsSync()) {
         return _buildImageFrame(
           context,
-          radius: radius,
           child: Image.file(
             file,
             width: size,
             height: size,
             fit: BoxFit.cover,
+            filterQuality: FilterQuality.high,
             errorBuilder: (context, error, stack) =>
-                _buildFallback(context, bg, radius),
+                _buildFallback(context, bg),
           ),
         );
       }
     }
 
-    return _buildFallback(context, bg, radius);
+    return _buildFallback(context, bg);
   }
 
   Widget _buildImageFrame(
     BuildContext context, {
-    required double radius,
     required Widget child,
   }) {
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
+      foregroundDecoration: BoxDecoration(
+        shape: BoxShape.circle,
         border: Border.all(color: context.warm.hairline),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: child,
+      child: ClipOval(
+        clipBehavior: Clip.antiAlias,
+        child: child,
+      ),
     );
   }
 
-  Widget _buildFallback(BuildContext context, Color bg, double radius) {
+  Widget _buildFallback(BuildContext context, Color bg) {
     final symbol = persona.avatarEmoji.trim().isNotEmpty
         ? persona.avatarEmoji.trim()
         : (persona.name.isNotEmpty ? persona.name.characters.first : '友');
@@ -84,7 +84,7 @@ class PersonaAvatar extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         color: bg.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(radius),
+        shape: BoxShape.circle,
         border: Border.all(color: bg.withValues(alpha: 0.30)),
       ),
       alignment: Alignment.center,
