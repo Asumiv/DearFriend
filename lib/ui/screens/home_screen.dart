@@ -460,9 +460,27 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   Expanded(
                     child: AnimatedSwitcher(
-                      duration: CladeMotion.base,
-                      switchInCurve: CladeMotion.editorial,
-                      switchOutCurve: CladeMotion.editorial,
+                      // 420ms 是实测下来「能感知但不拖沓」的档位，240ms 以下
+                      // 在深色背景上几乎看不出变化。
+                      duration: const Duration(milliseconds: 420),
+                      switchInCurve: Curves.easeInOutCubic,
+                      switchOutCurve: Curves.easeInOutCubic,
+                      // 覆盖式过渡，试过三种都不对，记下来免得绕回去：
+                      // 1) 两层直接淡 → 旧页文字透出来，重影。
+                      // 2) 不透明底放进 FadeTransition 里 → 底色一起变半透明，等于没盖。
+                      // 3) 不透明底放外面、内容跟着淡 → 中间一段是空底再浮出内容，像闪一下。
+                      // 结论：新页的不透明底始终盖住旧页，旧页不需要淡出；
+                      // 只有新页内容淡入。别再加上浮位移，那版被反馈"不好看"。
+                      transitionBuilder: (child, animation) {
+                        final curved = CurvedAnimation(
+                          parent: animation,
+                          curve: Curves.easeInOutCubic,
+                        );
+                        return ColoredBox(
+                          color: warm.canvas,
+                          child: FadeTransition(opacity: curved, child: child),
+                        );
+                      },
                       child: KeyedSubtree(
                         key: ValueKey(_activeTab),
                         child: switch (_activeTab) {
@@ -710,22 +728,33 @@ class _HomeScreenState extends State<HomeScreen> {
     return Row(
       children: [
         if (isWide)
-          AnimatedContainer(
+          // 只有宽度做动画，颜色交给 Theme 统一补间。把 decoration 也塞进
+          // AnimatedContainer 会让它在 Theme 的 240ms 补间之上再跑一次自己的
+          // 颜色补间，切主题时侧栏总比别处慢半拍。
+          AnimatedSize(
             duration: CladeMotion.base,
             curve: CladeMotion.editorial,
-            width: _sidebarOpen ? 248 : 0,
-            clipBehavior: Clip.hardEdge,
-            decoration: BoxDecoration(
-              color: warm.canvas,
-              border: Border(right: BorderSide(color: warm.hairlineSoft)),
+            alignment: Alignment.centerLeft,
+            child: SizedBox(
+              width: _sidebarOpen ? 248 : 0,
+              child: ClipRect(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: warm.canvas,
+                    border: Border(
+                      right: BorderSide(color: warm.hairlineSoft),
+                    ),
+                  ),
+                  child: _sidebarOpen
+                      ? _buildSidebarContent(
+                          context,
+                          state,
+                          closeDrawerOnSelect: false,
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
             ),
-            child: _sidebarOpen
-                ? _buildSidebarContent(
-                    context,
-                    state,
-                    closeDrawerOnSelect: false,
-                  )
-                : const SizedBox.shrink(),
           ),
         Expanded(
           child: _buildChatPane(context, state, isWide: isWide),

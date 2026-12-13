@@ -91,33 +91,34 @@ class _ChatComposerState extends State<ChatComposer> {
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
-          child: AnimatedContainer(
-            duration: CladeMotion.fast,
-            curve: CladeMotion.editorial,
-            padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+          child: Container(
+            // 底色与常态描边放在静态层，由 Theme 统一补间；下层 AnimatedContainer
+            // 只负责聚焦高亮，免得换肤时输入框比别处慢半拍。
             decoration: BoxDecoration(
               color: warm.inputBg,
               borderRadius: BorderRadius.circular(CladeRadius.card),
-              border: Border.all(
-                color: _focused ? warm.primary : warm.hairline,
-                width: 1,
-              ),
-              boxShadow: _focused
-                  ? [
-                      BoxShadow(
-                        color: warm.primaryRing,
-                        blurRadius: 0,
-                        spreadRadius: 3,
-                      ),
-                    ]
-                  : [
-                      BoxShadow(
-                        color: warm.hoverShadow,
-                        blurRadius: 6,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
+              border: Border.all(color: warm.hairline),
             ),
+            child: AnimatedContainer(
+              duration: CladeMotion.fast,
+              curve: CladeMotion.editorial,
+              padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(CladeRadius.card),
+                border: Border.all(
+                  color: _focused ? warm.primary : Colors.transparent,
+                  width: 1,
+                ),
+                boxShadow: _focused
+                    ? [
+                        BoxShadow(
+                          color: warm.primaryRing,
+                          blurRadius: 0,
+                          spreadRadius: 3,
+                        ),
+                      ]
+                    : const [],
+              ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -255,6 +256,7 @@ class _ChatComposerState extends State<ChatComposer> {
                   ],
                 ),
               ],
+            ),
             ),
           ),
         ),
