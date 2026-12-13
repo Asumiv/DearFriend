@@ -200,8 +200,10 @@ class _BackdropPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.6;
 
-    // 扇面开合：36 秒一个来回。幅度给到 ±18%，肉眼才看得出在"呼吸"——
-    // 最早用 ±4%，实测截图有变化但人眼完全感知不到。
+    // 扇面开合：18 秒一个来回（与 _ambientCtrl 周期一致）。
+    // 幅度是 ±0.18 弧度——注意这里的单位是弧度不是百分比：spread 在
+    // 0.06~0.42 之间摆动，最外两张卡的角度差从约 7° 张到约 48°。
+    // 最早用 ±0.042 弧度，实测截图有变化但人眼完全感知不到。
     final breathe = math.sin(ambient * 2 * math.pi) * 0.18;
     final spread = 0.24 + breathe;
 

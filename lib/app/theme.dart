@@ -26,6 +26,10 @@ abstract final class CladeMotion {
   static const Duration base = Duration(milliseconds: 200);
   static const Duration themeSwitch = Duration(milliseconds: 240);
   static const Duration page = Duration(milliseconds: 260);
+
+  /// 页面级内容切换（页签之间）。比 [page] 慢，因为纯淡入在深色画布上
+  /// 240ms 以下几乎看不出来——用户实测反馈"没有过渡"后才调到这个档位。
+  static const Duration pageSlow = Duration(milliseconds: 420);
 }
 
 /// Editorial font stacks (serif display, crisp UI sans, monospace technical metadata).
