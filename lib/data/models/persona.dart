@@ -123,6 +123,8 @@ class Persona {
       'greeting': greeting,
       'avatarEmoji': avatarEmoji,
       'avatarColor': avatarColor,
+      if (avatarImagePath != null && avatarImagePath!.startsWith('assets/'))
+        'avatarImagePath': avatarImagePath,
       'userNickname': userNickname,
       'humanizedPacing': humanizedPacing,
       'providerId': providerId,
@@ -143,6 +145,10 @@ class Persona {
       greeting: json['greeting'] as String? ?? '',
       avatarEmoji: json['avatarEmoji'] as String? ?? '🌿',
       avatarColor: (json['avatarColor'] as num?)?.toInt() ?? 0xFFC46D4E,
+      avatarImagePath: (json['avatarImagePath'] is String &&
+              (json['avatarImagePath'] as String).startsWith('assets/'))
+          ? json['avatarImagePath'] as String
+          : null,
       userNickname: json['userNickname'] as String? ?? '',
       humanizedPacing: json['humanizedPacing'] as bool? ?? true,
       providerId: json['providerId'] as String?,

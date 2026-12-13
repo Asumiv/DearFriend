@@ -339,6 +339,8 @@ void main() {
 
       final personas = await store.getPersonas();
       expect(personas.length, 2);
+      expect(personas.first.name, '大肥鱼');
+      expect(personas.first.avatarImagePath, 'assets/avatars/dafeiyu.png');
 
       final mem = MemoryItem(
         id: 'mem-1',
@@ -366,6 +368,11 @@ void main() {
       );
       expect(importRes.personasCount, 2);
       expect(importRes.memoriesCount, 1);
+      final restoredPersonas = await store.getPersonas();
+      expect(
+        restoredPersonas.firstWhere((p) => p.name == '大肥鱼').avatarImagePath,
+        'assets/avatars/dafeiyu.png',
+      );
       // Existing local provider remains untouched when importProviders is false
       expect((await store.getProviders()).single.apiKey, 'sk-super-secret');
 

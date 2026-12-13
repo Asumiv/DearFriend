@@ -22,16 +22,26 @@ class PersonaAvatar extends StatelessWidget {
     final imagePath = persona.avatarImagePath;
 
     if (imagePath != null && imagePath.isNotEmpty) {
+      if (imagePath.startsWith('assets/')) {
+        return _buildImageFrame(
+          context,
+          radius: radius,
+          child: Image.asset(
+            imagePath,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder: (context, error, stack) =>
+                _buildFallback(context, bg, radius),
+          ),
+        );
+      }
+
       final file = File(imagePath);
       if (file.existsSync()) {
-        return Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(radius),
-            border: Border.all(color: context.warm.hairline),
-          ),
-          clipBehavior: Clip.antiAlias,
+        return _buildImageFrame(
+          context,
+          radius: radius,
           child: Image.file(
             file,
             width: size,
@@ -45,6 +55,23 @@ class PersonaAvatar extends StatelessWidget {
     }
 
     return _buildFallback(context, bg, radius);
+  }
+
+  Widget _buildImageFrame(
+    BuildContext context, {
+    required double radius,
+    required Widget child,
+  }) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: context.warm.hairline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
   }
 
   Widget _buildFallback(BuildContext context, Color bg, double radius) {
