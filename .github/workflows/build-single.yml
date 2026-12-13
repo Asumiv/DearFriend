@@ -1,4 +1,4 @@
-name: Build Single Platform (Windows / Android v8a)
+name: Build Single Platform (Windows / macOS / Android v8a)
 
 on:
   workflow_dispatch:
@@ -10,6 +10,7 @@ on:
         default: 'windows'
         options:
           - windows
+          - macos-universal
           - android-arm64-v8a
       version:
         description: '产物版本号标识（例如 1.1.1，留空则自动按 pubspec.yaml + 时间生成）'
@@ -107,6 +108,83 @@ jobs:
             "- 产物文件名：``DearFriend-$env:APP_VER-windows-x64-setup.exe``"
             "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载"
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  build-macos-universal:
+    if: ${{ inputs.target == 'macos-universal' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve build version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          PUB_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          PUB_VER="${PUB_VER:-1.0.0}"
+          RAW_VER="${INPUT_VERSION#"${INPUT_VERSION%%[![:space:]]*}"}"
+          RAW_VER="${RAW_VER%"${RAW_VER##*[![:space:]]}"}"
+          if [ -z "$RAW_VER" ]; then
+            VER="${PUB_VER}-$(date -u +%Y%m%d-%H%M)"
+          else
+            VER="${RAW_VER#v}"
+            VER=$(printf '%s' "$VER" | tr '/\\:"*?<>|' '-')
+          fi
+          if echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            NUM_VER=$(echo "$VER" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
+          else
+            NUM_VER="$PUB_VER"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "numeric_version=$NUM_VER" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Run flutter analyze
+        if: ${{ inputs.run_tests }}
+        run: flutter analyze
+      - name: Run flutter test
+        if: ${{ inputs.run_tests }}
+        run: flutter test
+      - name: Build macOS Universal (.app)
+        env:
+          NUM_VER: ${{ steps.meta.outputs.numeric_version }}
+        run: |
+          flutter build macos --release --build-name="${NUM_VER}"
+          lipo -info build/macos/Build/Products/Release/DearFriend.app/Contents/MacOS/DearFriend
+      - name: Package macOS Universal DMG
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          APP_PATH="build/macos/Build/Products/Release/DearFriend.app"
+          DMG_STAGE="build/dmg-stage"
+          DMG_OUT="dist/DearFriend-${APP_VER}-macos-universal.dmg"
+          rm -rf "$DMG_STAGE" dist
+          mkdir -p "$DMG_STAGE" dist
+          cp -R "$APP_PATH" "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create \
+            -volname "DearFriend" \
+            -srcfolder "$DMG_STAGE" \
+            -ov \
+            -format UDZO \
+            "$DMG_OUT"
+          ls -lh "$DMG_OUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DearFriend-${{ steps.meta.outputs.version }}-macos-universal
+          path: dist/DearFriend-${{ steps.meta.outputs.version }}-macos-universal.dmg
+          retention-days: 14
+          if-no-files-found: error
+      - name: Write build summary
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          echo "### DearFriend macOS (Universal) 构建完成（未发布 Release）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 目标平台：macOS Universal (arm64 + x86_64)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 产物文件名：\`DearFriend-${APP_VER}-macos-universal.dmg\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载" >> "$GITHUB_STEP_SUMMARY"
 
   build-android-arm64-v8a:
     if: ${{ inputs.target == 'android-arm64-v8a' }}

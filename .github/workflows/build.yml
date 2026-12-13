@@ -1,4 +1,4 @@
-name: Build Windows & Android
+name: Build Windows, macOS & Android
 
 on:
   workflow_dispatch:
@@ -119,8 +119,48 @@ jobs:
           path: build/installer/DearFriend-*-windows-x64-setup.exe
           retention-days: 1
 
+  build-macos:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build macOS Universal (.app)
+        env:
+          NUM_VER: ${{ needs.test.outputs.numeric_version }}
+        run: |
+          flutter build macos --release --build-name="${NUM_VER}"
+          lipo -info build/macos/Build/Products/Release/DearFriend.app/Contents/MacOS/DearFriend
+      - name: Package macOS Universal DMG
+        env:
+          APP_VER: ${{ needs.test.outputs.version }}
+        run: |
+          APP_PATH="build/macos/Build/Products/Release/DearFriend.app"
+          DMG_STAGE="build/dmg-stage"
+          DMG_OUT="dist/DearFriend-${APP_VER}-macos-universal.dmg"
+          rm -rf "$DMG_STAGE" dist
+          mkdir -p "$DMG_STAGE" dist
+          cp -R "$APP_PATH" "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create \
+            -volname "DearFriend" \
+            -srcfolder "$DMG_STAGE" \
+            -ov \
+            -format UDZO \
+            "$DMG_OUT"
+          ls -lh "$DMG_OUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-macos
+          path: dist/DearFriend-*-macos-universal.dmg
+          retention-days: 1
+
   publish-release:
-    needs: [test, build-android, build-windows]
+    needs: [test, build-android, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -133,6 +173,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: staging-windows
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-macos
           path: release-assets
       - name: Generate Chinese release notes
         env:
@@ -182,6 +226,7 @@ jobs:
               "## 安装包下载（直出文件，无需解压）",
               "",
               f"- **Windows 安装程序（64 位）**：`DearFriend-{ver}-windows-x64-setup.exe`",
+              f"- **macOS 安装镜像（Universal，同时支持 Apple Silicon 与 Intel）**：`DearFriend-{ver}-macos-universal.dmg`",
               f"- **Android 安装包（推荐，绝大多数现代手机）**：`DearFriend-{ver}-arm64-v8a.apk`",
               f"- **Android 安装包（旧款 32 位设备）**：`DearFriend-{ver}-armeabi-v7a.apk`",
               f"- **Android 安装包（模拟器 / x86_64 平板）**：`DearFriend-{ver}-x86_64.apk`",
@@ -190,7 +235,7 @@ jobs:
               f.write("\n".join(parts).strip() + "\n")
           PY
           cat release_body.md
-      - name: Publish direct installer and APKs to GitHub Releases
+      - name: Publish direct installers and APKs to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.test.outputs.tag }}
@@ -198,6 +243,7 @@ jobs:
           body_path: release_body.md
           files: |
             release-assets/DearFriend-${{ needs.test.outputs.version }}-windows-x64-setup.exe
+            release-assets/DearFriend-${{ needs.test.outputs.version }}-macos-universal.dmg
             release-assets/DearFriend-${{ needs.test.outputs.version }}-arm64-v8a.apk
             release-assets/DearFriend-${{ needs.test.outputs.version }}-armeabi-v7a.apk
             release-assets/DearFriend-${{ needs.test.outputs.version }}-x86_64.apk
@@ -209,6 +255,7 @@ jobs:
           echo "### DearFriend ${REL_TAG} 构建完成（直接下载，无压缩包）" >> "$GITHUB_STEP_SUMMARY"
           echo "- Release 页面：https://github.com/${{ github.repository }}/releases/tag/${REL_TAG}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Windows 安装程序：\`DearFriend-${APP_VER}-windows-x64-setup.exe\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- macOS 安装镜像 (Universal)：\`DearFriend-${APP_VER}-macos-universal.dmg\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Android (arm64-v8a)：\`DearFriend-${APP_VER}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Android (armeabi-v7a)：\`DearFriend-${APP_VER}-armeabi-v7a.apk\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Android (x86_64)：\`DearFriend-${APP_VER}-x86_64.apk\`" >> "$GITHUB_STEP_SUMMARY"

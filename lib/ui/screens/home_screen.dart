@@ -1208,7 +1208,7 @@ class _MastSearchButtonState extends State<_MastSearchButton> {
                   border: Border.all(color: warm.hairline),
                 ),
                 child: Text(
-                  'Ctrl K',
+                  CladeFonts.isMacOSDesktop ? '⌘ K' : 'Ctrl K',
                   style: CladeFonts.mono(
                     context,
                     size: 10,

@@ -541,9 +541,9 @@ class AppL10n {
   // Backup dialogs
   String get exportModalTitle => _pick('导出本地数据备份', '匯出本機資料備份', 'Export Local Backup');
   String get exportModalSub => _pick(
-        '方便在 Windows 桌面端与 Android 之间迁移',
-        '方便在 Windows 桌面端與 Android 之間遷移',
-        'Easily migrate between Windows desktop and Android',
+        '方便在 Windows、macOS 与 Android 之间迁移',
+        '方便在 Windows、macOS 與 Android 之間遷移',
+        'Easily migrate between Windows, macOS, and Android',
       );
   String get exportModalDesc => _pick(
         '将所有朋友人设、聊天记录和长期记忆打包为一个 JSON 文件。',

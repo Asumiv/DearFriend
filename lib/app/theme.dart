@@ -31,6 +31,7 @@ abstract final class CladeMotion {
 /// Editorial font stacks (serif display, crisp UI sans, monospace technical metadata).
 abstract final class CladeFonts {
   static bool get isWindowsDesktop => !kIsWeb && Platform.isWindows;
+  static bool get isMacOSDesktop => !kIsWeb && Platform.isMacOS;
 
   static String? get sansFamily =>
       isWindowsDesktop ? 'Segoe UI Variable Text' : null;
@@ -42,9 +43,12 @@ abstract final class CladeFonts {
           'Microsoft YaHei',
           'Segoe UI Emoji',
         ]
-      : const ['PingFang SC', 'Noto Sans SC', 'sans-serif'];
+      : isMacOSDesktop
+          ? const ['PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', 'sans-serif']
+          : const ['PingFang SC', 'Noto Sans SC', 'sans-serif'];
 
-  static String get serifFamily => isWindowsDesktop ? 'Georgia' : 'serif';
+  static String get serifFamily =>
+      (isWindowsDesktop || isMacOSDesktop) ? 'Georgia' : 'serif';
 
   static List<String> get serifFallback => isWindowsDesktop
       ? const [
@@ -54,14 +58,19 @@ abstract final class CladeFonts {
           'SimSun',
           'Microsoft YaHei UI',
         ]
-      : const ['Noto Serif SC', 'Songti SC', 'STSong', 'serif'];
+      : const ['Songti SC', 'STSong', 'Noto Serif SC', 'serif'];
 
-  static String get monoFamily =>
-      isWindowsDesktop ? 'Cascadia Mono' : 'monospace';
+  static String get monoFamily => isWindowsDesktop
+      ? 'Cascadia Mono'
+      : isMacOSDesktop
+          ? 'SF Mono'
+          : 'monospace';
 
   static List<String> get monoFallback => isWindowsDesktop
       ? const ['JetBrains Mono', 'Consolas', 'Microsoft YaHei UI', 'monospace']
-      : const ['JetBrains Mono', 'Roboto Mono', 'monospace'];
+      : isMacOSDesktop
+          ? const ['Menlo', 'JetBrains Mono', 'Monaco', 'monospace']
+          : const ['JetBrains Mono', 'Roboto Mono', 'monospace'];
 
   static TextStyle serif(
     BuildContext context, {

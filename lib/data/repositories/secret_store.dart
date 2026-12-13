@@ -8,8 +8,8 @@ abstract class SecretStore {
   Future<void> delete(String key);
 }
 
-/// Production implementation backed by Android KeyStore (AES-GCM) on Android
-/// and Windows DPAPI Credential Storage on Windows.
+/// Production implementation backed by Android KeyStore (AES-GCM) on Android,
+/// Windows DPAPI Credential Storage on Windows, and macOS Login Keychain on macOS.
 class SecureSecretStore implements SecretStore {
   SecureSecretStore({FlutterSecureStorage? storage})
       : _storage = storage ??
@@ -19,6 +19,12 @@ class SecureSecretStore implements SecretStore {
                 migrateWithBackup: false,
               ),
               wOptions: WindowsOptions(),
+              // Use the standard macOS login keychain so ad-hoc signed DMG builds
+              // (without a paid Apple Developer provisioning profile) do not fail
+              // with OSStatus -34018 (errSecMissingEntitlement).
+              mOptions: MacOsOptions(
+                usesDataProtectionKeychain: false,
+              ),
             );
 
   final FlutterSecureStorage _storage;

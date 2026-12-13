@@ -180,6 +180,7 @@ class _SettingsViewState extends State<SettingsView> {
         fileName: fileName,
         mimeType: 'application/json',
         bytes: bytes,
+        darwinOptions: const DarwinOptions(saveExtensions: ['json']),
         windowsOptions: const WindowsOptions(saveExtensions: ['json']),
       );
 
