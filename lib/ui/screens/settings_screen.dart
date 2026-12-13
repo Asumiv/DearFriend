@@ -13,6 +13,7 @@ import '../../data/models/api_provider.dart';
 import '../../data/models/backup_bundle.dart';
 import '../../data/repositories/local_store.dart';
 import '../../services/desktop_window_service.dart';
+import '../../services/token_estimator.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
 
@@ -652,6 +653,71 @@ class _SettingsViewState extends State<SettingsView> {
                                       ],
                                     ),
                             ),
+                          CladeSetRow(
+                            title: l10n.autoCompressTitle,
+                            subtitle: l10n.autoCompressSub,
+                            trailing: CladeSwitch(
+                              value: state.autoCompressEnabled,
+                              onChanged: state.setAutoCompressEnabled,
+                            ),
+                          ),
+                          if (state.providers.length > 1)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(18, 12, 18, 14),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    l10n.compressProviderTitle,
+                                    style: TextStyle(
+                                      color: warm.ink,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    l10n.compressProviderSub,
+                                    style: TextStyle(
+                                      color: warm.muted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  DropdownButtonFormField<String?>(
+                                    initialValue: state.compressProviderId,
+                                    isExpanded: true,
+                                    decoration: const InputDecoration(
+                                      isDense: true,
+                                      contentPadding: EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                    ),
+                                    items: [
+                                      DropdownMenuItem<String?>(
+                                        value: null,
+                                        child: Text(
+                                          l10n.followPersonaModel,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      ...state.providers.map(
+                                        (p) => DropdownMenuItem<String?>(
+                                          value: p.id,
+                                          child: Text(
+                                            '${p.name} (${p.model})',
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    onChanged: state.setCompressProviderId,
+                                  ),
+                                ],
+                              ),
+                            ),
                         ],
                       ),
 
@@ -914,9 +980,19 @@ class _ProviderBookCardState extends State<_ProviderBookCard> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  CladeMonoTag(
-                    label: widget.provider.model,
-                    highlight: widget.isDefault,
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      CladeMonoTag(
+                        label: widget.provider.model,
+                        highlight: widget.isDefault,
+                      ),
+                      CladeMonoTag(
+                        label:
+                            '${l10n.contextLimitValue(widget.provider.contextMessageLimit)} · ${widget.provider.contextTokenLimit <= 0 ? l10n.contextUnlimited : TokenEstimator.formatCompact(widget.provider.contextTokenLimit)}',
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1018,6 +1094,10 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   late double _temperature;
   late int _maxTokens;
   late int _contextLimit;
+  late int _contextTokenLimit;
+
+  static const _contextLimitPresets = [30, 80, 150, 300, 0];
+  static const _tokenLimitPresets = [16384, 32000, 64000, 128000, 0];
 
   bool _obscureKey = true;
   bool _loadingModels = false;
@@ -1045,7 +1125,10 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
     _modelCtrl = TextEditingController(text: e?.model ?? '');
     _temperature = e?.temperature ?? 0.85;
     _maxTokens = e?.maxTokens ?? 2048;
-    _contextLimit = e?.contextMessageLimit ?? 30;
+    _contextLimit =
+        e?.contextMessageLimit ?? ApiProviderConfig.defaultContextMessageLimit;
+    _contextTokenLimit =
+        e?.contextTokenLimit ?? ApiProviderConfig.defaultContextTokenLimit;
   }
 
   @override
@@ -1067,6 +1150,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
       temperature: _temperature,
       maxTokens: _maxTokens,
       contextMessageLimit: _contextLimit,
+      contextTokenLimit: _contextTokenLimit,
       createdAt: widget.existing?.createdAt ?? DateTime.now(),
     );
   }
@@ -1283,26 +1367,80 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
               ),
             ],
           ),
+          const SizedBox(height: 6),
           Row(
             children: [
-              SizedBox(
-                width: 132,
+              Expanded(
                 child: Text(
                   l10n.contextLimitLabel,
                   style: TextStyle(color: warm.muted, fontSize: 13),
                 ),
               ),
-              CladeMonoTag(label: l10n.contextLimitValue(_contextLimit)),
-              Expanded(
-                child: Slider(
-                  value: _contextLimit.toDouble(),
-                  min: 6,
-                  max: 80,
-                  divisions: 37,
-                  onChanged: (v) => setState(() => _contextLimit = v.round()),
-                ),
+              CladeMonoTag(
+                label: l10n.contextLimitValue(_contextLimit),
+                highlight: _contextLimit == 0 || _contextLimit >= 150,
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: _contextLimitPresets.map((preset) {
+              final selected = _contextLimit == preset;
+              return _PresetChip(
+                label: l10n.contextLimitValue(preset),
+                selected: selected,
+                onTap: () => setState(() => _contextLimit = preset),
+              );
+            }).toList(),
+          ),
+          if (_contextLimit > 0)
+            Slider(
+              value: _contextLimit.clamp(10, 300).toDouble(),
+              min: 10,
+              max: 300,
+              divisions: 29,
+              onChanged: (v) => setState(() => _contextLimit = v.round()),
+            )
+          else
+            const SizedBox(height: 12),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l10n.contextTokenLimitLabel,
+                  style: TextStyle(color: warm.muted, fontSize: 13),
+                ),
+              ),
+              CladeMonoTag(
+                label: _contextTokenLimit <= 0
+                    ? l10n.contextUnlimited
+                    : '${TokenEstimator.formatCompact(_contextTokenLimit)} tokens',
+                highlight: _contextTokenLimit >= 64000 || _contextTokenLimit == 0,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            l10n.contextTokenLimitHint,
+            style: TextStyle(color: warm.mutedSoft, fontSize: 11.5),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: _tokenLimitPresets.map((preset) {
+              final selected = _contextTokenLimit == preset;
+              return _PresetChip(
+                label: preset <= 0
+                    ? l10n.contextUnlimited
+                    : TokenEstimator.formatCompact(preset),
+                selected: selected,
+                onTap: () => setState(() => _contextTokenLimit = preset),
+              );
+            }).toList(),
           ),
           if (_testMessage != null) ...[
             const SizedBox(height: 10),
@@ -1352,6 +1490,48 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _PresetChip extends StatelessWidget {
+  const _PresetChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: CladeMotion.fast,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? warm.primaryWash : warm.surfaceSoft,
+            borderRadius: BorderRadius.circular(CladeRadius.control),
+            border: Border.all(
+              color: selected ? warm.primary : warm.hairline,
+            ),
+          ),
+          child: Text(
+            label,
+            style: CladeFonts.mono(
+              context,
+              size: 11.5,
+              color: selected ? warm.primary : warm.muted,
+            ),
+          ),
+        ),
       ),
     );
   }

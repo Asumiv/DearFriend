@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 1;
+  static const _dbVersion = 2;
 
   Database? _database;
 
@@ -40,6 +40,7 @@ class DatabaseHelper {
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     return _database!;
   }
@@ -65,7 +66,8 @@ class DatabaseHelper {
         model TEXT NOT NULL,
         temperature REAL NOT NULL DEFAULT 0.85,
         max_tokens INTEGER NOT NULL DEFAULT 2048,
-        context_message_limit INTEGER NOT NULL DEFAULT 30,
+        context_message_limit INTEGER NOT NULL DEFAULT 60,
+        context_token_limit INTEGER NOT NULL DEFAULT 32000,
         created_at INTEGER NOT NULL
       )
     ''');
@@ -85,6 +87,8 @@ class DatabaseHelper {
         provider_id TEXT,
         conversation_summary TEXT NOT NULL DEFAULT '',
         turns_since_memory_extract INTEGER NOT NULL DEFAULT 0,
+        compressed_until_message_id TEXT,
+        compressed_until_time INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -124,6 +128,69 @@ class DatabaseHelper {
       CREATE INDEX idx_memories_persona_time
       ON memories(persona_id, created_at)
     ''');
+
+    await _createContextSummariesTable(db);
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _addColumnIfMissing(
+        db,
+        'api_providers',
+        'context_token_limit',
+        'INTEGER NOT NULL DEFAULT 32000',
+      );
+      await _addColumnIfMissing(
+        db,
+        'personas',
+        'compressed_until_message_id',
+        'TEXT',
+      );
+      await _addColumnIfMissing(
+        db,
+        'personas',
+        'compressed_until_time',
+        'INTEGER',
+      );
+      await _createContextSummariesTable(db);
+    }
+  }
+
+  Future<void> _createContextSummariesTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS context_summaries (
+        id TEXT PRIMARY KEY,
+        persona_id TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        from_message_id TEXT,
+        to_message_id TEXT,
+        from_created_at INTEGER NOT NULL,
+        to_created_at INTEGER NOT NULL,
+        message_count INTEGER NOT NULL DEFAULT 0,
+        estimated_tokens INTEGER NOT NULL DEFAULT 0,
+        level INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
+      )
+    ''');
+
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_context_summaries_persona_time
+      ON context_summaries(persona_id, to_created_at, created_at)
+    ''');
+  }
+
+  Future<void> _addColumnIfMissing(
+    Database db,
+    String table,
+    String column,
+    String definition,
+  ) async {
+    final rows = await db.rawQuery('PRAGMA table_info($table)');
+    final exists = rows.any((row) => row['name'] == column);
+    if (!exists) {
+      await db.execute('ALTER TABLE $table ADD COLUMN $column $definition');
+    }
   }
 
   Future<void> close() async {

@@ -13,6 +13,8 @@ class Persona {
     this.providerId,
     this.conversationSummary = '',
     this.turnsSinceMemoryExtract = 0,
+    this.compressedUntilMessageId,
+    this.compressedUntilTime,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -30,6 +32,12 @@ class Persona {
   final String? providerId;
   final String conversationSummary;
   final int turnsSinceMemoryExtract;
+
+  /// Watermark: ID of the last message already folded into `context_summaries`.
+  final String? compressedUntilMessageId;
+
+  /// Fallback watermark timestamp if `compressedUntilMessageId` was deleted.
+  final DateTime? compressedUntilTime;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -49,6 +57,9 @@ class Persona {
     bool clearProviderId = false,
     String? conversationSummary,
     int? turnsSinceMemoryExtract,
+    String? compressedUntilMessageId,
+    DateTime? compressedUntilTime,
+    bool clearCompressionWatermark = false,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -68,6 +79,12 @@ class Persona {
       conversationSummary: conversationSummary ?? this.conversationSummary,
       turnsSinceMemoryExtract:
           turnsSinceMemoryExtract ?? this.turnsSinceMemoryExtract,
+      compressedUntilMessageId: clearCompressionWatermark
+          ? null
+          : (compressedUntilMessageId ?? this.compressedUntilMessageId),
+      compressedUntilTime: clearCompressionWatermark
+          ? null
+          : (compressedUntilTime ?? this.compressedUntilTime),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -88,6 +105,8 @@ class Persona {
       'provider_id': providerId,
       'conversation_summary': conversationSummary,
       'turns_since_memory_extract': turnsSinceMemoryExtract,
+      'compressed_until_message_id': compressedUntilMessageId,
+      'compressed_until_time': compressedUntilTime?.millisecondsSinceEpoch,
       'created_at': createdAt.millisecondsSinceEpoch,
       'updated_at': updatedAt.millisecondsSinceEpoch,
     };
@@ -109,6 +128,12 @@ class Persona {
       conversationSummary: map['conversation_summary'] as String? ?? '',
       turnsSinceMemoryExtract:
           (map['turns_since_memory_extract'] as num?)?.toInt() ?? 0,
+      compressedUntilMessageId: map['compressed_until_message_id'] as String?,
+      compressedUntilTime: map['compressed_until_time'] != null
+          ? DateTime.fromMillisecondsSinceEpoch(
+              (map['compressed_until_time'] as num).toInt(),
+            )
+          : null,
       createdAt: DateTime.fromMillisecondsSinceEpoch(map['created_at'] as int),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(map['updated_at'] as int),
     );
@@ -130,6 +155,10 @@ class Persona {
       'providerId': providerId,
       'conversationSummary': conversationSummary,
       'turnsSinceMemoryExtract': turnsSinceMemoryExtract,
+      if (compressedUntilMessageId != null)
+        'compressedUntilMessageId': compressedUntilMessageId,
+      if (compressedUntilTime != null)
+        'compressedUntilTime': compressedUntilTime!.toIso8601String(),
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
     };
@@ -155,6 +184,10 @@ class Persona {
       conversationSummary: json['conversationSummary'] as String? ?? '',
       turnsSinceMemoryExtract:
           (json['turnsSinceMemoryExtract'] as num?)?.toInt() ?? 0,
+      compressedUntilMessageId: json['compressedUntilMessageId'] as String?,
+      compressedUntilTime: json['compressedUntilTime'] != null
+          ? DateTime.tryParse(json['compressedUntilTime'] as String)
+          : null,
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'] as String) ?? now
           : now,

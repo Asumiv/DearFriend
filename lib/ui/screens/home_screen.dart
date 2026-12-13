@@ -9,6 +9,7 @@ import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
 import '../../data/models/persona.dart';
 import '../../services/desktop_window_service.dart';
+import '../../services/token_estimator.dart';
 import '../widgets/chat_composer.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_command_palette.dart';
@@ -160,6 +161,13 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       CladePaletteAction(
         group: l10n.paletteGroupActions,
+        title: l10n.paletteCompressTitle,
+        subtitle: l10n.paletteCompressSub,
+        icon: Icons.compress_rounded,
+        onSelect: () => _triggerCompressContext(),
+      ),
+      CladePaletteAction(
+        group: l10n.paletteGroupActions,
         title: l10n.createNewFriend,
         subtitle: l10n.paletteNewFriendSub,
         icon: Icons.person_add_outlined,
@@ -179,6 +187,153 @@ class _HomeScreenState extends State<HomeScreen> {
     ];
 
     showCladeCommandPalette(context: context, actions: actions);
+  }
+
+  Future<void> _triggerCompressContext() async {
+    final state = context.read<AppState>();
+    final l10n = context.l10n;
+    if (state.isCompressingContext) return;
+    try {
+      final outcome = await state.compressContextNow(silent: false);
+      if (!mounted) return;
+      if (outcome.didCompress) {
+        showCladeToast(
+          context,
+          l10n.compressSuccessToast(
+            outcome.compressedTurns,
+            outcome.newMemoriesCount,
+            outcome.archivedOldChunks,
+          ),
+        );
+      } else {
+        showCladeToast(context, l10n.compressNothingToast);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showCladeToast(context, l10n.compressFailToast(e), isError: true);
+    }
+  }
+
+  Future<void> _openContextStatusModal(AppState state) async {
+    final l10n = context.l10n;
+    final usage = state.activeContextUsage;
+    if (usage == null) return;
+    final activeMemCount = state.memories.where((m) => m.enabled).length;
+
+    final action = await showCladeModal<String>(
+      context: context,
+      title: l10n.contextStatusModalTitle,
+      subtitle: l10n.contextStatusModalSub,
+      maxWidth: 480,
+      bodyBuilder: (ctx) {
+        final warm = ctx.warm;
+        final t = ctx.l10n;
+        final ratio = usage.tokenLimit > 0
+            ? (usage.estimatedTokens / usage.tokenLimit).clamp(0.0, 1.0)
+            : 0.0;
+        final isWarn = usage.isHighUsage;
+        final tokenText = usage.tokenLimit > 0
+            ? '${TokenEstimator.formatCompact(usage.estimatedTokens)} / ${TokenEstimator.formatCompact(usage.tokenLimit)} tokens'
+            : '${TokenEstimator.formatCompact(usage.estimatedTokens)} tokens (${t.contextUnlimited})';
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  t.contextEstimateLabel,
+                  style: TextStyle(color: warm.muted, fontSize: 13),
+                ),
+                const Spacer(),
+                CladeMonoTag(label: tokenText, highlight: isWarn),
+              ],
+            ),
+            if (usage.tokenLimit > 0) ...[
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: ratio,
+                  minHeight: 7,
+                  backgroundColor: warm.surfaceSoft,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    ratio >= 0.85 ? warm.danger : warm.primary,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                CladeMonoTag(
+                  label:
+                      '${t.contextRawTurnsLabel}: ${t.turnsCountTag(usage.rawTurnCount)}',
+                ),
+                CladeMonoTag(
+                  label:
+                      '${t.contextCompressedChunksLabel}: ${t.chunksCountTag(usage.summaryChunkCount)}',
+                  highlight: usage.summaryChunkCount > 0,
+                ),
+                CladeMonoTag(
+                  label:
+                      '${t.contextLongTermMemoriesLabel}: $activeMemCount',
+                ),
+              ],
+            ),
+            if (usage.droppedTurnCount > 0) ...[
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: warm.primaryWash,
+                  borderRadius: BorderRadius.circular(CladeRadius.tooltip),
+                  border: Border.all(
+                    color: warm.primary.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Text(
+                  t.contextDroppedWarning(usage.droppedTurnCount),
+                  style: TextStyle(
+                    color: warm.primary,
+                    fontSize: 12.5,
+                    height: 1.45,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        );
+      },
+      actionsBuilder: (ctx) => [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, 'manage'),
+          child: Text(ctx.l10n.manageCompressedHistory),
+        ),
+        FilledButton.icon(
+          onPressed: state.isCompressingContext
+              ? null
+              : () => Navigator.pop(ctx, 'compress'),
+          icon: const Icon(Icons.compress_rounded, size: 16),
+          label: Text(
+            state.isCompressingContext
+                ? ctx.l10n.compressingContext
+                : ctx.l10n.compressNowButton,
+          ),
+        ),
+      ],
+    );
+
+    if (!mounted) return;
+    if (action == 'compress') {
+      await _triggerCompressContext();
+    } else if (action == 'manage') {
+      setState(() => _activeTab = _WorkspaceTab.memory);
+    }
   }
 
   Future<void> _confirmClearChat(Persona persona) async {
@@ -752,6 +907,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final messages = state.messages;
     final activeMemCount = state.memories.where((m) => m.enabled).length;
+    final contextUsage = state.activeContextUsage;
+    final showContextPill =
+        contextUsage != null && MediaQuery.sizeOf(context).width >= 480;
 
     return Column(
       children: [
@@ -813,6 +971,23 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
               ),
+              if (showContextPill) ...[
+                CladePillBadge(
+                  icon: Icons.compress_rounded,
+                  label: state.isCompressingContext
+                      ? l10n.compressingContext
+                      : (contextUsage.tokenLimit > 0
+                          ? '${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}/${TokenEstimator.formatCompact(contextUsage.tokenLimit)}'
+                          : TokenEstimator.formatCompact(
+                              contextUsage.estimatedTokens,
+                            )),
+                  accent: contextUsage.isHighUsage ||
+                      state.isCompressingContext ||
+                      contextUsage.summaryChunkCount > 0,
+                  onTap: () => _openContextStatusModal(state),
+                ),
+                const SizedBox(width: 8),
+              ],
               CladePillBadge(
                 icon: Icons.bookmark_border_rounded,
                 label: l10n.memoryBadgeCount(activeMemCount),
@@ -846,6 +1021,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 onSelected: (val) {
                   switch (val) {
+                    case 'compress':
+                      _openContextStatusModal(state);
                     case 'edit':
                       _openPersonaEditor(existing: persona);
                     case 'memory':
@@ -857,6 +1034,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   }
                 },
                 itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'compress',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.compress_rounded, size: 17),
+                        const SizedBox(width: 10),
+                        Text(l10n.compressContextAction),
+                      ],
+                    ),
+                  ),
                   PopupMenuItem(
                     value: 'edit',
                     child: Row(

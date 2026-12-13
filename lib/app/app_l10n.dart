@@ -642,7 +642,121 @@ class AppL10n {
   String get pickFetchedModel =>
       _pick('从拉取到的模型中选择', '從拉取到的模型中選擇', 'Pick from fetched models');
   String get contextLimitLabel => _pick('携带上下文条数', '攜帶上下文則數', 'Context messages');
-  String contextLimitValue(int n) => _pick('$n 条', '$n 則', '$n msgs');
+  String contextLimitValue(int n) =>
+      n <= 0 ? contextUnlimited : _pick('$n 条', '$n 則', '$n msgs');
+  String get contextUnlimited => _pick('不限', '不限', 'Unlimited');
+  String get contextTokenLimitLabel =>
+      _pick('上下文 Token 预算', '上下文 Token 預算', 'Context token budget');
+  String get contextTokenLimitHint => _pick(
+        '按估算 Token 兜底防爆窗，配合滑动压缩可承载超长对话',
+        '依估算 Token 兜底防爆窗，搭配滑動壓縮可承載超長對話',
+        'Estimated input token cap to prevent overflow alongside rolling compression',
+      );
+  String get autoCompressTitle =>
+      _pick('自动滑动压缩上下文', '自動滑動壓縮上下文', 'Auto-compress older context');
+  String get autoCompressSub => _pick(
+        '对话变长时自动把早期原文压成剧情摘要，本地原始聊天记录始终完整保留',
+        '對話變長時自動將早期原文壓成劇情摘要，本機原始聊天紀錄始終完整保留',
+        'Silently compacts older turns into story chunks as chats grow; full local history is never deleted',
+      );
+  String get compressProviderTitle =>
+      _pick('压缩与记忆专用模型', '壓縮與記憶專用模型', 'Model for compression & memory');
+  String get compressProviderSub => _pick(
+        '可选指定便宜快速的小模型执行后台压缩与记忆提炼，默认跟随当前好友模型',
+        '可選指定便宜快速的小模型執行背景壓縮與記憶提煉，預設跟隨目前好友模型',
+        'Optionally pick a cheaper/faster provider for background compression & memory extraction',
+      );
+  String get followPersonaModel =>
+      _pick('跟随当前好友模型', '跟隨目前好友模型', 'Follow active friend');
+
+  // Context compression status & management
+  String get compressContextAction => _pick('压缩上下文', '壓縮上下文', 'Compress context');
+  String get compressingContext => _pick('压缩中…', '壓縮中…', 'Compressing…');
+  String get paletteCompressTitle => _pick('压缩当前上下文', '壓縮目前上下文', 'Compress active context');
+  String get paletteCompressSub => _pick(
+        '将较早的聊天记录压缩为剧情摘要以释放上下文窗口',
+        '將較早的聊天紀錄壓縮為劇情摘要以釋放上下文視窗',
+        'Compact older turns into summary chunks to free up context window',
+      );
+  String get contextStatusModalTitle =>
+      _pick('上下文窗口与压缩', '上下文視窗與壓縮', 'Context Window & Compression');
+  String get contextStatusModalSub => _pick(
+        '压缩仅作用于发给大模型的上下文，不会删除本地原始聊天记录',
+        '壓縮僅作用於傳給大模型的上下文，不會刪除本機原始聊天紀錄',
+        'Compression only affects LLM request payloads; local chat history stays intact',
+      );
+  String get contextEstimateLabel => _pick('当前估算用量', '目前估算用量', 'Estimated prompt usage');
+  String get contextRawTurnsLabel => _pick('近期原文窗口', '近期原文視窗', 'Hot raw turns');
+  String get contextCompressedChunksLabel =>
+      _pick('已压缩剧情段', '已壓縮劇情段', 'Compressed chunks');
+  String get contextLongTermMemoriesLabel =>
+      _pick('启用长期记忆', '啟用長期記憶', 'Active memories');
+  String turnsCountTag(int n) => _pick('$n 轮', '$n 輪', '$n turns');
+  String chunksCountTag(int n) => _pick('$n 段', '$n 段', '$n chunks');
+  String contextDroppedWarning(int n) => _pick(
+        '有 $n 轮较早原文已超出当前窗口，建议立即压缩以免遗漏前情细节',
+        '有 $n 輪較早原文已超出目前視窗，建議立即壓縮以免遺漏前情細節',
+        '$n older turns exceed the current window — compress now to preserve details',
+      );
+  String get compressNowButton => _pick('立即压缩旧对话', '立即壓縮舊對話', 'Compress older turns');
+  String get manageCompressedHistory => _pick('管理压缩记录', '管理壓縮紀錄', 'Manage chunks');
+  String compressSuccessToast(int turns, int newMems, bool archived) {
+    final base = _pick(
+      '已压缩 $turns 轮较早对话',
+      '已壓縮 $turns 輪較早對話',
+      'Compressed $turns older turns',
+    );
+    final memPart = newMems > 0
+        ? _pick('，顺带记住 $newMems 条记忆', '，順帶記住 $newMems 則記憶', ', +$newMems memories')
+        : '';
+    final archPart = archived
+        ? _pick('（已自动归档早期片段）', '（已自動歸檔早期片段）', ' (archived older chunks)')
+        : '';
+    return '$base$memPart$archPart';
+  }
+  String get compressNothingToast => _pick(
+        '当前未压缩对话还不多，暂无需压缩',
+        '目前未壓縮對話還不多，暫無需壓縮',
+        'Not enough uncompressed turns yet to compact',
+      );
+  String compressFailToast(Object err) =>
+      _pick('压缩失败：$err', '壓縮失敗：$err', 'Compression failed: $err');
+  String get compressedHistoryTitle =>
+      _pick('上下文压缩记录', '上下文壓縮紀錄', 'Compressed Context');
+  String get compressedHistorySub => _pick(
+        '按时间段保存的剧情摘要，聊天时自动拼接在近期原文之前',
+        '按時間段保存的劇情摘要，聊天時自動拼接在近期原文之前',
+        'Chronological summaries prepended before recent raw turns',
+      );
+  String get emptyCompressedHistoryHint => _pick(
+        '还没有压缩记录。聊到较长时会自动分段压缩，也可以随时点击“立即压缩”手动整理。',
+        '還沒有壓縮紀錄。聊到較長時會自動分段壓縮，也可以隨時點擊「立即壓縮」手動整理。',
+        'No compressed chunks yet. Older turns compact automatically as chats grow, or compress manually anytime.',
+      );
+  String get resetCompression => _pick('重置压缩', '重設壓縮', 'Reset');
+  String get resetCompressionConfirmTitle =>
+      _pick('重置上下文压缩？', '重設上下文壓縮？', 'Reset context compression?');
+  String get resetCompressionConfirmBody => _pick(
+        '将清除当前好友的所有压缩摘要并恢复为未压缩状态，不会删除任何原始聊天记录。',
+        '將清除目前好友的所有壓縮摘要並恢復為未壓縮狀態，不會刪除任何原始聊天紀錄。',
+        'Clears all summary chunks and resets the watermark. Original chat messages are not deleted.',
+      );
+  String get resetCompressionDoneToast => _pick(
+        '已重置压缩记录，原始对话完整保留',
+        '已重設壓縮紀錄，原始對話完整保留',
+        'Compression reset; all original messages preserved',
+      );
+  String get archiveChunkBadge => _pick('归档', '歸檔', 'Archive');
+  String segmentChunkBadge(int idx) => _pick('片段 $idx', '片段 $idx', 'Chunk $idx');
+  String chunkMessagesTag(int count) => _pick('$count 条消息', '$count 則訊息', '$count msgs');
+  String get editChunkTitle => _pick('编辑压缩摘要', '編輯壓縮摘要', 'Edit compressed summary');
+  String get editChunkSub => _pick(
+        '你可以自由修正细节，保存后立即生效于下次对话上下文',
+        '你可以自由修正細節，儲存後立即生效於下次對話上下文',
+        'Refine details freely; changes apply on the next reply',
+      );
+  String get chunkUpdatedToast => _pick('压缩摘要已更新', '壓縮摘要已更新', 'Summary chunk updated');
+  String get chunkDeletedToast => _pick('已删除该段压缩记录', '已刪除該段壓縮紀錄', 'Summary chunk deleted');
   String get testingConnection => _pick('测试中…', '測試中…', 'Testing…');
   String get testConnection => _pick('测试连接', '測試連線', 'Test connection');
   String get saveConfig => _pick('保存配置', '儲存設定', 'Save provider');

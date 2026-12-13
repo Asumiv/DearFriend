@@ -6,8 +6,10 @@ import 'package:uuid/uuid.dart';
 import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
+import '../../data/models/context_summary_chunk.dart';
 import '../../data/models/memory_item.dart';
 import '../../services/desktop_window_service.dart';
+import '../../services/token_estimator.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/persona_avatar.dart';
@@ -209,6 +211,97 @@ class _MemoryViewState extends State<MemoryView> {
         createdAt: existing?.createdAt ?? DateTime.now(),
       );
       await state.saveMemory(item);
+    }
+  }
+
+  Future<void> _triggerCompress() async {
+    final state = context.read<AppState>();
+    final l10n = context.l10n;
+    if (state.isCompressingContext) return;
+    try {
+      final outcome = await state.compressContextNow(silent: false);
+      if (!mounted) return;
+      if (outcome.didCompress) {
+        showCladeToast(
+          context,
+          l10n.compressSuccessToast(
+            outcome.compressedTurns,
+            outcome.newMemoriesCount,
+            outcome.archivedOldChunks,
+          ),
+        );
+      } else {
+        showCladeToast(context, l10n.compressNothingToast);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showCladeToast(context, l10n.compressFailToast(e), isError: true);
+    }
+  }
+
+  Future<void> _editChunkDialog(ContextSummaryChunk chunk) async {
+    final l10n = context.l10n;
+    final ctrl = TextEditingController(text: chunk.summary);
+    final saved = await showCladeModal<bool>(
+      context: context,
+      title: l10n.editChunkTitle,
+      subtitle: l10n.editChunkSub,
+      maxWidth: 540,
+      bodyBuilder: (ctx) => TextField(
+        controller: ctrl,
+        minLines: 6,
+        maxLines: 12,
+        autofocus: true,
+        decoration: InputDecoration(
+          hintText: ctx.l10n.editSummaryHint,
+        ),
+      ),
+      actionsBuilder: (ctx) => [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: Text(ctx.l10n.cancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(ctx.l10n.save),
+        ),
+      ],
+    );
+    final text = ctrl.text.trim();
+    ctrl.dispose();
+    if (saved == true && text.isNotEmpty && mounted) {
+      await context.read<AppState>().updateContextSummaryChunk(
+            chunk.copyWith(summary: text),
+          );
+      if (mounted) showCladeToast(context, l10n.chunkUpdatedToast);
+    }
+  }
+
+  Future<void> _confirmResetCompression() async {
+    final l10n = context.l10n;
+    final confirmed = await showCladeModal<bool>(
+      context: context,
+      title: l10n.resetCompressionConfirmTitle,
+      maxWidth: 440,
+      bodyBuilder: (ctx) => Text(
+        ctx.l10n.resetCompressionConfirmBody,
+        style: TextStyle(color: ctx.warm.body, fontSize: 14, height: 1.55),
+      ),
+      actionsBuilder: (ctx) => [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: Text(ctx.l10n.cancel),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: ctx.warm.danger),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(ctx.l10n.resetCompression),
+        ),
+      ],
+    );
+    if (confirmed == true && mounted) {
+      await context.read<AppState>().resetContextCompression();
+      if (mounted) showCladeToast(context, l10n.resetCompressionDoneToast);
     }
   }
 
@@ -416,6 +509,11 @@ class _MemoryViewState extends State<MemoryView> {
                 ],
 
                 const SizedBox(height: 22),
+
+                // Segmented Compressed Context History card
+                _buildCompressedContextCard(context, state),
+
+                const SizedBox(height: 18),
 
                 // Rolling conversation summary editorial card
                 Container(
@@ -693,6 +791,213 @@ class _MemoryViewState extends State<MemoryView> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildCompressedContextCard(BuildContext context, AppState state) {
+    final warm = context.warm;
+    final l10n = context.l10n;
+    final chunks = state.contextSummaries;
+    final usage = state.activeContextUsage;
+    final rangeFmt = DateFormat('MM-dd HH:mm');
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: warm.surfaceCard,
+        borderRadius: BorderRadius.circular(CladeRadius.card),
+        border: Border.all(color: warm.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.compress_rounded,
+                    size: 17,
+                    color: warm.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    l10n.compressedHistoryTitle,
+                    style: CladeFonts.serif(context, size: 17),
+                  ),
+                  const SizedBox(width: 8),
+                  CladeMonoTag(
+                    label: usage != null
+                        ? '${l10n.chunksCountTag(chunks.length)} · ${TokenEstimator.formatCompact(usage.estimatedTokens)} tok'
+                        : l10n.chunksCountTag(chunks.length),
+                    highlight: chunks.isNotEmpty,
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (chunks.isNotEmpty)
+                    OutlinedButton(
+                      onPressed: state.isCompressingContext
+                          ? null
+                          : _confirmResetCompression,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: warm.danger,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 6,
+                        ),
+                        minimumSize: const Size(0, 30),
+                      ),
+                      child: Text(l10n.resetCompression),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed:
+                        state.isCompressingContext ? null : _triggerCompress,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 6,
+                      ),
+                      minimumSize: const Size(0, 30),
+                    ),
+                    icon: state.isCompressingContext
+                        ? SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: warm.primary,
+                            ),
+                          )
+                        : Icon(
+                            Icons.compress_rounded,
+                            size: 15,
+                            color: warm.primary,
+                          ),
+                    label: Text(
+                      state.isCompressingContext
+                          ? l10n.compressingContext
+                          : l10n.compressNowButton,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            l10n.compressedHistorySub,
+            style: TextStyle(color: warm.muted, fontSize: 12.5),
+          ),
+          const SizedBox(height: 12),
+          if (chunks.isEmpty)
+            Text(
+              l10n.emptyCompressedHistoryHint,
+              style: TextStyle(
+                color: warm.mutedSoft,
+                fontSize: 13.5,
+                height: 1.6,
+              ),
+            )
+          else
+            Column(
+              children: [
+                for (var i = 0; i < chunks.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: warm.canvas,
+                      borderRadius: BorderRadius.circular(CladeRadius.control),
+                      border: Border.all(color: warm.hairlineSoft),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  CladePillBadge(
+                                    label: chunks[i].level > 0
+                                        ? l10n.archiveChunkBadge
+                                        : l10n.segmentChunkBadge(i + 1),
+                                    accent: chunks[i].level > 0,
+                                  ),
+                                  Text(
+                                    '${rangeFmt.format(chunks[i].fromCreatedAt)} ~ ${rangeFmt.format(chunks[i].toCreatedAt)}',
+                                    style: CladeFonts.mono(
+                                      context,
+                                      size: 11,
+                                      color: warm.mutedSoft,
+                                    ),
+                                  ),
+                                  CladeMonoTag(
+                                    label: l10n.chunkMessagesTag(
+                                      chunks[i].messageCount,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            CladeCircleButton(
+                              icon: Icons.edit_outlined,
+                              tooltip: l10n.edit,
+                              size: 26,
+                              iconSize: 13,
+                              onTap: () => _editChunkDialog(chunks[i]),
+                            ),
+                            const SizedBox(width: 6),
+                            CladeCircleButton(
+                              icon: Icons.delete_outline_rounded,
+                              tooltip: l10n.delete,
+                              size: 26,
+                              iconSize: 13,
+                              danger: true,
+                              onTap: () async {
+                                await state
+                                    .deleteContextSummaryChunk(chunks[i].id);
+                                if (context.mounted) {
+                                  showCladeToast(
+                                    context,
+                                    l10n.chunkDeletedToast,
+                                  );
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 9),
+                        Text(
+                          chunks[i].summary,
+                          style: TextStyle(
+                            color: warm.bodyStrong,
+                            fontSize: 13.5,
+                            height: 1.6,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+        ],
+      ),
     );
   }
 }

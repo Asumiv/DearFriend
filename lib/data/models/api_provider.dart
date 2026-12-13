@@ -7,9 +7,13 @@ class ApiProviderConfig {
     required this.model,
     this.temperature = 0.85,
     this.maxTokens = 2048,
-    this.contextMessageLimit = 30,
+    this.contextMessageLimit = 60,
+    this.contextTokenLimit = 32000,
     this.createdAt,
   });
+
+  static const int defaultContextMessageLimit = 60;
+  static const int defaultContextTokenLimit = 32000;
 
   final String id;
   final String name;
@@ -18,7 +22,12 @@ class ApiProviderConfig {
   final String model;
   final double temperature;
   final int maxTokens;
+
+  /// Max logical turns of uncompressed history to carry (`0` = unlimited).
   final int contextMessageLimit;
+
+  /// Estimated total input token budget (`0` = unlimited).
+  final int contextTokenLimit;
   final DateTime? createdAt;
 
   ApiProviderConfig copyWith({
@@ -30,6 +39,7 @@ class ApiProviderConfig {
     double? temperature,
     int? maxTokens,
     int? contextMessageLimit,
+    int? contextTokenLimit,
     DateTime? createdAt,
   }) {
     return ApiProviderConfig(
@@ -41,6 +51,7 @@ class ApiProviderConfig {
       temperature: temperature ?? this.temperature,
       maxTokens: maxTokens ?? this.maxTokens,
       contextMessageLimit: contextMessageLimit ?? this.contextMessageLimit,
+      contextTokenLimit: contextTokenLimit ?? this.contextTokenLimit,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -80,6 +91,7 @@ class ApiProviderConfig {
       'temperature': temperature,
       'max_tokens': maxTokens,
       'context_message_limit': contextMessageLimit,
+      'context_token_limit': contextTokenLimit,
       'created_at': (createdAt ?? DateTime.now()).millisecondsSinceEpoch,
     };
   }
@@ -102,7 +114,12 @@ class ApiProviderConfig {
       model: map['model'] as String,
       temperature: (map['temperature'] as num?)?.toDouble() ?? 0.85,
       maxTokens: (map['max_tokens'] as num?)?.toInt() ?? 2048,
-      contextMessageLimit: (map['context_message_limit'] as num?)?.toInt() ?? 30,
+      contextMessageLimit:
+          (map['context_message_limit'] as num?)?.toInt() ??
+              defaultContextMessageLimit,
+      contextTokenLimit:
+          (map['context_token_limit'] as num?)?.toInt() ??
+              defaultContextTokenLimit,
       createdAt: map['created_at'] != null
           ? DateTime.fromMillisecondsSinceEpoch(map['created_at'] as int)
           : null,
@@ -119,6 +136,7 @@ class ApiProviderConfig {
       'temperature': temperature,
       'maxTokens': maxTokens,
       'contextMessageLimit': contextMessageLimit,
+      'contextTokenLimit': contextTokenLimit,
       'createdAt': (createdAt ?? DateTime.now()).toIso8601String(),
     };
   }
@@ -132,7 +150,12 @@ class ApiProviderConfig {
       model: json['model'] as String? ?? '',
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.85,
       maxTokens: (json['maxTokens'] as num?)?.toInt() ?? 2048,
-      contextMessageLimit: (json['contextMessageLimit'] as num?)?.toInt() ?? 30,
+      contextMessageLimit:
+          (json['contextMessageLimit'] as num?)?.toInt() ??
+              defaultContextMessageLimit,
+      contextTokenLimit:
+          (json['contextTokenLimit'] as num?)?.toInt() ??
+              defaultContextTokenLimit,
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'] as String)
           : null,

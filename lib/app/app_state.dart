@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -7,24 +8,45 @@ import 'package:uuid/uuid.dart';
 import '../data/models/api_provider.dart';
 import '../data/models/backup_bundle.dart';
 import '../data/models/chat_message.dart';
+import '../data/models/context_summary_chunk.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
+import '../services/context_compressor.dart';
 import '../services/memory_extractor.dart';
 import '../services/openai_chat_service.dart';
 import '../services/pacing_engine.dart';
 import '../services/prompt_builder.dart';
+import '../services/token_estimator.dart';
 import 'app_l10n.dart';
+
+class ContextCompressionOutcome {
+  const ContextCompressionOutcome({
+    required this.compressedTurns,
+    required this.compressedMessages,
+    this.newMemoriesCount = 0,
+    this.archivedOldChunks = false,
+  });
+
+  final int compressedTurns;
+  final int compressedMessages;
+  final int newMemoriesCount;
+  final bool archivedOldChunks;
+
+  bool get didCompress => compressedTurns > 0;
+}
 
 class AppState extends ChangeNotifier {
   AppState({
     required this._store,
     required this._chatService,
-  }) : _memoryExtractor = MemoryExtractor(_chatService);
+  })  : _memoryExtractor = MemoryExtractor(_chatService),
+        _contextCompressor = ContextCompressor(_chatService);
 
   final LocalStore _store;
   final OpenAiChatService _chatService;
   final MemoryExtractor _memoryExtractor;
+  final ContextCompressor _contextCompressor;
   final _uuid = const Uuid();
 
   static const _prefThemeMode = 'theme_mode';
@@ -33,9 +55,14 @@ class AppState extends ChangeNotifier {
   static const _prefActivePersonaId = 'active_persona_id';
   static const _prefAutoMemoryEnabled = 'auto_memory_enabled';
   static const _prefAutoMemoryInterval = 'auto_memory_interval';
+  static const _prefAutoCompressEnabled = 'auto_compress_enabled';
+  static const _prefCompressProviderId = 'compress_provider_id';
   static const _prefMigratedDefaultDaFeiYu = 'migrated_default_dafeiyu_v1';
 
   static const int defaultAutoMemoryInterval = 6;
+  static const int maxSummaryChunksBeforeArchive = 6;
+  static const int archiveMergeBatchSize = 4;
+  static const int maxTurnsPerCompressionBatch = 60;
 
   bool _initialized = false;
   bool _disposed = false;
@@ -43,6 +70,8 @@ class AppState extends ChangeNotifier {
   AppLanguage _language = AppLanguage.zhHans;
   bool _autoMemoryEnabled = true;
   int _autoMemoryInterval = defaultAutoMemoryInterval;
+  bool _autoCompressEnabled = true;
+  String? _compressProviderId;
 
   List<ApiProviderConfig> _providers = [];
   String? _defaultProviderId;
@@ -52,12 +81,14 @@ class AppState extends ChangeNotifier {
 
   List<ChatMessage> _messages = [];
   List<MemoryItem> _memories = [];
+  List<ContextSummaryChunk> _contextSummaries = [];
 
   // Active reply state
   bool _isGenerating = false;
   bool _isPacingBubbles = false;
   String _streamingContent = '';
   final Set<String> _extractingPersonaIds = <String>{};
+  final Set<String> _compressingPersonaIds = <String>{};
 
   int _personaLoadSeq = 0;
   int _generationToken = 0;
@@ -73,6 +104,8 @@ class AppState extends ChangeNotifier {
   AppLanguage get language => _language;
   bool get autoMemoryEnabled => _autoMemoryEnabled;
   int get autoMemoryInterval => _autoMemoryInterval;
+  bool get autoCompressEnabled => _autoCompressEnabled;
+  String? get compressProviderId => _compressProviderId;
 
   List<ApiProviderConfig> get providers => List.unmodifiable(_providers);
   String? get defaultProviderId => _defaultProviderId;
@@ -90,6 +123,8 @@ class AppState extends ChangeNotifier {
 
   List<ChatMessage> get messages => List.unmodifiable(_messages);
   List<MemoryItem> get memories => List.unmodifiable(_memories);
+  List<ContextSummaryChunk> get contextSummaries =>
+      List.unmodifiable(_contextSummaries);
 
   bool get isGenerating => _isGenerating;
   bool get isPacingBubbles => _isPacingBubbles;
@@ -100,6 +135,33 @@ class AppState extends ChangeNotifier {
 
   bool isExtractingMemoryFor(String personaId) =>
       _extractingPersonaIds.contains(personaId);
+
+  bool get isCompressingContext =>
+      _activePersonaId != null &&
+      _compressingPersonaIds.contains(_activePersonaId);
+
+  bool isCompressingContextFor(String personaId) =>
+      _compressingPersonaIds.contains(personaId);
+
+  /// Live token/turn usage diagnostics for the currently active chat.
+  ContextUsageSnapshot? get activeContextUsage {
+    final persona = activePersona;
+    if (persona == null) return null;
+    final provider = resolveProviderFor(persona);
+    return PromptBuilder.inspectContextUsage(
+      persona: persona,
+      memories: _memories,
+      history: _messages,
+      contextLimit:
+          provider?.contextMessageLimit ??
+          ApiProviderConfig.defaultContextMessageLimit,
+      contextSummaries: _contextSummaries,
+      contextTokenLimit:
+          provider?.contextTokenLimit ??
+          ApiProviderConfig.defaultContextTokenLimit,
+      maxOutputTokens: provider?.maxTokens,
+    );
+  }
 
   void _safeNotifyListeners() {
     if (!_disposed) {
@@ -123,6 +185,17 @@ class AppState extends ChangeNotifier {
   }
 
   ApiProviderConfig? get activeProvider => resolveProviderFor(activePersona);
+
+  /// Resolves the provider used for background context compression & memory
+  /// distillation. Falls back to the persona's active provider when unset.
+  ApiProviderConfig? resolveCompressionProviderFor(Persona? persona) {
+    if (_compressProviderId != null) {
+      for (final p in _providers) {
+        if (p.id == _compressProviderId) return p;
+      }
+    }
+    return resolveProviderFor(persona);
+  }
 
   // ---------------------------------------------------------------------------
   // Lifecycle
@@ -157,6 +230,8 @@ class AppState extends ChangeNotifier {
     _autoMemoryInterval =
         (prefs.getInt(_prefAutoMemoryInterval) ?? defaultAutoMemoryInterval)
             .clamp(2, 50);
+    _autoCompressEnabled = prefs.getBool(_prefAutoCompressEnabled) ?? true;
+    _compressProviderId = prefs.getString(_prefCompressProviderId);
 
     await _reloadAll();
     _initialized = true;
@@ -169,12 +244,17 @@ class AppState extends ChangeNotifier {
         !_providers.any((p) => p.id == _defaultProviderId)) {
       _defaultProviderId = _providers.first.id;
     }
+    if (_compressProviderId != null &&
+        !_providers.any((p) => p.id == _compressProviderId)) {
+      _compressProviderId = null;
+    }
 
     _personas = await _store.getPersonas();
     if (_personas.isEmpty) {
       _activePersonaId = null;
       _messages = [];
       _memories = [];
+      _contextSummaries = [];
       return;
     }
 
@@ -191,15 +271,18 @@ class AppState extends ChangeNotifier {
     if (id == null) {
       _messages = [];
       _memories = [];
+      _contextSummaries = [];
       return;
     }
     final msgs = await _store.getMessages(id);
     final mems = await _store.getMemories(id);
+    final chunks = await _store.getContextSummaries(id);
     if (_disposed || seq != _personaLoadSeq || _activePersonaId != id) {
       return;
     }
     _messages = msgs;
     _memories = mems;
+    _contextSummaries = chunks;
   }
 
   // ---------------------------------------------------------------------------
@@ -237,6 +320,30 @@ class AppState extends ChangeNotifier {
     await prefs.setInt(_prefAutoMemoryInterval, _autoMemoryInterval);
   }
 
+  Future<void> setAutoCompressEnabled(bool enabled) async {
+    if (_autoCompressEnabled == enabled) return;
+    _autoCompressEnabled = enabled;
+    _safeNotifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefAutoCompressEnabled, enabled);
+  }
+
+  Future<void> setCompressProviderId(String? providerId) async {
+    final normalized =
+        (providerId != null && _providers.any((p) => p.id == providerId))
+            ? providerId
+            : null;
+    if (_compressProviderId == normalized) return;
+    _compressProviderId = normalized;
+    _safeNotifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    if (normalized != null) {
+      await prefs.setString(_prefCompressProviderId, normalized);
+    } else {
+      await prefs.remove(_prefCompressProviderId);
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // API Providers
   // ---------------------------------------------------------------------------
@@ -268,6 +375,11 @@ class AppState extends ChangeNotifier {
       } else {
         await prefs.remove(_prefDefaultProviderId);
       }
+    }
+    if (_compressProviderId == id) {
+      _compressProviderId = null;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefCompressProviderId);
     }
     _personas = await _store.getPersonas();
     notifyListeners();
@@ -314,6 +426,8 @@ class AppState extends ChangeNotifier {
         toSave = persona.copyWith(
           conversationSummary: latest.conversationSummary,
           turnsSinceMemoryExtract: latest.turnsSinceMemoryExtract,
+          compressedUntilMessageId: latest.compressedUntilMessageId,
+          compressedUntilTime: latest.compressedUntilTime,
         );
       }
     }
@@ -438,10 +552,12 @@ class AppState extends ChangeNotifier {
     if (persona == null) return;
     await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     await _store.clearMessages(persona.id);
+    await _store.clearContextSummaries(persona.id);
     final latest = await _store.getPersona(persona.id) ?? persona;
     final updated = latest.copyWith(
       conversationSummary: '',
       turnsSinceMemoryExtract: 0,
+      clearCompressionWatermark: true,
       updatedAt: DateTime.now(),
     );
     await _store.upsertPersona(updated);
@@ -458,6 +574,7 @@ class AppState extends ChangeNotifier {
     }
     _personas = await _store.getPersonas();
     _messages = await _store.getMessages(latest.id);
+    _contextSummaries = [];
     _safeNotifyListeners();
   }
 
@@ -553,7 +670,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _generateAssistantReply(Persona persona) async {
-    final provider = resolveProviderFor(persona);
+    final provider = resolveCompressionProviderFor(persona);
     if (provider == null) {
       final errMsg = ChatMessage(
         id: _uuid.v4(),
@@ -581,30 +698,38 @@ class AppState extends ChangeNotifier {
     _streamingContent = '';
     _safeNotifyListeners();
 
-    // Always read the freshest persona summary, memories, and history from
-    // SQLite so context stays 100% consistent across persona switches and
-    // background memory extractions.
-    final latestPersona = await _store.getPersona(persona.id) ?? persona;
-    final latestMemories = await _store.getMemories(persona.id);
-    final latestHistory = await _store.getMessages(persona.id);
-    if (token != _generationToken || _disposed) return;
-
-    if (_activePersonaId == persona.id) {
-      _memories = latestMemories;
+    // Always read the freshest persona summary, memories, compressed chunks,
+    // and history from SQLite so context stays 100% consistent across persona
+    // switches and background tasks.
+    Future<List<Map<String, String>>> buildFreshPayload() async {
+      final freshPersona = await _store.getPersona(persona.id) ?? persona;
+      final freshMemories = await _store.getMemories(persona.id);
+      final freshHistory = await _store.getMessages(persona.id);
+      final freshSummaries = await _store.getContextSummaries(persona.id);
+      if (_activePersonaId == persona.id) {
+        _memories = freshMemories;
+        _contextSummaries = freshSummaries;
+      }
+      return PromptBuilder.buildRequestMessages(
+        persona: freshPersona,
+        memories: freshMemories,
+        history: freshHistory,
+        contextLimit: provider.contextMessageLimit,
+        contextSummaries: freshSummaries,
+        contextTokenLimit: provider.contextTokenLimit,
+        maxOutputTokens: provider.maxTokens,
+      );
     }
 
-    final payload = PromptBuilder.buildRequestMessages(
-      persona: latestPersona,
-      memories: latestMemories,
-      history: latestHistory,
-      contextLimit: provider.contextMessageLimit,
-    );
+    final latestPersona = await _store.getPersona(persona.id) ?? persona;
+    var payload = await buildFreshPayload();
+    if (token != _generationToken || _disposed) return;
 
-    try {
+    Future<void> executeRequest(List<Map<String, String>> requestPayload) async {
       if (latestPersona.humanizedPacing) {
         final fullText = await _chatService.completeChat(
           provider: provider,
-          messages: payload,
+          messages: requestPayload,
         );
         if (token != _generationToken || _disposed) return;
 
@@ -654,7 +779,7 @@ class AppState extends ChangeNotifier {
         final streamDone = Completer<void>();
 
         _streamSub = _chatService
-            .streamChatCompletion(provider: provider, messages: payload)
+            .streamChatCompletion(provider: provider, messages: requestPayload)
             .listen(
           (chunk) {
             if (token != _generationToken || _disposed) return;
@@ -691,8 +816,36 @@ class AppState extends ChangeNotifier {
         }
         _finishGeneration();
       }
+    }
 
-      // Increment turn counter and optionally trigger background memory extract.
+    try {
+      try {
+        await executeRequest(payload);
+      } catch (e) {
+        if (token != _generationToken || _disposed) return;
+        // Automatic emergency compaction & single retry on context-window overflow.
+        if (ContextCompressor.isContextLengthExceededError(e) &&
+            _streamingContent.isEmpty) {
+          final outcome = await compressContextForPersona(
+            persona.id,
+            emergency: true,
+            silent: true,
+          );
+          if (token != _generationToken || _disposed) return;
+          if (outcome.didCompress) {
+            payload = await buildFreshPayload();
+            if (token != _generationToken || _disposed) return;
+            await executeRequest(payload);
+          } else {
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
+      }
+
+      if (token != _generationToken || _disposed) return;
+      // Increment turn counter and optionally trigger background compression/memory.
       await _recordTurnAndMaybeExtractMemory(persona.id, provider);
     } catch (e) {
       if (token != _generationToken || _disposed) return;
@@ -779,7 +932,7 @@ class AppState extends ChangeNotifier {
     }
     if (persona == null || _disposed) return 0;
 
-    final provider = resolveProviderFor(persona);
+    final provider = resolveCompressionProviderFor(persona);
     if (provider == null) {
       if (!silent) {
         throw OpenAiApiException(AppL10n.of(_language).needApiForMemoryError);
@@ -842,6 +995,288 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Context Compression (Sliding-Window Compaction & Hierarchical Archiving)
+  // ---------------------------------------------------------------------------
+  Future<ContextCompressionOutcome> compressContextNow({
+    bool silent = false,
+  }) async {
+    final id = _activePersonaId;
+    if (id == null) {
+      return const ContextCompressionOutcome(
+        compressedTurns: 0,
+        compressedMessages: 0,
+      );
+    }
+    return compressContextForPersona(id, manual: true, silent: silent);
+  }
+
+  /// Compresses older uncompressed turns for [personaId] into a chronological
+  /// [ContextSummaryChunk], advances the persona's compression watermark, and
+  /// triggers level-2 archiving when chunk count exceeds the threshold.
+  Future<ContextCompressionOutcome> compressContextForPersona(
+    String personaId, {
+    bool manual = false,
+    bool emergency = false,
+    bool silent = false,
+  }) async {
+    const emptyOutcome = ContextCompressionOutcome(
+      compressedTurns: 0,
+      compressedMessages: 0,
+    );
+    if (_disposed || _compressingPersonaIds.contains(personaId)) {
+      return emptyOutcome;
+    }
+
+    Persona? persona;
+    try {
+      persona = await _store.getPersona(personaId);
+    } catch (_) {
+      if (!silent) rethrow;
+      return emptyOutcome;
+    }
+    if (persona == null || _disposed) return emptyOutcome;
+
+    final chatProvider = resolveProviderFor(persona);
+    final compressProvider = resolveCompressionProviderFor(persona);
+    if (compressProvider == null) {
+      if (!silent) {
+        throw OpenAiApiException(AppL10n.of(_language).needApiForMemoryError);
+      }
+      return emptyOutcome;
+    }
+
+    _compressingPersonaIds.add(personaId);
+    _safeNotifyListeners();
+
+    try {
+      final allMessages = await _store.getMessages(personaId);
+      final existingSummaries = await _store.getContextSummaries(personaId);
+      final existingMemories = await _store.getMemories(personaId);
+
+      final uncompressed = PromptBuilder.sliceUncompressedHistory(
+        allMessages,
+        persona,
+      );
+      final turns = PromptBuilder.mergeIntoLogicalTurns(
+        uncompressed,
+        humanizedPacing: persona.humanizedPacing,
+      );
+
+      final minRequiredTurns = emergency ? 4 : (manual ? 6 : 16);
+      if (turns.length < minRequiredTurns) {
+        return emptyOutcome;
+      }
+
+      // Compute how many recent turns remain hot (uncompressed).
+      final int keepHotTurns;
+      if (emergency) {
+        keepHotTurns = math.min(6, math.max(2, turns.length ~/ 3));
+      } else if (manual) {
+        keepHotTurns = math.min(12, math.max(2, turns.length ~/ 3));
+      } else {
+        final msgLimit = chatProvider?.contextMessageLimit ??
+            ApiProviderConfig.defaultContextMessageLimit;
+        keepHotTurns = msgLimit > 0
+            ? (msgLimit * 0.65).round().clamp(10, 120)
+            : math.min(24, math.max(10, turns.length ~/ 2));
+      }
+
+      final availableToCompress = turns.length - keepHotTurns;
+      if (availableToCompress < (emergency ? 2 : 4)) {
+        return emptyOutcome;
+      }
+
+      final batchTurnCount = math.min(
+        availableToCompress,
+        maxTurnsPerCompressionBatch,
+      );
+      final batchTurns = turns.sublist(0, batchTurnCount);
+      final batchMessages = <ChatMessage>[
+        for (final t in batchTurns) ...t.messages,
+      ];
+      if (batchMessages.isEmpty) return emptyOutcome;
+
+      final result = await _contextCompressor.compressBatch(
+        provider: compressProvider,
+        persona: persona,
+        messagesToCompress: batchMessages,
+        existingSummaries: existingSummaries,
+        existingMemories: existingMemories,
+        extractMemories: _autoMemoryEnabled && !emergency,
+      );
+
+      if (_disposed) return emptyOutcome;
+      final summaryText = result.summary.trim();
+      if (summaryText.isEmpty) return emptyOutcome;
+
+      final latestPersona = await _store.getPersona(personaId);
+      if (latestPersona == null) return emptyOutcome;
+
+      final firstMsg = batchMessages.first;
+      final lastMsg = batchMessages.last;
+      final chunk = ContextSummaryChunk(
+        id: _uuid.v4(),
+        personaId: personaId,
+        summary: summaryText,
+        fromMessageId: firstMsg.id,
+        toMessageId: lastMsg.id,
+        fromCreatedAt: firstMsg.createdAt,
+        toCreatedAt: lastMsg.createdAt,
+        messageCount: batchMessages.length,
+        estimatedTokens: TokenEstimator.estimateText(summaryText),
+        level: 0,
+        createdAt: DateTime.now(),
+      );
+      await _store.upsertContextSummary(chunk);
+
+      for (final mem in result.newMemories) {
+        await _store.upsertMemory(mem);
+      }
+
+      final updatedPersona = latestPersona.copyWith(
+        compressedUntilMessageId: lastMsg.id,
+        compressedUntilTime: lastMsg.createdAt,
+        turnsSinceMemoryExtract:
+            result.newMemories.isNotEmpty ? 0 : latestPersona.turnsSinceMemoryExtract,
+      );
+      await _store.upsertPersona(updatedPersona);
+
+      // Level-2 hierarchical archive merge when summary chunks pile up.
+      var archived = false;
+      final freshChunks = await _store.getContextSummaries(personaId);
+      if (freshChunks.length > maxSummaryChunksBeforeArchive && !_disposed) {
+        try {
+          final oldest = freshChunks.take(archiveMergeBatchSize).toList();
+          final merged = await _contextCompressor.archiveChunks(
+            provider: compressProvider,
+            persona: updatedPersona,
+            chunksToMerge: oldest,
+          );
+          if (!_disposed) {
+            await _store.replaceContextSummaries(
+              deleteIds: oldest.map((e) => e.id).toList(),
+              mergedChunk: merged,
+            );
+            archived = true;
+          }
+        } catch (_) {
+          // Archiving is opportunistic; keep newly created chunk intact if it fails.
+        }
+      }
+
+      _personas = await _store.getPersonas();
+      if (_activePersonaId == personaId) {
+        _contextSummaries = await _store.getContextSummaries(personaId);
+        if (result.newMemories.isNotEmpty) {
+          _memories = await _store.getMemories(personaId);
+        }
+      }
+
+      return ContextCompressionOutcome(
+        compressedTurns: batchTurns.length,
+        compressedMessages: batchMessages.length,
+        newMemoriesCount: result.newMemories.length,
+        archivedOldChunks: archived,
+      );
+    } catch (_) {
+      if (!silent) rethrow;
+      return emptyOutcome;
+    } finally {
+      _compressingPersonaIds.remove(personaId);
+      _safeNotifyListeners();
+    }
+  }
+
+  Future<void> updateContextSummaryChunk(ContextSummaryChunk chunk) async {
+    final trimmed = chunk.summary.trim();
+    if (trimmed.isEmpty) return;
+    final updated = chunk.copyWith(
+      summary: trimmed,
+      estimatedTokens: TokenEstimator.estimateText(trimmed),
+    );
+    await _store.upsertContextSummary(updated);
+    if (chunk.personaId == _activePersonaId) {
+      _contextSummaries = await _store.getContextSummaries(chunk.personaId);
+      _safeNotifyListeners();
+    }
+  }
+
+  Future<void> deleteContextSummaryChunk(String chunkId) async {
+    final personaId = _activePersonaId;
+    if (personaId == null) return;
+    await _store.deleteContextSummary(chunkId);
+    final remaining = await _store.getContextSummaries(personaId);
+    final latestPersona = await _store.getPersona(personaId);
+    if (latestPersona != null) {
+      if (remaining.isEmpty) {
+        await _store.upsertPersona(
+          latestPersona.copyWith(clearCompressionWatermark: true),
+        );
+      } else {
+        final tail = remaining.last;
+        await _store.upsertPersona(
+          latestPersona.copyWith(
+            compressedUntilMessageId: tail.toMessageId,
+            compressedUntilTime: tail.toCreatedAt,
+          ),
+        );
+      }
+      _personas = await _store.getPersonas();
+    }
+    _contextSummaries = remaining;
+    _safeNotifyListeners();
+  }
+
+  Future<void> resetContextCompression() async {
+    final persona = activePersona;
+    if (persona == null) return;
+    await _store.clearContextSummaries(persona.id);
+    final latest = await _store.getPersona(persona.id) ?? persona;
+    await _store.upsertPersona(latest.copyWith(clearCompressionWatermark: true));
+    _personas = await _store.getPersonas();
+    _contextSummaries = [];
+    _safeNotifyListeners();
+  }
+
+  Future<bool> _shouldAutoCompress(
+    Persona persona,
+    ApiProviderConfig provider,
+  ) async {
+    if (!_autoCompressEnabled || _compressingPersonaIds.contains(persona.id)) {
+      return false;
+    }
+    final allMessages = await _store.getMessages(persona.id);
+    final summaries = await _store.getContextSummaries(persona.id);
+    final memories = await _store.getMemories(persona.id);
+
+    final usage = PromptBuilder.inspectContextUsage(
+      persona: persona,
+      memories: memories,
+      history: allMessages,
+      contextLimit: provider.contextMessageLimit,
+      contextSummaries: summaries,
+      contextTokenLimit: provider.contextTokenLimit,
+      maxOutputTokens: provider.maxTokens,
+    );
+
+    if (usage.rawTurnCount < 16) return false;
+
+    // Trigger when raw turns exceed the turn limit + buffer, or token budget
+    // reaches 80%, or turns are already being clipped.
+    if (usage.droppedTurnCount > 0) return true;
+    if (provider.contextTokenLimit > 0 && usage.usageRatio >= 0.80) {
+      return true;
+    }
+    if (provider.contextMessageLimit > 0) {
+      final keepHot =
+          (provider.contextMessageLimit * 0.65).round().clamp(10, 120);
+      final triggerAt = math.max(provider.contextMessageLimit, keepHot + 12);
+      if (usage.rawTurnCount >= triggerAt) return true;
+    }
+    return false;
+  }
+
   Future<void> _maybeExtractMemoryOnLeave(String personaId) async {
     if (_disposed ||
         !_autoMemoryEnabled ||
@@ -853,7 +1288,7 @@ class AppState extends ChangeNotifier {
       if (_disposed || persona == null || persona.turnsSinceMemoryExtract <= 0) {
         return;
       }
-      if (resolveProviderFor(persona) == null) return;
+      if (resolveCompressionProviderFor(persona) == null) return;
       await extractMemoriesForPersona(personaId, silent: true);
     } catch (_) {
       // Silent background extraction should never surface uncaught errors.
@@ -875,6 +1310,11 @@ class AppState extends ChangeNotifier {
     await _store.upsertPersona(updated);
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
+
+    if (await _shouldAutoCompress(updated, provider)) {
+      unawaited(compressContextForPersona(personaId, silent: true));
+      return;
+    }
 
     if (_autoMemoryEnabled &&
         nextTurns >= _autoMemoryInterval &&

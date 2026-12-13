@@ -5,6 +5,7 @@ import '../db/database_helper.dart';
 import '../models/api_provider.dart';
 import '../models/backup_bundle.dart';
 import '../models/chat_message.dart';
+import '../models/context_summary_chunk.dart';
 import '../models/memory_item.dart';
 import '../models/persona.dart';
 import 'secret_store.dart';
@@ -20,12 +21,14 @@ class ImportResult {
     required this.messagesCount,
     required this.memoriesCount,
     required this.providersCount,
+    this.contextSummariesCount = 0,
   });
 
   final int personasCount;
   final int messagesCount;
   final int memoriesCount;
   final int providersCount;
+  final int contextSummariesCount;
 }
 
 class LocalStore {
@@ -382,12 +385,88 @@ class LocalStore {
   }
 
   // ---------------------------------------------------------------------------
+  // Context Summaries (segmented rolling compression chunks)
+  // ---------------------------------------------------------------------------
+  Future<List<ContextSummaryChunk>> getContextSummaries(
+    String personaId,
+  ) async {
+    final db = await _db;
+    final rows = await db.query(
+      'context_summaries',
+      where: 'persona_id = ?',
+      whereArgs: [personaId],
+      orderBy: 'to_created_at ASC, created_at ASC, rowid ASC',
+    );
+    return rows.map(ContextSummaryChunk.fromDbMap).toList();
+  }
+
+  Future<List<ContextSummaryChunk>> getAllContextSummaries() async {
+    final db = await _db;
+    final rows = await db.query(
+      'context_summaries',
+      orderBy: 'to_created_at ASC, created_at ASC, rowid ASC',
+    );
+    return rows.map(ContextSummaryChunk.fromDbMap).toList();
+  }
+
+  Future<void> upsertContextSummary(ContextSummaryChunk chunk) async {
+    final db = await _db;
+    final map = chunk.toDbMap();
+    final updated = await db.update(
+      'context_summaries',
+      map,
+      where: 'id = ?',
+      whereArgs: [chunk.id],
+    );
+    if (updated == 0) {
+      await db.insert('context_summaries', map);
+    }
+  }
+
+  Future<void> deleteContextSummary(String id) async {
+    final db = await _db;
+    await db.delete('context_summaries', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> clearContextSummaries(String personaId) async {
+    final db = await _db;
+    await db.delete(
+      'context_summaries',
+      where: 'persona_id = ?',
+      whereArgs: [personaId],
+    );
+  }
+
+  /// Atomically replaces older summary chunks with a merged archive chunk.
+  Future<void> replaceContextSummaries({
+    required List<String> deleteIds,
+    required ContextSummaryChunk mergedChunk,
+  }) async {
+    final db = await _db;
+    await db.transaction((txn) async {
+      for (final id in deleteIds) {
+        await txn.delete(
+          'context_summaries',
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+      await txn.insert(
+        'context_summaries',
+        mergedChunk.toDbMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // Backup Export & Import
   // ---------------------------------------------------------------------------
   Future<BackupBundle> exportBackup({bool includeProviders = false}) async {
     final personas = await getPersonas();
     final messages = await getAllMessages();
     final memories = await getAllMemories();
+    final contextSummaries = await getAllContextSummaries();
     final providers = includeProviders
         ? await getProviders()
         : const <ApiProviderConfig>[];
@@ -397,6 +476,7 @@ class LocalStore {
       personas: personas,
       messages: messages,
       memories: memories,
+      contextSummaries: contextSummaries,
       providers: providers,
     );
   }
@@ -417,6 +497,7 @@ class LocalStore {
 
     await db.transaction((txn) async {
       if (mode == ImportMode.replace) {
+        await txn.delete('context_summaries');
         await txn.delete('messages');
         await txn.delete('memories');
         await txn.delete('personas');
@@ -475,6 +556,15 @@ class LocalStore {
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
+
+      for (final chunk in bundle.contextSummaries) {
+        if (!validPersonaIds.contains(chunk.personaId)) continue;
+        await txn.insert(
+          'context_summaries',
+          chunk.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
     });
 
     if (importProviders) {
@@ -499,6 +589,7 @@ class LocalStore {
       messagesCount: bundle.messages.length,
       memoriesCount: bundle.memories.length,
       providersCount: importProviders ? bundle.providers.length : 0,
+      contextSummariesCount: bundle.contextSummaries.length,
     );
   }
 }

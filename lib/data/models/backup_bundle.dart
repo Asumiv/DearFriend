@@ -2,16 +2,18 @@ import 'dart:convert';
 
 import 'api_provider.dart';
 import 'chat_message.dart';
+import 'context_summary_chunk.dart';
 import 'memory_item.dart';
 import 'persona.dart';
 
 class BackupBundle {
   const BackupBundle({
-    this.schemaVersion = 1,
+    this.schemaVersion = 2,
     required this.exportedAt,
     required this.personas,
     required this.messages,
     required this.memories,
+    this.contextSummaries = const [],
     this.providers = const [],
   });
 
@@ -20,6 +22,7 @@ class BackupBundle {
   final List<Persona> personas;
   final List<ChatMessage> messages;
   final List<MemoryItem> memories;
+  final List<ContextSummaryChunk> contextSummaries;
   final List<ApiProviderConfig> providers;
 
   Map<String, dynamic> toJson() {
@@ -30,6 +33,7 @@ class BackupBundle {
       'personas': personas.map((e) => e.toJson()).toList(),
       'messages': messages.map((e) => e.toJson()).toList(),
       'memories': memories.map((e) => e.toJson()).toList(),
+      'contextSummaries': contextSummaries.map((e) => e.toJson()).toList(),
       'providers': providers.map((e) => e.toJson()).toList(),
     };
   }
@@ -40,6 +44,7 @@ class BackupBundle {
     final personasRaw = (json['personas'] as List<dynamic>? ?? []);
     final messagesRaw = (json['messages'] as List<dynamic>? ?? []);
     final memoriesRaw = (json['memories'] as List<dynamic>? ?? []);
+    final summariesRaw = (json['contextSummaries'] as List<dynamic>? ?? []);
     final providersRaw = (json['providers'] as List<dynamic>? ?? []);
 
     return BackupBundle(
@@ -55,6 +60,13 @@ class BackupBundle {
           .toList(),
       memories: memoriesRaw
           .map((e) => MemoryItem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      contextSummaries: summariesRaw
+          .map(
+            (e) => ContextSummaryChunk.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
           .toList(),
       providers: providersRaw
           .map(
