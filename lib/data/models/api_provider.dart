@@ -68,12 +68,14 @@ class ApiProviderConfig {
 
   String get modelsUrl => '$normalizedBaseUrl/models';
 
+  /// Never persists plaintext `apiKey` to SQLite; secrets are stored exclusively
+  /// in the platform secure keystore via `SecretStore`.
   Map<String, dynamic> toDbMap() {
     return {
       'id': id,
       'name': name,
       'base_url': baseUrl,
-      'api_key': apiKey,
+      'api_key': '',
       'model': model,
       'temperature': temperature,
       'max_tokens': maxTokens,
@@ -82,12 +84,21 @@ class ApiProviderConfig {
     };
   }
 
-  factory ApiProviderConfig.fromDbMap(Map<String, dynamic> map) {
+  /// Extracts any legacy plaintext key stored by pre-migration builds so
+  /// `LocalStore` can move it into `SecretStore` and wipe the SQLite column.
+  static String extractLegacyDbApiKey(Map<String, dynamic> map) {
+    return (map['api_key'] as String? ?? '').trim();
+  }
+
+  factory ApiProviderConfig.fromDbMap(
+    Map<String, dynamic> map, {
+    String? secretApiKey,
+  }) {
     return ApiProviderConfig(
       id: map['id'] as String,
       name: map['name'] as String,
       baseUrl: map['base_url'] as String,
-      apiKey: map['api_key'] as String,
+      apiKey: secretApiKey ?? '',
       model: map['model'] as String,
       temperature: (map['temperature'] as num?)?.toDouble() ?? 0.85,
       maxTokens: (map['max_tokens'] as num?)?.toInt() ?? 2048,

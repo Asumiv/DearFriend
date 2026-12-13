@@ -61,7 +61,7 @@ class DatabaseHelper {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         base_url TEXT NOT NULL,
-        api_key TEXT NOT NULL,
+        api_key TEXT NOT NULL DEFAULT '',
         model TEXT NOT NULL,
         temperature REAL NOT NULL DEFAULT 0.85,
         max_tokens INTEGER NOT NULL DEFAULT 2048,

@@ -8,6 +8,7 @@ import 'package:dear_friend/data/models/chat_message.dart';
 import 'package:dear_friend/data/models/memory_item.dart';
 import 'package:dear_friend/data/models/persona.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
+import 'package:dear_friend/data/repositories/secret_store.dart';
 import 'package:dear_friend/services/memory_extractor.dart';
 import 'package:dear_friend/services/openai_chat_service.dart';
 import 'package:dear_friend/services/pacing_engine.dart';
@@ -253,21 +254,72 @@ void main() {
     });
   });
 
-  group('LocalStore SQLite & Backup round-trip', () {
+  group('LocalStore SQLite, SecretStore isolation & Backup round-trip', () {
     late DatabaseHelper dbHelper;
+    late InMemorySecretStore secretStore;
     late LocalStore store;
 
     setUp(() {
       DatabaseHelper.ensurePlatformInitialized();
       dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
-      store = LocalStore(dbHelper);
+      secretStore = InMemorySecretStore();
+      store = LocalStore(dbHelper, secretStore: secretStore);
     });
 
     tearDown(() async {
       await dbHelper.close();
     });
 
-    test('exports without API keys by default and restores cleanly', () async {
+    test('never stores plaintext API keys in SQLite and cleans up on delete', () async {
+      const api = ApiProviderConfig(
+        id: 'api-sec-1',
+        name: 'Secure Provider',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-top-secret-key',
+        model: 'deepseek-flash',
+      );
+      await store.upsertProvider(api);
+
+      // Raw SQLite row must NOT contain the plaintext API key.
+      final db = await dbHelper.database;
+      final rawRows = await db.query('api_providers', where: 'id = ?', whereArgs: ['api-sec-1']);
+      expect(rawRows.length, 1);
+      expect(rawRows.first['api_key'], '');
+
+      // SecretStore holds the secret, and getProviders() reconstructs it.
+      expect(secretStore.debugSnapshot.values, contains('sk-top-secret-key'));
+      final loaded = await store.getProviders();
+      expect(loaded.single.apiKey, 'sk-top-secret-key');
+
+      // Deleting provider removes secret from SecretStore as well.
+      await store.deleteProvider('api-sec-1');
+      expect(secretStore.debugSnapshot, isEmpty);
+    });
+
+    test('transparently migrates legacy plaintext SQLite API keys into SecretStore', () async {
+      final db = await dbHelper.database;
+      await db.insert('api_providers', {
+        'id': 'legacy-1',
+        'name': 'Legacy Provider',
+        'base_url': 'https://api.deepseek.com/v1',
+        'api_key': 'sk-legacy-plaintext',
+        'model': 'deepseek-flash',
+        'temperature': 0.85,
+        'max_tokens': 2048,
+        'context_message_limit': 30,
+        'created_at': DateTime.now().millisecondsSinceEpoch,
+      });
+
+      final loaded = await store.getProviders();
+      expect(loaded.single.apiKey, 'sk-legacy-plaintext');
+
+      // Verify legacy plaintext was wiped from SQLite and moved to SecretStore.
+      final rawRows = await db.query('api_providers', where: 'id = ?', whereArgs: ['legacy-1']);
+      expect(rawRows.first['api_key'], '');
+      expect(secretStore.debugSnapshot.values, contains('sk-legacy-plaintext'));
+    });
+
+    test('exports without API keys by default and restores securely', () async {
       await store.seedDefaultsIfEmpty();
       const api = ApiProviderConfig(
         id: 'api-1',
@@ -298,7 +350,7 @@ void main() {
       final rawJson = safeBackup.toPrettyJson();
       expect(rawJson, isNot(contains('sk-super-secret')));
 
-      // Parse back and replace-restore into a fresh DB
+      // Parse back and replace-restore
       final parsed = BackupBundle.fromJsonString(rawJson);
       final importRes = await store.importBackup(
         parsed,
@@ -308,7 +360,21 @@ void main() {
       expect(importRes.personasCount, 2);
       expect(importRes.memoriesCount, 1);
       // Existing local provider remains untouched when importProviders is false
-      expect((await store.getProviders()).length, 1);
+      expect((await store.getProviders()).single.apiKey, 'sk-super-secret');
+
+      // Importing backup with providers stores key in SecretStore, never SQLite.
+      final withKeyBackup = await store.exportBackup(includeProviders: true);
+      expect(withKeyBackup.providers.single.apiKey, 'sk-super-secret');
+      await store.deleteProvider('api-1');
+      await store.importBackup(
+        withKeyBackup,
+        mode: ImportMode.merge,
+        importProviders: true,
+      );
+      final db = await dbHelper.database;
+      final rawRow = (await db.query('api_providers', where: 'id = ?', whereArgs: ['api-1'])).single;
+      expect(rawRow['api_key'], '');
+      expect((await store.getProviders()).single.apiKey, 'sk-super-secret');
     });
   });
 }

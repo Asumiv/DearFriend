@@ -7,6 +7,7 @@ import '../models/backup_bundle.dart';
 import '../models/chat_message.dart';
 import '../models/memory_item.dart';
 import '../models/persona.dart';
+import 'secret_store.dart';
 
 enum ImportMode {
   merge,
@@ -28,10 +29,15 @@ class ImportResult {
 }
 
 class LocalStore {
-  LocalStore(this._dbHelper);
+  LocalStore(this._dbHelper, {SecretStore? secretStore})
+      : _secretStore = secretStore ?? SecureSecretStore();
 
   final DatabaseHelper _dbHelper;
+  final SecretStore _secretStore;
   final _uuid = const Uuid();
+
+  static String _providerSecretKey(String providerId) =>
+      'dearfriend_api_key_$providerId';
 
   Future<Database> get _db => _dbHelper.database;
 
@@ -106,16 +112,47 @@ class LocalStore {
   }
 
   // ---------------------------------------------------------------------------
-  // API Providers
+  // API Providers (secrets isolated in platform SecretStore)
   // ---------------------------------------------------------------------------
   Future<List<ApiProviderConfig>> getProviders() async {
     final db = await _db;
     final rows = await db.query('api_providers', orderBy: 'created_at ASC');
-    return rows.map(ApiProviderConfig.fromDbMap).toList();
+    final result = <ApiProviderConfig>[];
+
+    for (final row in rows) {
+      final id = row['id'] as String;
+      final secretKey = _providerSecretKey(id);
+      final legacyKey = ApiProviderConfig.extractLegacyDbApiKey(row);
+      var apiKey = await _secretStore.read(secretKey);
+
+      // One-time transparent migration from pre-hardening plaintext SQLite rows.
+      if (legacyKey.isNotEmpty) {
+        if (apiKey == null || apiKey.isEmpty) {
+          await _secretStore.write(secretKey, legacyKey);
+          apiKey = legacyKey;
+        }
+        await db.update(
+          'api_providers',
+          {'api_key': ''},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+
+      result.add(ApiProviderConfig.fromDbMap(row, secretApiKey: apiKey ?? ''));
+    }
+
+    return result;
   }
 
   Future<void> upsertProvider(ApiProviderConfig provider) async {
     final db = await _db;
+    final secretKey = _providerSecretKey(provider.id);
+    if (provider.apiKey.trim().isEmpty) {
+      await _secretStore.delete(secretKey);
+    } else {
+      await _secretStore.write(secretKey, provider.apiKey.trim());
+    }
     await db.insert(
       'api_providers',
       provider.toDbMap(),
@@ -126,6 +163,7 @@ class LocalStore {
   Future<void> deleteProvider(String id) async {
     final db = await _db;
     await db.delete('api_providers', where: 'id = ?', whereArgs: [id]);
+    await _secretStore.delete(_providerSecretKey(id));
     // Clear dangling references on personas.
     await db.update(
       'personas',
@@ -280,6 +318,14 @@ class LocalStore {
     bool importProviders = false,
   }) async {
     final db = await _db;
+    List<String> providerIdsToClean = const [];
+    if (mode == ImportMode.replace &&
+        importProviders &&
+        bundle.providers.isNotEmpty) {
+      final existing = await db.query('api_providers', columns: ['id']);
+      providerIdsToClean = existing.map((e) => e['id'] as String).toList();
+    }
+
     await db.transaction((txn) async {
       if (mode == ImportMode.replace) {
         await txn.delete('messages');
@@ -331,6 +377,23 @@ class LocalStore {
         );
       }
     });
+
+    if (importProviders) {
+      final incomingIds = bundle.providers.map((p) => p.id).toSet();
+      for (final oldId in providerIdsToClean) {
+        if (!incomingIds.contains(oldId)) {
+          await _secretStore.delete(_providerSecretKey(oldId));
+        }
+      }
+      for (final provider in bundle.providers) {
+        final key = _providerSecretKey(provider.id);
+        if (provider.apiKey.trim().isEmpty) {
+          await _secretStore.delete(key);
+        } else {
+          await _secretStore.write(key, provider.apiKey.trim());
+        }
+      }
+    }
 
     return ImportResult(
       personasCount: bundle.personas.length,
