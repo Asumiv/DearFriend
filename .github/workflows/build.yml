@@ -2,6 +2,14 @@ name: Build Windows & Android
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release 版本号（留空则自动生成，例如 v1.0.0）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
 
 jobs:
   test:
@@ -31,30 +39,88 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build apk --release
+      - name: Prepare standalone APK
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/DearFriend-Android.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: dear-friend-android-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: staging-android
+          path: dist/DearFriend-Android.apk
+          retention-days: 1
 
   build-windows:
     needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure unzip is available on Windows
+      - name: Ensure unzip and Inno Setup are available
         shell: pwsh
         run: |
           if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
             choco install unzip -y --no-progress
           }
+          $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path $isccPath)) {
+            choco install innosetup -y --no-progress
+          }
           "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Program Files (x86)\Inno Setup 6" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
+      - name: Build Windows Installer (.exe)
+        shell: pwsh
+        run: |
+          $version = "${{ inputs.release_tag }}" -replace '^v', ''
+          if (-not $version -or $version -notmatch '^\d+\.\d+\.\d+') {
+            $version = "1.0.0"
+          }
+          iscc "/DMyAppVersion=$version" windows\installer\dearfriend.iss
       - uses: actions/upload-artifact@v4
         with:
-          name: dear-friend-windows-x64
-          path: build/windows/x64/runner/Release/
+          name: staging-windows
+          path: build/installer/DearFriend-Installer.exe
+          retention-days: 1
+
+  publish-release:
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-android
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-windows
+          path: release-assets
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="build-$(date -u +%Y%m%d-%H%M)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Publish direct installer.exe and apk to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: DearFriend ${{ steps.meta.outputs.tag }}
+          body: |
+            直接下载安装文件（无压缩包）：
+            - **Windows 安装程序**：`DearFriend-Installer.exe`
+            - **Android 安装包**：`DearFriend-Android.apk`
+          files: |
+            release-assets/DearFriend-Installer.exe
+            release-assets/DearFriend-Android.apk
+      - name: Write download links to summary
+        run: |
+          echo "### DearFriend 构建完成（直接下载，无压缩包）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release 页面：https://github.com/${{ github.repository }}/releases/tag/${{ steps.meta.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Windows 安装程序：\`DearFriend-Installer.exe\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Android 安装包：\`DearFriend-Android.apk\`" >> "$GITHUB_STEP_SUMMARY"
