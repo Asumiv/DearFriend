@@ -86,7 +86,14 @@ class _MemoryViewState extends State<MemoryView> {
   static final DateFormat _dateFmt = DateFormat('yyyy-MM-dd');
   static final DateFormat _rangeFmt = DateFormat('MM-dd HH:mm');
   final _uuid = const Uuid();
+  final _scrollController = ScrollController();
   String _selectedCategory = _allKey;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   Future<void> _triggerExtract() async {
     final state = context.read<AppState>();
@@ -304,13 +311,15 @@ class _MemoryViewState extends State<MemoryView> {
         const Positioned.fill(
           child: CladeBackdrop(kind: CladeBackdropKind.shanshui),
         ),
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
-            child: CustomScrollView(
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final extra = (constraints.maxWidth - 820) / 2;
+            final sidePad = 24.0 + (extra > 0 ? extra : 0.0);
+            return CustomScrollView(
+              controller: _scrollController,
               slivers: [
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(24, 28, 24, 0),
+                  padding: EdgeInsets.fromLTRB(sidePad, 28, sidePad, 0),
                   sliver: SliverToBoxAdapter(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -641,7 +650,7 @@ class _MemoryViewState extends State<MemoryView> {
                 ),
                 if (filtered.isEmpty)
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 72),
+                    padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, 72),
                     sliver: SliverToBoxAdapter(
                       child: CladeEmptyState(
                         icon: Icons.bookmark_border_rounded,
@@ -661,7 +670,7 @@ class _MemoryViewState extends State<MemoryView> {
                   )
                 else
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 72),
+                    padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, 72),
                     sliver: SliverList.builder(
                       itemCount: filtered.length,
                       itemBuilder: (context, index) {
@@ -682,7 +691,7 @@ class _MemoryViewState extends State<MemoryView> {
                             border: Border(
                               top: isFirst
                                   ? BorderSide(color: warm.hairline)
-                                  : BorderSide(color: warm.hairlineSoft),
+                                  : BorderSide.none,
                               left: BorderSide(color: warm.hairline),
                               right: BorderSide(color: warm.hairline),
                               bottom: isLast
@@ -690,8 +699,23 @@ class _MemoryViewState extends State<MemoryView> {
                                   : BorderSide.none,
                             ),
                           ),
-                          padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
-                          child: Row(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (!isFirst)
+                                SizedBox(
+                                  height: 1,
+                                  child: ColoredBox(color: warm.hairlineSoft),
+                                ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  18,
+                                  14,
+                                  14,
+                                  14,
+                                ),
+                                child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Expanded(
@@ -781,13 +805,16 @@ class _MemoryViewState extends State<MemoryView> {
                               ),
                             ],
                           ),
+                              ),
+                            ],
+                          ),
                         );
                       },
                     ),
                   ),
               ],
-            ),
-          ),
+            );
+          },
         ),
       ],
     );

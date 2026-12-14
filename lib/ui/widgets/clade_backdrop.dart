@@ -100,50 +100,7 @@ class _CladeBackdropState extends State<CladeBackdrop>
     if (widget.kind == CladeBackdropKind.gears) {
       // Confine the 60fps gear RepaintBoundary to the bottom-right corner
       // instead of rasterizing a full-screen layer on every frame.
-      if (widget.kind == CladeBackdropKind.shanshui) {
-      // Confine the animated contour ridges to the bottom band instead of
-      // rasterizing a full-screen 60fps layer on every frame.
       return IgnorePointer(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final fullH = constraints.maxHeight;
-            final bandH = math.min(fullH, fullH * 0.22 + 56.0);
-            return Align(
-              alignment: Alignment.bottomCenter,
-              child: SizedBox(
-                width: constraints.maxWidth,
-                height: bandH,
-                child: RepaintBoundary(
-                  child: AnimatedBuilder(
-                    animation: Listenable.merge([_enterCtrl, _ambientCtrl]),
-                    builder: (context, _) {
-                      final enter = reduced
-                          ? 1.0
-                          : CladeMotion.editorial.transform(_enterCtrl.value);
-                      final ambient = reduced ? 0.0 : _ambientCtrl.value;
-                      return CustomPaint(
-                        painter: _BackdropPainter(
-                          kind: widget.kind,
-                          color: warm.backdropAccent
-                              .withValues(alpha: opacity * enter),
-                          canvasColor: warm.canvas,
-                          enter: enter,
-                          ambient: ambient,
-                          shanshuiFullHeightOverride: fullH,
-                        ),
-                        size: Size(constraints.maxWidth, bandH),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
-      );
-    }
-
-    return IgnorePointer(
         child: LayoutBuilder(
           builder: (context, constraints) {
             final unit = math
@@ -172,7 +129,7 @@ class _CladeBackdropState extends State<CladeBackdrop>
                           canvasColor: warm.canvas,
                           enter: enter,
                           ambient: ambient,
-                          gearUnitOverride: unit,
+                          unitOverride: unit,
                         ),
                         size: Size(boxW, boxH),
                       );
@@ -229,28 +186,53 @@ class _CladeBackdropState extends State<CladeBackdrop>
       );
     }
 
+    // Confine starburst and cardDeck to their bottom-right corner layer so
+    // entrance animations rasterize a compact corner instead of full screen.
     return IgnorePointer(
-      child: RepaintBoundary(
-        child: AnimatedBuilder(
-          animation: Listenable.merge([_enterCtrl, _ambientCtrl]),
-          builder: (context, _) {
-            final enter = reduced
-                ? 1.0
-                : CladeMotion.editorial.transform(_enterCtrl.value);
-            final ambient = reduced ? 0.0 : _ambientCtrl.value;
-
-            return CustomPaint(
-              painter: _BackdropPainter(
-                kind: widget.kind,
-                color: warm.backdropAccent.withValues(alpha: opacity * enter),
-                canvasColor: warm.canvas,
-                enter: enter,
-                ambient: ambient,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isStarburst = widget.kind == CladeBackdropKind.starburst;
+          final unit = math
+              .min(constraints.maxWidth, constraints.maxHeight)
+              .clamp(240.0, isStarburst ? 520.0 : 500.0);
+          final boxW = math.min(
+            constraints.maxWidth,
+            unit * (isStarburst ? 0.78 : 0.88),
+          );
+          final boxH = math.min(
+            constraints.maxHeight,
+            unit * (isStarburst ? 0.78 : 0.72),
+          );
+          return Align(
+            alignment: Alignment.bottomRight,
+            child: SizedBox(
+              width: boxW,
+              height: boxH,
+              child: RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _enterCtrl,
+                  builder: (context, _) {
+                    final enter = reduced
+                        ? 1.0
+                        : CladeMotion.editorial.transform(_enterCtrl.value);
+                    return CustomPaint(
+                      painter: _BackdropPainter(
+                        kind: widget.kind,
+                        color: warm.backdropAccent
+                            .withValues(alpha: opacity * enter),
+                        canvasColor: warm.canvas,
+                        enter: enter,
+                        ambient: 0.0,
+                        unitOverride: unit,
+                      ),
+                      size: Size(boxW, boxH),
+                    );
+                  },
+                ),
               ),
-              size: Size.infinite,
-            );
-          },
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -263,7 +245,7 @@ class _BackdropPainter extends CustomPainter {
     required this.canvasColor,
     required this.enter,
     required this.ambient,
-    this.gearUnitOverride,
+    this.unitOverride,
     this.shanshuiFullHeightOverride,
   });
 
@@ -272,7 +254,7 @@ class _BackdropPainter extends CustomPainter {
   final Color canvasColor;
   final double enter;
   final double ambient;
-  final double? gearUnitOverride;
+  final double? unitOverride;
   final double? shanshuiFullHeightOverride;
 
   /// Unit-radius cached gear tooth paths (built once per tooth count) so
@@ -330,7 +312,9 @@ class _BackdropPainter extends CustomPainter {
   }
 
   void _paintStarburst(Canvas canvas, Size size) {
-    final radius = math.min(size.width, size.height).clamp(240.0, 520.0) * 0.42;
+    final unit = unitOverride ??
+        math.min(size.width, size.height).clamp(240.0, 520.0);
+    final radius = unit * 0.42;
     final center = Offset(size.width - radius * 0.42, size.height - radius * 0.36);
 
     canvas.save();
@@ -360,7 +344,8 @@ class _BackdropPainter extends CustomPainter {
   }
 
   void _paintCardDeck(Canvas canvas, Size size) {
-    final unit = math.min(size.width, size.height).clamp(240.0, 500.0);
+    final unit = unitOverride ??
+        math.min(size.width, size.height).clamp(240.0, 500.0);
     final pivot = Offset(size.width - unit * 0.22, size.height + unit * 0.08);
     final cardW = unit * 0.34;
     final cardH = unit * 0.46;
@@ -428,7 +413,7 @@ class _BackdropPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = strokeWidth;
 
-      const steps = 96;
+      const steps = 48;
       for (var i = 0; i <= steps; i++) {
         final x = size.width * (i / steps);
         final nx = i / steps;
@@ -494,7 +479,7 @@ class _BackdropPainter extends CustomPainter {
   }
 
   void _paintGears(Canvas canvas, Size size) {
-    final unit = gearUnitOverride ??
+    final unit = unitOverride ??
         math.min(size.width, size.height).clamp(240.0, 500.0);
     final bigR = unit * 0.25 * enter;
     final smallR = unit * 0.145 * enter;
@@ -542,7 +527,7 @@ class _BackdropPainter extends CustomPainter {
         oldDelegate.canvasColor != canvasColor ||
         oldDelegate.enter != enter ||
         oldDelegate.ambient != ambient ||
-        oldDelegate.gearUnitOverride != gearUnitOverride ||
+        oldDelegate.unitOverride != unitOverride ||
         oldDelegate.shanshuiFullHeightOverride != shanshuiFullHeightOverride;
   }
 }

@@ -18,6 +18,7 @@ import 'package:dear_friend/services/openai_chat_service.dart';
 import 'package:dear_friend/services/pacing_engine.dart';
 import 'package:dear_friend/services/prompt_builder.dart';
 import 'package:dear_friend/ui/screens/home_screen.dart';
+import 'package:dear_friend/ui/screens/settings_screen.dart';
 import 'package:dear_friend/ui/widgets/message_bubble.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1569,6 +1570,111 @@ void main() {
 
         expect(chatOffset(secondPersonaId), 0.0);
         expect(find.textContaining('第二会话消息第30条'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        state.dispose();
+        await tester.runAsync(() => dbHelper.close());
+      },
+    );
+
+    testWidgets(
+      'keeps visited workspace tabs alive and syncs theme when returning to offstage tab',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        DatabaseHelper.ensurePlatformInitialized();
+        late DatabaseHelper dbHelper;
+        late AppState state;
+
+        await tester.runAsync(() async {
+          dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+          final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+          state = AppState(
+            store: store,
+            chatService: OpenAiChatService(),
+          );
+          await state.initialize();
+          await state.setThemeMode(ThemeMode.light);
+        });
+
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider.value(
+            value: state,
+            child: Consumer<AppState>(
+              builder: (context, appState, _) {
+                return AppL10nScope(
+                  l10n: AppL10n.of(appState.language),
+                  child: MaterialApp(
+                    themeMode: appState.themeMode,
+                    theme: AppTheme.build(Brightness.light),
+                    darkTheme: AppTheme.build(Brightness.dark),
+                    themeAnimationDuration: CladeMotion.themeSwitch,
+                    themeAnimationCurve: CladeMotion.editorial,
+                    home: const HomeScreen(),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final mastFinder = find.byType(DesktopWindowDragBar);
+
+        // 1. Open Settings, scroll down, and remember the scroll offset.
+        await tester.tap(
+          find.descendant(of: mastFinder, matching: find.text('设置')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final settingsScrollFinder = find.byType(SingleChildScrollView).first;
+        tester
+            .widget<SingleChildScrollView>(settingsScrollFinder)
+            .controller!
+            .jumpTo(320);
+        await tester.pump();
+        expect(
+          tester
+              .widget<SingleChildScrollView>(settingsScrollFinder)
+              .controller!
+              .offset,
+          closeTo(320, 1.0),
+        );
+
+        // 2. Switch to Friends and toggle theme to dark while Settings is offstage.
+        await tester.tap(
+          find.descendant(of: mastFinder, matching: find.text('朋友')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        await tester.runAsync(() => state.setThemeMode(ThemeMode.dark));
+        await tester.pump();
+        await tester.pump(CladeMotion.themeSwitch);
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // 3. Return to Settings: scroll offset is preserved AND dark theme is synced.
+        await tester.tap(
+          find.descendant(of: mastFinder, matching: find.text('设置')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(
+          tester
+              .widget<SingleChildScrollView>(settingsScrollFinder)
+              .controller!
+              .offset,
+          closeTo(320, 1.0),
+        );
+        final settingsCtx = tester.element(find.byType(SettingsView));
+        expect(settingsCtx.warm.canvas, WarmPalette.dark.canvas);
         expect(tester.takeException(), isNull);
 
         await tester.pumpWidget(const SizedBox.shrink());

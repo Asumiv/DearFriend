@@ -56,6 +56,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _doubleBackExitWindow = Duration(seconds: 2);
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  final _friendsScrollController = ScrollController();
 
   _WorkspaceTab _activeTab = _WorkspaceTab.chat;
   bool _sidebarOpen = true;
@@ -63,6 +64,12 @@ class _HomeScreenState extends State<HomeScreen> {
   int _heroPromptIndex = 0;
   DateTime? _lastBackPressedAt;
   bool _updateModalOpen = false;
+
+  @override
+  void dispose() {
+    _friendsScrollController.dispose();
+    super.dispose();
+  }
 
   bool get _isAndroidMobile =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -536,41 +543,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     isCompactMast: isCompactMast,
                   ),
                   Expanded(
-                    child: AnimatedSwitcher(
-                      duration: CladeMotion.page,
-                      switchInCurve: CladeMotion.editorial,
-                      switchOutCurve: CladeMotion.editorial,
-                      // Keep an identical widget tree shape for incoming and
-                      // outgoing tabs so outgoing state (scroll position,
-                      // backdrops) stays intact while the incoming tab fades in
-                      // with an opaque canvas backing over the stationary old tab.
-                      transitionBuilder: (child, animation) {
-                        final isIncoming =
-                            child.key == ValueKey(_activeTab);
-                        return IgnorePointer(
-                          ignoring: !isIncoming,
-                          child: FadeTransition(
-                            opacity: isIncoming
-                                ? animation
-                                : kAlwaysCompleteAnimation,
-                            child: ColoredBox(
-                              color: warm.canvas,
-                              child: child,
-                            ),
-                          ),
-                        );
+                    child: _WorkspaceTabDeck(
+                      activeTab: _activeTab,
+                      tabBuilder: (context, tab) => switch (tab) {
+                        _WorkspaceTab.chat =>
+                          _buildChatWorkspace(context, state, isWide: isWide),
+                        _WorkspaceTab.friends =>
+                          _buildFriendsGallery(context, state),
+                        _WorkspaceTab.memory => const MemoryView(),
+                        _WorkspaceTab.settings => const SettingsView(),
                       },
-                      child: KeyedSubtree(
-                        key: ValueKey(_activeTab),
-                        child: switch (_activeTab) {
-                          _WorkspaceTab.chat =>
-                            _buildChatWorkspace(context, state, isWide: isWide),
-                          _WorkspaceTab.friends =>
-                            _buildFriendsGallery(context, state),
-                          _WorkspaceTab.memory => const MemoryView(),
-                          _WorkspaceTab.settings => const SettingsView(),
-                        },
-                      ),
                     ),
                   ),
                   if (isCompactMast) _buildMobileBottomNav(context),
@@ -677,15 +659,17 @@ class _HomeScreenState extends State<HomeScreen> {
             wordmark,
           if (!isCompactMast) ...[
             const SizedBox(width: 24),
-            _MastNavBar(
-              labels: [
-                l10n.navChat,
-                l10n.navFriends,
-                l10n.navMemory,
-                l10n.navSettings,
-              ],
-              activeIndex: _activeTab.index,
-              onSelect: (index) => _selectTab(_WorkspaceTab.values[index]),
+            RepaintBoundary(
+              child: _MastNavBar(
+                labels: [
+                  l10n.navChat,
+                  l10n.navFriends,
+                  l10n.navMemory,
+                  l10n.navSettings,
+                ],
+                activeIndex: _activeTab.index,
+                onSelect: (index) => _selectTab(_WorkspaceTab.values[index]),
+              ),
             ),
             const Spacer(),
           ] else
@@ -1360,11 +1344,13 @@ class _HomeScreenState extends State<HomeScreen> {
         const Positioned.fill(
           child: CladeBackdrop(kind: CladeBackdropKind.cardDeck),
         ),
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1120),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(28, 32, 28, 64),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final extra = (constraints.maxWidth - 1120) / 2;
+            final sidePad = 28.0 + (extra > 0 ? extra : 0.0);
+            return ListView(
+              controller: _friendsScrollController,
+              padding: EdgeInsets.fromLTRB(sidePad, 32, sidePad, 64),
               children: [
                 // Interactive Clade hero greeting bar
                 Wrap(
@@ -1467,8 +1453,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   },
                 ),
               ],
-            ),
-          ),
+            );
+          },
         ),
       ],
     );
@@ -2703,6 +2689,162 @@ class _ChatMessageListState extends State<_ChatMessageList> {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// Lazily mounts each workspace tab on first visit and keeps visited tabs
+/// alive in an offstage pool so switching between Chat, Friends, Memory, and
+/// Settings never tears down or rebuilds heavy subtrees from scratch.
+class _WorkspaceTabDeck extends StatefulWidget {
+  const _WorkspaceTabDeck({
+    required this.activeTab,
+    required this.tabBuilder,
+  });
+
+  final _WorkspaceTab activeTab;
+  final Widget Function(BuildContext context, _WorkspaceTab tab) tabBuilder;
+
+  @override
+  State<_WorkspaceTabDeck> createState() => _WorkspaceTabDeckState();
+}
+
+class _WorkspaceTabDeckState extends State<_WorkspaceTabDeck>
+    with SingleTickerProviderStateMixin {
+  final Set<_WorkspaceTab> _visitedTabs = <_WorkspaceTab>{};
+  final Map<_WorkspaceTab, Widget> _cachedWidgets = <_WorkspaceTab, Widget>{};
+  final Map<_WorkspaceTab, ThemeData> _frozenThemes =
+      <_WorkspaceTab, ThemeData>{};
+
+  late _WorkspaceTab _currentTab;
+  _WorkspaceTab? _outgoingTab;
+  late final AnimationController _fadeController;
+  late final CurvedAnimation _fadeCurve;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentTab = widget.activeTab;
+    _visitedTabs.add(_currentTab);
+    _fadeController = AnimationController(
+      vsync: this,
+      duration: CladeMotion.page,
+      value: 1.0,
+    )..addStatusListener(_handleFadeStatus);
+    _fadeCurve = CurvedAnimation(
+      parent: _fadeController,
+      curve: CladeMotion.editorial,
+    );
+  }
+
+  void _handleFadeStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _outgoingTab != null) {
+      setState(() => _outgoingTab = null);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _WorkspaceTabDeck oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.activeTab != _currentTab) {
+      _outgoingTab = _currentTab;
+      _currentTab = widget.activeTab;
+      _visitedTabs.add(_currentTab);
+      _fadeController.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _fadeController.removeStatusListener(_handleFadeStatus);
+    _fadeCurve.dispose();
+    _fadeController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final liveTheme = Theme.of(context);
+    final isTransitioning = _outgoingTab != null && _fadeController.isAnimating;
+
+    // Keep hidden offstage tabs at the bottom, the stationary outgoing tab
+    // directly underneath, and the incoming active tab on top so it fades in
+    // cleanly over an opaque backing without ghosting.
+    final orderedTabs = <_WorkspaceTab>[
+      for (final tab in _WorkspaceTab.values)
+        if (_visitedTabs.contains(tab) &&
+            tab != _currentTab &&
+            (!isTransitioning || tab != _outgoingTab))
+          tab,
+      if (isTransitioning && _outgoingTab != null) _outgoingTab!,
+      _currentTab,
+    ];
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (final tab in orderedTabs)
+          _buildTabSlot(
+            context,
+            tab: tab,
+            liveTheme: liveTheme,
+            isActive: tab == _currentTab,
+            isOutgoing: isTransitioning && tab == _outgoingTab,
+            isTransitioning: isTransitioning,
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTabSlot(
+    BuildContext context, {
+    required _WorkspaceTab tab,
+    required ThemeData liveTheme,
+    required bool isActive,
+    required bool isOutgoing,
+    required bool isTransitioning,
+  }) {
+    final isVisible = isActive || isOutgoing;
+
+    // Only refresh the active tab's widget and visible tabs' ThemeData so
+    // offstage tabs never burn CPU rebuilding on active-tab or theme frames.
+    if (isActive || !_cachedWidgets.containsKey(tab)) {
+      _cachedWidgets[tab] = widget.tabBuilder(context, tab);
+    }
+    if (isVisible) {
+      _frozenThemes[tab] = liveTheme;
+    }
+    final tabTheme = _frozenThemes[tab] ?? liveTheme;
+    final tabWarm = tabTheme.extension<WarmPalette>() ?? context.warm;
+
+    return KeyedSubtree(
+      key: ValueKey<_WorkspaceTab>(tab),
+      child: Offstage(
+        offstage: !isVisible,
+        child: TickerMode(
+          enabled: isActive,
+          child: ExcludeFocus(
+            excluding: !isActive,
+            child: IgnorePointer(
+              ignoring: !isActive,
+              child: FadeTransition(
+                opacity: (isActive && isTransitioning)
+                    ? _fadeCurve
+                    : kAlwaysCompleteAnimation,
+                child: RepaintBoundary(
+                  child: Theme(
+                    data: tabTheme,
+                    child: ColoredBox(
+                      color: tabWarm.canvas,
+                      child: _cachedWidgets[tab]!,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
