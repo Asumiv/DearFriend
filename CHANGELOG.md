@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 1.3.0
+
+### 中文更新日志
+- **全新设置「关于」页面与版本检查**：新增应用信息与版本号卡片、基于 GitHub Releases API 的一键检查更新（支持语义化版本比对与更新说明弹窗）、可折叠暖色 GitHub Star 引导条以及开源仓库与发行版入口（支持一键复制和浏览器直达）；同步修复设置页左侧目录长列表跳转失效并新增滚动联动高亮。
+- **上下文扩容与分段滑动压缩**：扩展上下文消息条数与 Token 预算上限，新增自动滑动压缩机制，在超长对话中自动将早期原文压成可查看、可编辑的剧情摘要片段（本地原始聊天记录始终完整保留），并支持为后台压缩与记忆提炼单独指定快速小模型。
+- **无边框桌面标题栏与界面动效精修**：Windows / macOS 桌面端升级为自定义无边框刊头与品牌 Logo，人设头像统一为带描边圆形呈现并平滑迁移老版默认预设至「大肥鱼」；重做页签平滑淡入过渡、导航滑块动效、记忆页水波背景与输入框聚焦光环，消除切页残留与点击延迟，确保亮暗换肤全局同步。
+- **稳定性、签名与移动端体验修复**：修复编辑人设保存时可能误清聊天记录的问题并强化自动记忆提炼；统一 Android Release 正式签名配置以支持无损覆盖升级；修复移动端文本选中工具栏异常与顶栏标题截断问题。
+
+### English Release Notes
+- **Settings About Section & Update Checker**: Added an About section with an app version card, one-click GitHub Releases update checks (with semver comparison and release-notes modal), a dismissible warm GitHub Star banner, and quick links to the repository and releases (with one-click copy); also fixed Settings sidebar directory navigation and added scroll-spy highlighting.
+- **Expanded Context & Sliding-Window Compression**: Increased context message and token budget limits with automatic rolling compression that summarizes older turns into editable story chunks while keeping full local chat history intact, plus an optional dedicated fast model for background compression and memory distillation.
+- **Frameless Desktop Title Bar & Motion Polish**: Introduced custom frameless Windows/macOS title bars with brand logo, refined circular persona avatars with smooth legacy default migration to "Da Fei Yu", and polished tab transitions, sliding nav indicator, animated memory backdrop waves, composer focus rings, and synchronized light/dark theme switching.
+- **Reliability, Signing & Mobile Fixes**: Fixed persona upsert edge cases that could clear chat history and strengthened auto-memory extraction; standardized Android release signing for seamless in-place upgrades; resolved mobile text-selection toolbar errors and masthead title truncation.
+
 ## 1.2.1
 
 ### 中文更新日志
