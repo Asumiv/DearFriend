@@ -87,27 +87,6 @@ class _CladeCircleButtonState extends State<CladeCircleButton> {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
-    final bg = widget.warning
-        ? warm.warningWash
-        : widget.active
-            ? warm.primaryWash
-            : _hovered
-                ? warm.surfaceSoft
-                : warm.surfaceElevated;
-    final border = widget.warning
-        ? warm.warning.withValues(alpha: 0.45)
-        : widget.active
-            ? warm.primary.withValues(alpha: 0.45)
-            : warm.hairline;
-    final fg = widget.danger
-        ? warm.danger
-        : widget.warning
-            ? warm.warning
-            : widget.active
-                ? warm.primary
-                : _hovered
-                    ? warm.ink
-                    : warm.muted;
 
     return Tooltip(
       message: widget.tooltip,
@@ -118,38 +97,65 @@ class _CladeCircleButtonState extends State<CladeCircleButton> {
             ? SystemMouseCursors.click
             : SystemMouseCursors.basic,
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              AnimatedContainer(
-                duration: CladeMotion.fast,
-                curve: CladeMotion.editorial,
-                width: widget.size,
-                height: widget.size,
-                decoration: BoxDecoration(
-                  color: bg,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: border),
-                ),
-                alignment: Alignment.center,
-                child: Icon(widget.icon, size: widget.iconSize, color: fg),
-              ),
-              if (widget.warning)
-                Positioned(
-                  right: 1,
-                  top: 1,
-                  child: Container(
-                    width: 7,
-                    height: 7,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
+            duration: CladeMotion.fast,
+            curve: CladeMotion.editorial,
+            builder: (context, hoverT, _) {
+              final bg = widget.warning
+                  ? warm.warningWash
+                  : widget.active
+                      ? warm.primaryWash
+                      : Color.lerp(
+                          warm.surfaceElevated,
+                          warm.surfaceSoft,
+                          hoverT,
+                        )!;
+              final border = widget.warning
+                  ? warm.warning.withValues(alpha: 0.45)
+                  : widget.active
+                      ? warm.primary.withValues(alpha: 0.45)
+                      : warm.hairline;
+              final fg = widget.danger
+                  ? warm.danger
+                  : widget.warning
+                      ? warm.warning
+                      : widget.active
+                          ? warm.primary
+                          : Color.lerp(warm.muted, warm.ink, hoverT)!;
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Container(
+                    width: widget.size,
+                    height: widget.size,
                     decoration: BoxDecoration(
-                      color: warm.warning,
+                      color: bg,
                       shape: BoxShape.circle,
-                      border: Border.all(color: warm.canvas, width: 1.2),
+                      border: Border.all(color: border),
                     ),
+                    alignment: Alignment.center,
+                    child: Icon(widget.icon, size: widget.iconSize, color: fg),
                   ),
-                ),
-            ],
+                  if (widget.warning)
+                    Positioned(
+                      right: 1,
+                      top: 1,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: warm.warning,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: warm.canvas, width: 1.2),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),

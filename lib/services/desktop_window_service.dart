@@ -84,7 +84,7 @@ class DesktopWindowService {
 }
 
 /// Wraps a top header bar so empty space can drag the desktop window and
-/// double-clicking toggles maximize/restore.
+/// double-clicking toggles maximize/restore without delaying child taps.
 class DesktopWindowDragBar extends StatelessWidget {
   const DesktopWindowDragBar({
     super.key,
@@ -98,11 +98,21 @@ class DesktopWindowDragBar extends StatelessWidget {
     if (!DesktopWindowService.isCustomTitleBarSupported) {
       return child;
     }
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onPanStart: (_) => DesktopWindowService.instance.startDrag(),
-      onDoubleTap: () => DesktopWindowService.instance.toggleMaximize(),
-      child: child,
+    // Keep the drag/double-tap detector underneath [child] instead of as an
+    // ancestor: interactive controls (tabs, buttons) win hit-testing first and
+    // never enter the gesture arena against [DoubleTapGestureRecognizer],
+    // avoiding the 300ms double-tap disambiguation lag on every click.
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) => DesktopWindowService.instance.startDrag(),
+            onDoubleTap: () => DesktopWindowService.instance.toggleMaximize(),
+          ),
+        ),
+        child,
+      ],
     );
   }
 }
@@ -186,12 +196,6 @@ class _WindowCaptionButtonState extends State<_WindowCaptionButton> {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
-    final bg = _hovered
-        ? (widget.isClose ? warm.danger : warm.surfaceSoft)
-        : Colors.transparent;
-    final fg = _hovered
-        ? (widget.isClose ? Colors.white : warm.ink)
-        : warm.muted;
 
     return Tooltip(
       message: widget.tooltip,
@@ -203,21 +207,34 @@ class _WindowCaptionButtonState extends State<_WindowCaptionButton> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedContainer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
             duration: CladeMotion.fast,
-            width: 34,
-            height: 30,
-            margin: const EdgeInsets.only(left: 2),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(CladeRadius.control - 1),
-            ),
-            alignment: Alignment.center,
-            child: Icon(
-              widget.icon,
-              size: widget.iconSize,
-              color: fg,
-            ),
+            curve: CladeMotion.editorial,
+            builder: (context, hoverT, _) {
+              final hoverColor = widget.isClose ? warm.danger : warm.surfaceSoft;
+              final bg = hoverColor.withValues(alpha: hoverColor.a * hoverT);
+              final fg = Color.lerp(
+                warm.muted,
+                widget.isClose ? Colors.white : warm.ink,
+                hoverT,
+              )!;
+              return Container(
+                width: 34,
+                height: 30,
+                margin: const EdgeInsets.only(left: 2),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(CladeRadius.control - 1),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  widget.icon,
+                  size: widget.iconSize,
+                  color: fg,
+                ),
+              );
+            },
           ),
         ),
       ),

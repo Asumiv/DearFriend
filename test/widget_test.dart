@@ -12,6 +12,7 @@ import 'package:dear_friend/data/models/memory_item.dart';
 import 'package:dear_friend/data/models/persona.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
 import 'package:dear_friend/data/repositories/secret_store.dart';
+import 'package:dear_friend/services/desktop_window_service.dart';
 import 'package:dear_friend/services/memory_extractor.dart';
 import 'package:dear_friend/services/openai_chat_service.dart';
 import 'package:dear_friend/services/pacing_engine.dart';
@@ -1311,6 +1312,117 @@ void main() {
 
         expect(tester.takeException(), isNull);
         expect(find.byType(ErrorWidget), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'desktop masthead nav switches immediately without double-tap lag, glides smoothly, and syncs theme switch',
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        DatabaseHelper.ensurePlatformInitialized();
+        late DatabaseHelper dbHelper;
+        late AppState state;
+
+        await tester.runAsync(() async {
+          dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+          final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+          state = AppState(
+            store: store,
+            chatService: OpenAiChatService(),
+          );
+          await state.initialize();
+          await state.setThemeMode(ThemeMode.light);
+        });
+
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider.value(
+            value: state,
+            child: Consumer<AppState>(
+              builder: (context, appState, _) {
+                return AppL10nScope(
+                  l10n: AppL10n.of(appState.language),
+                  child: MaterialApp(
+                    themeMode: appState.themeMode,
+                    theme: AppTheme.build(Brightness.light),
+                    darkTheme: AppTheme.build(Brightness.dark),
+                    themeAnimationDuration: CladeMotion.themeSwitch,
+                    themeAnimationCurve: CladeMotion.editorial,
+                    home: const HomeScreen(),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final mastFinder = find.byType(DesktopWindowDragBar);
+        final pillFinder = find.byKey(const ValueKey<String>('mast-nav-active-pill'));
+        expect(pillFinder, findsOneWidget);
+
+        final chatTabFinder =
+            find.descendant(of: mastFinder, matching: find.text('对话'));
+        final friendsTabFinder =
+            find.descendant(of: mastFinder, matching: find.text('朋友'));
+        final settingsTabFinder =
+            find.descendant(of: mastFinder, matching: find.text('设置'));
+
+        final chatTextRect = tester.getRect(chatTabFinder);
+        final friendsTextRect = tester.getRect(friendsTabFinder);
+        final settingsTextRect = tester.getRect(settingsTabFinder);
+
+        final initialPillRect = tester.getRect(pillFinder);
+        expect(initialPillRect.left, lessThanOrEqualTo(chatTextRect.left));
+        expect(initialPillRect.right, greaterThanOrEqualTo(chatTextRect.right));
+
+        // Tap "设置" and advance only 40ms (far below 300ms kDoubleTapTimeout).
+        // Because DesktopWindowDragBar sits behind controls instead of above
+        // them, the tap fires immediately and the pill is already gliding.
+        await tester.tap(settingsTabFinder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 40));
+
+        final midFlightRect = tester.getRect(pillFinder);
+        expect(midFlightRect.left, greaterThan(initialPillRect.left));
+        expect(midFlightRect.right, lessThan(settingsTextRect.right + 12));
+
+        // Interrupt mid-flight by tapping "朋友" and let it settle cleanly.
+        await tester.tap(friendsTabFinder);
+        await tester.pump();
+        final afterInterruptStartRect = tester.getRect(pillFinder);
+        expect(
+          afterInterruptStartRect.left,
+          closeTo(midFlightRect.left, 0.5),
+        );
+
+        await tester.pump(CladeMotion.base);
+        await tester.pump(const Duration(milliseconds: 30));
+
+        final settledFriendsPill = tester.getRect(pillFinder);
+        expect(settledFriendsPill.left, lessThanOrEqualTo(friendsTextRect.left));
+        expect(settledFriendsPill.right, greaterThanOrEqualTo(friendsTextRect.right));
+
+        // Theme switch must stay locked to MaterialApp's themeSwitch duration
+        // without double-tween lag on the nav pill.
+        await tester.runAsync(() => state.setThemeMode(ThemeMode.dark));
+        await tester.pump();
+        await tester.pump(CladeMotion.themeSwitch);
+        await tester.pump(const Duration(milliseconds: 16));
+
+        final pillBox = tester.widget<DecoratedBox>(pillFinder);
+        final decoration = pillBox.decoration as BoxDecoration;
+        expect(decoration.color, WarmPalette.dark.surfaceCard);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        state.dispose();
+        await tester.runAsync(() => dbHelper.close());
       },
     );
   });

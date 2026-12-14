@@ -232,6 +232,7 @@ class _BackdropPainter extends CustomPainter {
       required double amp,
       required double freq,
       required double phase,
+      required double harmonicPhase,
       required double strokeWidth,
       required double alphaScale,
     }) {
@@ -241,13 +242,13 @@ class _BackdropPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = strokeWidth;
 
-      const steps = 64;
+      const steps = 96;
       for (var i = 0; i <= steps; i++) {
         final x = size.width * (i / steps);
         final nx = i / steps;
         final y = baseY * yFactor -
             math.sin(nx * math.pi * freq + phase) * amp -
-            math.cos(nx * math.pi * (freq * 0.6) - phase * 0.5) * (amp * 0.45);
+            math.cos(nx * math.pi * (freq * 0.6) + harmonicPhase) * (amp * 0.45);
         if (i == 0) {
           path.moveTo(x, y);
         } else {
@@ -257,12 +258,15 @@ class _BackdropPainter extends CustomPainter {
       canvas.drawPath(path, stroke);
     }
 
-    // Distant, mid, and near minimalist contour ridges
+    // Distant, mid, and near minimalist contour ridges flowing continuously
+    // with layered parallax speeds; every phase advances by an exact integer
+    // multiple of 2*pi per cycle so the loop wraps with zero seam.
     drawRidge(
       yFactor: 0.80,
       amp: 28 * enter,
       freq: 2.2,
-      phase: 0.4 + math.sin(drift) * 0.08,
+      phase: 0.4 - drift,
+      harmonicPhase: -0.2 + drift,
       strokeWidth: 1.1,
       alphaScale: 0.65,
     );
@@ -270,7 +274,8 @@ class _BackdropPainter extends CustomPainter {
       yFactor: 0.86,
       amp: 22 * enter,
       freq: 2.8,
-      phase: 1.9 + math.cos(drift) * 0.06,
+      phase: 1.9 - drift * 2,
+      harmonicPhase: -0.95 + drift,
       strokeWidth: 1.25,
       alphaScale: 0.85,
     );
@@ -278,19 +283,20 @@ class _BackdropPainter extends CustomPainter {
       yFactor: 0.92,
       amp: 14 * enter,
       freq: 3.4,
-      phase: 3.1,
+      phase: 3.1 - drift * 3,
+      harmonicPhase: -1.55 - drift,
       strokeWidth: 1.4,
       alphaScale: 1.0,
     );
 
-    // Subtle horizontal water ripples
+    // Subtle horizontal water ripples gliding in rhythm with the ridges
     final ripplePaint = Paint()
       ..color = color.withValues(alpha: color.a * 0.55)
       ..strokeWidth = 1.0
       ..strokeCap = StrokeCap.round;
     for (var i = 0; i < 4; i++) {
       final y = size.height - 14.0 - i * 9.0;
-      final shift = math.sin(drift + i * 1.4) * 14;
+      final shift = math.sin(drift * 2 + i * 1.4) * 20;
       final xStart = size.width * (0.16 + i * 0.17) + shift;
       canvas.drawLine(
         Offset(xStart, y),

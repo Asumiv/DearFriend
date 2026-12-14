@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -535,6 +536,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final wordmark = MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -600,25 +602,17 @@ class _HomeScreenState extends State<HomeScreen> {
               wordmark,
             if (!isCompactMast) ...[
               const SizedBox(width: 24),
-              _MastNavItem(
-                label: l10n.navChat,
-                active: _activeTab == _WorkspaceTab.chat,
-                onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
-              ),
-              _MastNavItem(
-                label: l10n.navFriends,
-                active: _activeTab == _WorkspaceTab.friends,
-                onTap: () => setState(() => _activeTab = _WorkspaceTab.friends),
-              ),
-              _MastNavItem(
-                label: l10n.navMemory,
-                active: _activeTab == _WorkspaceTab.memory,
-                onTap: () => setState(() => _activeTab = _WorkspaceTab.memory),
-              ),
-              _MastNavItem(
-                label: l10n.navSettings,
-                active: _activeTab == _WorkspaceTab.settings,
-                onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
+              _MastNavBar(
+                labels: [
+                  l10n.navChat,
+                  l10n.navFriends,
+                  l10n.navMemory,
+                  l10n.navSettings,
+                ],
+                activeIndex: _activeTab.index,
+                onSelect: (index) => setState(
+                  () => _activeTab = _WorkspaceTab.values[index],
+                ),
               ),
               const Spacer(),
             ] else
@@ -669,60 +663,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Mobile / narrow bottom workspace bar harmonized with Clade's hairline aesthetic.
   Widget _buildMobileBottomNav(BuildContext context) {
-    final warm = context.warm;
     final l10n = context.l10n;
-    final items = [
-      (_WorkspaceTab.chat, l10n.navChat, Icons.chat_bubble_outline_rounded),
-      (_WorkspaceTab.friends, l10n.navFriends, Icons.style_outlined),
-      (_WorkspaceTab.memory, l10n.navMemory, Icons.bookmark_border_rounded),
-      (_WorkspaceTab.settings, l10n.navSettings, Icons.tune_rounded),
-    ];
-
-    return Container(
-      height: 58,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: warm.canvas,
-        border: Border(top: BorderSide(color: warm.hairlineSoft)),
-      ),
-      child: Row(
-        children: items.map((item) {
-          final active = _activeTab == item.$1;
-          return Expanded(
-            child: GestureDetector(
-              onTap: () => setState(() => _activeTab = item.$1),
-              behavior: HitTestBehavior.opaque,
-              child: AnimatedContainer(
-                duration: CladeMotion.fast,
-                curve: CladeMotion.editorial,
-                margin: const EdgeInsets.symmetric(horizontal: 3),
-                decoration: BoxDecoration(
-                  color: active ? warm.surfaceCard : Colors.transparent,
-                  borderRadius: BorderRadius.circular(CladeRadius.control + 2),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      item.$3,
-                      size: 18,
-                      color: active ? warm.primary : warm.muted,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      item.$2,
-                      style: TextStyle(
-                        color: active ? warm.ink : warm.muted,
-                        fontSize: 11,
-                        fontWeight: active ? FontWeight.w500 : FontWeight.w400,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }).toList(),
+    return _MobileBottomNav(
+      items: [
+        (l10n.navChat, Icons.chat_bubble_outline_rounded),
+        (l10n.navFriends, Icons.style_outlined),
+        (l10n.navMemory, Icons.bookmark_border_rounded),
+        (l10n.navSettings, Icons.tune_rounded),
+      ],
+      activeIndex: _activeTab.index,
+      onSelect: (index) => setState(
+        () => _activeTab = _WorkspaceTab.values[index],
       ),
     );
   }
@@ -1387,8 +1338,108 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _MastNavItem extends StatefulWidget {
-  const _MastNavItem({
+/// Desktop masthead horizontal navigation bar with a continuous sliding active
+/// pill and scalar-driven hover/text transitions so theme switches stay locked
+/// in step with [MaterialApp]'s theme animation.
+class _MastNavBar extends StatefulWidget {
+  const _MastNavBar({
+    required this.labels,
+    required this.activeIndex,
+    required this.onSelect,
+  });
+
+  final List<String> labels;
+  final int activeIndex;
+  final ValueChanged<int> onSelect;
+
+  @override
+  State<_MastNavBar> createState() => _MastNavBarState();
+}
+
+class _MastNavBarState extends State<_MastNavBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _slideController;
+  late final CurvedAnimation _curvedSlide;
+  late int _fromIndex;
+  late int _toIndex;
+  int _transitionId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _fromIndex = widget.activeIndex;
+    _toIndex = widget.activeIndex;
+    _slideController = AnimationController(
+      vsync: this,
+      duration: CladeMotion.base,
+      value: 1.0,
+    );
+    _curvedSlide = CurvedAnimation(
+      parent: _slideController,
+      curve: CladeMotion.editorial,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _MastNavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.activeIndex != oldWidget.activeIndex) {
+      _fromIndex = oldWidget.activeIndex;
+      _toIndex = widget.activeIndex;
+      _transitionId++;
+      _slideController.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _curvedSlide.dispose();
+    _slideController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    // Consume hits across the narrow 4px gaps between tabs so quick clicks
+    // never fall through to DesktopWindowDragBar underneath.
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedBuilder(
+        animation: _curvedSlide,
+        builder: (context, _) {
+          return _SlidingPillRow(
+            fromIndex: _fromIndex,
+            toIndex: _toIndex,
+            progress: _curvedSlide.value,
+            transitionId: _transitionId,
+            spacing: 4,
+            children: [
+              IgnorePointer(
+                child: DecoratedBox(
+                  key: const ValueKey<String>('mast-nav-active-pill'),
+                  decoration: BoxDecoration(
+                    color: warm.surfaceCard,
+                    borderRadius: BorderRadius.circular(CladeRadius.control),
+                  ),
+                ),
+              ),
+              for (var i = 0; i < widget.labels.length; i++)
+                _MastNavTabItem(
+                  label: widget.labels[i],
+                  active: i == widget.activeIndex,
+                  onTap: () => widget.onSelect(i),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _MastNavTabItem extends StatefulWidget {
+  const _MastNavTabItem({
     required this.label,
     required this.active,
     required this.onTap,
@@ -1399,51 +1450,500 @@ class _MastNavItem extends StatefulWidget {
   final VoidCallback onTap;
 
   @override
-  State<_MastNavItem> createState() => _MastNavItemState();
+  State<_MastNavTabItem> createState() => _MastNavTabItemState();
 }
 
-class _MastNavItemState extends State<_MastNavItem> {
+class _MastNavTabItemState extends State<_MastNavTabItem> {
   bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
-    return Padding(
-      padding: const EdgeInsets.only(right: 4),
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: CladeMotion.base,
-            curve: CladeMotion.editorial,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6.5),
-            decoration: BoxDecoration(
-              color: widget.active
-                  ? warm.surfaceCard
-                  : _hovered
-                      ? warm.surfaceSoft
-                      : Colors.transparent,
-              borderRadius: BorderRadius.circular(CladeRadius.control),
-            ),
-            child: Text(
-              widget.label,
-              style: TextStyle(
-                color: widget.active
-                    ? warm.ink
-                    : _hovered
-                        ? warm.bodyStrong
-                        : warm.muted,
-                fontSize: 13.5,
-                fontWeight: widget.active ? FontWeight.w500 : FontWeight.w400,
-              ),
-            ),
-          ),
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
+          duration: CladeMotion.fast,
+          curve: CladeMotion.editorial,
+          builder: (context, hoverT, _) {
+            return TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: widget.active ? 1.0 : 0.0),
+              duration: CladeMotion.base,
+              curve: CladeMotion.editorial,
+              builder: (context, activeT, _) {
+                final hoverAlpha = hoverT * (1.0 - activeT);
+                final hoverBg = warm.surfaceSoft.withValues(
+                  alpha: warm.surfaceSoft.a * hoverAlpha,
+                );
+                final inactiveColor =
+                    Color.lerp(warm.muted, warm.bodyStrong, hoverT)!;
+                final textColor =
+                    Color.lerp(inactiveColor, warm.ink, activeT)!;
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: hoverBg,
+                    borderRadius: BorderRadius.circular(CladeRadius.control),
+                  ),
+                  child: Text(
+                    widget.label,
+                    style: TextStyle(
+                      color: textColor,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.lerp(
+                        FontWeight.w400,
+                        FontWeight.w500,
+                        activeT,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          },
         ),
       ),
     );
+  }
+}
+
+/// Mobile / narrow bottom navigation bar sharing the same smooth sliding pill
+/// and theme-synchronized transitions as [_MastNavBar].
+class _MobileBottomNav extends StatefulWidget {
+  const _MobileBottomNav({
+    required this.items,
+    required this.activeIndex,
+    required this.onSelect,
+  });
+
+  final List<(String, IconData)> items;
+  final int activeIndex;
+  final ValueChanged<int> onSelect;
+
+  @override
+  State<_MobileBottomNav> createState() => _MobileBottomNavState();
+}
+
+class _MobileBottomNavState extends State<_MobileBottomNav>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _slideController;
+  late final CurvedAnimation _curvedSlide;
+  late int _fromIndex;
+  late int _toIndex;
+  int _transitionId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _fromIndex = widget.activeIndex;
+    _toIndex = widget.activeIndex;
+    _slideController = AnimationController(
+      vsync: this,
+      duration: CladeMotion.base,
+      value: 1.0,
+    );
+    _curvedSlide = CurvedAnimation(
+      parent: _slideController,
+      curve: CladeMotion.editorial,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _MobileBottomNav oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.activeIndex != oldWidget.activeIndex) {
+      _fromIndex = oldWidget.activeIndex;
+      _toIndex = widget.activeIndex;
+      _transitionId++;
+      _slideController.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _curvedSlide.dispose();
+    _slideController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    return Container(
+      height: 58,
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+      decoration: BoxDecoration(
+        color: warm.canvas,
+        border: Border(top: BorderSide(color: warm.hairlineSoft)),
+      ),
+      child: AnimatedBuilder(
+        animation: _curvedSlide,
+        builder: (context, _) {
+          return _SlidingPillRow(
+            fromIndex: _fromIndex,
+            toIndex: _toIndex,
+            progress: _curvedSlide.value,
+            transitionId: _transitionId,
+            spacing: 6,
+            expandItems: true,
+            children: [
+              IgnorePointer(
+                child: DecoratedBox(
+                  key: const ValueKey<String>('mobile-nav-active-pill'),
+                  decoration: BoxDecoration(
+                    color: warm.surfaceCard,
+                    borderRadius:
+                        BorderRadius.circular(CladeRadius.control + 2),
+                  ),
+                ),
+              ),
+              for (var i = 0; i < widget.items.length; i++)
+                _MobileBottomNavItem(
+                  label: widget.items[i].$1,
+                  icon: widget.items[i].$2,
+                  active: i == widget.activeIndex,
+                  onTap: () => widget.onSelect(i),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _MobileBottomNavItem extends StatelessWidget {
+  const _MobileBottomNavItem({
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(end: active ? 1.0 : 0.0),
+        duration: CladeMotion.base,
+        curve: CladeMotion.editorial,
+        builder: (context, activeT, _) {
+          final iconColor = Color.lerp(warm.muted, warm.primary, activeT)!;
+          final labelColor = Color.lerp(warm.muted, warm.ink, activeT)!;
+          return Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 18, color: iconColor),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: TextStyle(
+                  color: labelColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.lerp(
+                    FontWeight.w400,
+                    FontWeight.w500,
+                    activeT,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _SlidingPillParentData extends ContainerBoxParentData<RenderBox> {}
+
+/// Lays out a horizontal row of tab widgets with child 0 acting as a sliding
+/// background pill interpolated directly across the measured tab bounds in a
+/// single layout pass (no post-frame jump, and smooth mid-flight retargeting).
+class _SlidingPillRow extends MultiChildRenderObjectWidget {
+  const _SlidingPillRow({
+    required this.fromIndex,
+    required this.toIndex,
+    required this.progress,
+    required this.transitionId,
+    this.spacing = 4,
+    this.expandItems = false,
+    required super.children,
+  });
+
+  final int fromIndex;
+  final int toIndex;
+  final double progress;
+  final int transitionId;
+  final double spacing;
+  final bool expandItems;
+
+  @override
+  _RenderSlidingPillRow createRenderObject(BuildContext context) {
+    return _RenderSlidingPillRow(
+      fromIndex: fromIndex,
+      toIndex: toIndex,
+      progress: progress,
+      transitionId: transitionId,
+      spacing: spacing,
+      expandItems: expandItems,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSlidingPillRow renderObject,
+  ) {
+    renderObject.updateConfig(
+      fromIndex: fromIndex,
+      toIndex: toIndex,
+      progress: progress,
+      transitionId: transitionId,
+      spacing: spacing,
+      expandItems: expandItems,
+    );
+  }
+}
+
+class _RenderSlidingPillRow extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _SlidingPillParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _SlidingPillParentData> {
+  _RenderSlidingPillRow({
+    required this._fromIndex,
+    required this._toIndex,
+    required this._progress,
+    required this._transitionId,
+    required this._spacing,
+    required this._expandItems,
+  });
+
+  int _fromIndex;
+  int _toIndex;
+  double _progress;
+  int _transitionId;
+  double _spacing;
+  bool _expandItems;
+
+  Rect? _currentPillRect;
+  Rect? _interruptedStartRect;
+
+  void updateConfig({
+    required int fromIndex,
+    required int toIndex,
+    required double progress,
+    required int transitionId,
+    required double spacing,
+    required bool expandItems,
+  }) {
+    var needsLayout = false;
+    if (transitionId != _transitionId) {
+      _interruptedStartRect =
+          (_progress < 1.0 && _currentPillRect != null) ? _currentPillRect : null;
+      _transitionId = transitionId;
+      needsLayout = true;
+    }
+    if (fromIndex != _fromIndex) {
+      _fromIndex = fromIndex;
+      needsLayout = true;
+    }
+    if (toIndex != _toIndex) {
+      _toIndex = toIndex;
+      needsLayout = true;
+    }
+    if (progress != _progress) {
+      _progress = progress;
+      if (_progress >= 1.0) {
+        _interruptedStartRect = null;
+      }
+      needsLayout = true;
+    }
+    if (spacing != _spacing) {
+      _spacing = spacing;
+      needsLayout = true;
+    }
+    if (expandItems != _expandItems) {
+      _expandItems = expandItems;
+      needsLayout = true;
+    }
+    if (needsLayout) {
+      markNeedsLayout();
+    }
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _SlidingPillParentData) {
+      child.parentData = _SlidingPillParentData();
+    }
+  }
+
+  List<RenderBox> _collectTabs() {
+    final pill = firstChild;
+    if (pill == null) return const [];
+    final tabs = <RenderBox>[];
+    var child = childAfter(pill);
+    while (child != null) {
+      tabs.add(child);
+      child = childAfter(child);
+    }
+    return tabs;
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    final tabs = _collectTabs();
+    if (tabs.isEmpty) return 0;
+    var total = _spacing * (tabs.length - 1);
+    for (final tab in tabs) {
+      total += tab.getMinIntrinsicWidth(height);
+    }
+    return total;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    final tabs = _collectTabs();
+    if (tabs.isEmpty) return 0;
+    var total = _spacing * (tabs.length - 1);
+    for (final tab in tabs) {
+      total += tab.getMaxIntrinsicWidth(height);
+    }
+    return total;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    final tabs = _collectTabs();
+    double maxH = 0;
+    for (final tab in tabs) {
+      final h = tab.getMinIntrinsicHeight(width);
+      if (h > maxH) maxH = h;
+    }
+    return maxH;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    final tabs = _collectTabs();
+    double maxH = 0;
+    for (final tab in tabs) {
+      final h = tab.getMaxIntrinsicHeight(width);
+      if (h > maxH) maxH = h;
+    }
+    return maxH;
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    for (final tab in _collectTabs()) {
+      final result = tab.getDistanceToActualBaseline(baseline);
+      if (result != null) {
+        final pd = tab.parentData! as _SlidingPillParentData;
+        return result + pd.offset.dy;
+      }
+    }
+    return null;
+  }
+
+  @override
+  void performLayout() {
+    final pill = firstChild;
+    if (pill == null) {
+      size = constraints.smallest;
+      return;
+    }
+
+    final tabs = _collectTabs();
+    if (tabs.isEmpty) {
+      pill.layout(BoxConstraints.tight(Size.zero));
+      size = constraints.smallest;
+      return;
+    }
+
+    final tabCount = tabs.length;
+    final totalSpacing = _spacing * (tabCount - 1);
+    final tabRects = <Rect>[];
+    double x = 0;
+    double maxHeight = 0;
+
+    if (_expandItems && constraints.hasBoundedWidth) {
+      final itemWidth = ((constraints.maxWidth - totalSpacing) / tabCount)
+          .clamp(0.0, double.infinity);
+      final itemConstraints = BoxConstraints(
+        minWidth: itemWidth,
+        maxWidth: itemWidth,
+        minHeight: constraints.minHeight,
+        maxHeight: constraints.maxHeight,
+      );
+      for (final tab in tabs) {
+        tab.layout(itemConstraints, parentUsesSize: true);
+        if (tab.size.height > maxHeight) maxHeight = tab.size.height;
+      }
+      final rowHeight = constraints.constrainHeight(maxHeight);
+      for (var i = 0; i < tabCount; i++) {
+        final tab = tabs[i];
+        final y = (rowHeight - tab.size.height) / 2;
+        (tab.parentData! as _SlidingPillParentData).offset = Offset(x, y);
+        tabRects.add(Rect.fromLTWH(x, y, tab.size.width, tab.size.height));
+        x += tab.size.width + (i < tabCount - 1 ? _spacing : 0);
+      }
+      size = constraints.constrain(Size(constraints.maxWidth, rowHeight));
+    } else {
+      final loose = constraints.loosen();
+      for (final tab in tabs) {
+        tab.layout(loose, parentUsesSize: true);
+        if (tab.size.height > maxHeight) maxHeight = tab.size.height;
+      }
+      final rowHeight = constraints.constrainHeight(maxHeight);
+      for (var i = 0; i < tabCount; i++) {
+        final tab = tabs[i];
+        final y = (rowHeight - tab.size.height) / 2;
+        (tab.parentData! as _SlidingPillParentData).offset = Offset(x, y);
+        tabRects.add(Rect.fromLTWH(x, y, tab.size.width, tab.size.height));
+        x += tab.size.width + (i < tabCount - 1 ? _spacing : 0);
+      }
+      size = constraints.constrain(Size(x, rowHeight));
+    }
+
+    final safeFrom = _fromIndex.clamp(0, tabCount - 1);
+    final safeTo = _toIndex.clamp(0, tabCount - 1);
+    final targetRect = tabRects[safeTo];
+    final sourceRect = _interruptedStartRect ?? tabRects[safeFrom];
+    final pillRect = _progress >= 1.0
+        ? targetRect
+        : Rect.lerp(sourceRect, targetRect, _progress)!;
+
+    _currentPillRect = pillRect;
+    pill.layout(BoxConstraints.tight(pillRect.size));
+    (pill.parentData! as _SlidingPillParentData).offset = pillRect.topLeft;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    defaultPaint(context, offset);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    return defaultHitTestChildren(result, position: position);
   }
 }
 
@@ -1472,16 +1972,24 @@ class _MastSearchButtonState extends State<_MastSearchButton> {
       onExit: (_) => setState(() => _hovered = false),
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
           duration: CladeMotion.fast,
-          height: 32,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: _hovered ? warm.surfaceSoft : warm.inputBg,
-            borderRadius: BorderRadius.circular(CladeRadius.control),
-            border: Border.all(color: warm.hairline),
-          ),
+          curve: CladeMotion.editorial,
+          builder: (context, hoverT, child) {
+            return Container(
+              height: 32,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: Color.lerp(warm.inputBg, warm.surfaceSoft, hoverT)!,
+                borderRadius: BorderRadius.circular(CladeRadius.control),
+                border: Border.all(color: warm.hairline),
+              ),
+              child: child,
+            );
+          },
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
