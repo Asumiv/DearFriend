@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 1.5.5
+
+### 中文更新日志
+- **界面流畅度与交互细节全面优化**：主界面页签切换升级为懒加载保活机制（`_WorkspaceTabDeck` + `RepaintBoundary` + 隐藏页动效与主题冻结），消除在对话、朋友、记忆与设置间反复切换时的重建掉帧；收缩 `CladeBackdrop` 重绘边界与山水采样开销，并将全仓主题色过渡统一迁为单层 `TweenAnimationBuilder`，亮暗换肤更跟手；修复记忆页末行圆角与多色边框冲突导致最后一条记忆内容消失的问题；将记忆页与朋友页滚动条对齐至页面最右侧并各自绑定独立 `ScrollController`。
+- **流式、图片、加解密与数据库性能优化（SQLite v8）**：流式回复拆分为 32ms 节流局部刷新，上滑看历史不再抢占滚动；云同步 PBKDF2/AES-GCM、大体积 Gzip 与大图 Base64 编码下沉至后台 Isolate 并支持 3 路小并发上传，记忆列表改为懒加载并消除图片同步磁盘探测；SQLite 无损升级至 v8，开启 WAL 模式、部分索引与批量事务写入。
+- **并发可靠性、安全与云同步/IM 加固**：修复流式中断连接未中止、清会话与后台记忆提取竞态、云同步并发覆写与 E2EE 切换丢图问题，支持自定义头像跨设备同步与 `snapshotSha256` 完整性校验，新增孤儿图片/头像回收；加固 OneDrive/WebDAV 安全校验、异常凭据脱敏、API 协议与数值边界校验，以及外部 IM 白名单、心跳 ACK 与重连防泄漏机制；同步全面更新中英文 `README.md` / `README.en.md` 使用文档。
+
+### English Release Notes
+- **Smoother Tab Switching & UI Fixes**: Replaced destructive tab switching with a lazy kept-alive `_WorkspaceTabDeck` (`RepaintBoundary` caching plus offstage ticker/theme freezing) to eliminate rebuild jank across Chat, Friends, Memory, and Settings; narrowed `CladeBackdrop` repaint regions and migrated theme-colored transitions to single-layer `TweenAnimationBuilder` for lockstep light/dark theme switching; fixed a rounded non-uniform border error that hid the last memory row's content; aligned Memory and Friends scrollbars to the far right edge with dedicated `ScrollController`s.
+- **Core Performance & SQLite v8 Upgrade**: Isolated streaming replies into a 32ms-throttled `ValueNotifier` (preserving scroll position when reading older history), offloaded PBKDF2/AES-GCM encryption, large Gzip compression, and image Base64 encoding to background Isolates with 3-way concurrent media uploads, converted the Memory list to lazy `SliverList.builder`, eliminated sync image disk probes, and upgraded SQLite losslessly to v8 with WAL mode, partial indexes, and batched writes.
+- **Reliability, Security, Cloud Sync & IM Hardening**: Fixed stream cancellation abort, concurrent clear-chat/memory races, cloud sync write races, and E2EE merge image drops; added cross-device custom avatar sync, `snapshotSha256` verification, orphan media/avatar pruning, stronger OneDrive/WebDAV validation and credential redaction, API scheme/bounds validation, and hardened IM whitelist/heartbeat/reconnect handling; updated bilingual `README.md` and `README.en.md` guides.
+
 ## 1.5.0
 
 ### 中文更新日志
