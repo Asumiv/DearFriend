@@ -521,6 +521,48 @@ class _HomeScreenState extends State<HomeScreen> {
     final showWindowsControls = DesktopWindowService.isWindowsDesktop;
     final reserveMacTrafficLights = DesktopWindowService.isMacOSDesktop;
 
+    final wordmarkText = Text(
+      'DearFriend',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: CladeFonts.serif(
+        context,
+        size: isCompactMast ? 18.5 : 21,
+        letterSpacing: -0.45,
+        color: warm.ink,
+      ),
+    );
+    final wordmark = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: isCompactMast ? 22 : 24,
+              height: isCompactMast ? 22 : 24,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6.5),
+                border: Border.all(
+                  color: warm.hairline,
+                  width: 0.6,
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Image.asset(
+                'assets/icon/app_icon.png',
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.high,
+              ),
+            ),
+            const SizedBox(width: 9),
+            if (isCompactMast) Flexible(child: wordmarkText) else wordmarkText,
+          ],
+        ),
+      ),
+    );
+
     return DesktopWindowDragBar(
       child: Container(
         height: 52,
@@ -545,52 +587,17 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(width: 8),
             ],
-            // Serif wordmark
-            Flexible(
-              flex: isCompactMast ? 1 : 0,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: isCompactMast ? 22 : 24,
-                        height: isCompactMast ? 22 : 24,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(6.5),
-                          border: Border.all(
-                            color: warm.hairline,
-                            width: 0.6,
-                          ),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: Image.asset(
-                          'assets/icon/app_icon.png',
-                          fit: BoxFit.cover,
-                          filterQuality: FilterQuality.high,
-                        ),
-                      ),
-                      const SizedBox(width: 9),
-                      Flexible(
-                        child: Text(
-                          'DearFriend',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: CladeFonts.serif(
-                            context,
-                            size: isCompactMast ? 18.5 : 21,
-                            letterSpacing: -0.45,
-                            color: warm.ink,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+            // Serif wordmark: in compact mode, give it the full middle flex
+            // slot instead of splitting width 50/50 with a trailing Spacer.
+            if (isCompactMast)
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: wordmark,
                 ),
-              ),
-            ),
+              )
+            else
+              wordmark,
             if (!isCompactMast) ...[
               const SizedBox(width: 24),
               _MastNavItem(
@@ -615,7 +622,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const Spacer(),
             ] else
-              const Spacer(),
+              const SizedBox(width: 8),
 
             // Right .mast-tools
             if (!isCompactMast) ...[

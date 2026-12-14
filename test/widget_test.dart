@@ -17,6 +17,8 @@ import 'package:dear_friend/services/openai_chat_service.dart';
 import 'package:dear_friend/services/pacing_engine.dart';
 import 'package:dear_friend/services/prompt_builder.dart';
 import 'package:dear_friend/ui/screens/home_screen.dart';
+import 'package:dear_friend/ui/widgets/message_bubble.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -1173,6 +1175,142 @@ void main() {
         await tester.pump();
         state.dispose();
         await tester.runAsync(() => dbHelper.close());
+      },
+    );
+
+    testWidgets(
+      'displays full DearFriend masthead title without truncation on mobile',
+      variant: TargetPlatformVariant.mobile(),
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        DatabaseHelper.ensurePlatformInitialized();
+        late DatabaseHelper dbHelper;
+        late AppState state;
+
+        await tester.runAsync(() async {
+          dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+          final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+          state = AppState(
+            store: store,
+            chatService: OpenAiChatService(),
+          );
+          await state.initialize();
+        });
+
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider.value(
+            value: state,
+            child: MaterialApp(
+              theme: AppTheme.build(Brightness.light),
+              home: const HomeScreen(),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(tester.takeException(), isNull);
+        final wordmarkFinder = find.text('DearFriend');
+        expect(wordmarkFinder, findsOneWidget);
+
+        // Even under flutter_test's wide Ahem font (~181px), 390px mobile masthead
+        // must give DearFriend the full middle slot with zero ellipsis truncation.
+        final paragraph = tester.renderObject<RenderParagraph>(
+          find.descendant(
+            of: wordmarkFinder,
+            matching: find.byType(RichText),
+          ),
+        );
+        expect(paragraph.didExceedMaxLines, isFalse);
+
+        // On a 360px narrow screen, DearFriend still receives >150px for text
+        // (well above real serif glyph width, not split 50/50 with a Spacer).
+        tester.view.physicalSize = const Size(360, 800);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.takeException(), isNull);
+        final narrowWidth = tester.getSize(wordmarkFinder).width;
+        expect(narrowWidth, greaterThan(150));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        state.dispose();
+        await tester.runAsync(() => dbHelper.close());
+      },
+    );
+
+    testWidgets(
+      'selecting assistant markdown and user chat text on mobile shows toolbar without ErrorWidget overlay',
+      variant: TargetPlatformVariant.mobile(),
+      (tester) async {
+        final now = DateTime(2026, 12, 14, 11, 57);
+        final persona = Persona(
+          id: 'p_fish',
+          name: '大肥鱼',
+          tagline: '',
+          systemPrompt: '测试角色',
+          greeting: '',
+          createdAt: now,
+          updatedAt: now,
+        );
+        final assistantMsg = ChatMessage(
+          id: 'm_a1',
+          personaId: persona.id,
+          role: MessageRole.assistant,
+          content: '今天过得怎么样？要是没什么正事，陪肥鱼随便聊两句也行。',
+          createdAt: now,
+        );
+        final userMsg = ChatMessage(
+          id: 'm_u1',
+          personaId: persona.id,
+          role: MessageRole.user,
+          content: '刚忙完手头的事情，来聊两句。',
+          createdAt: now,
+        );
+
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          AppL10nScope(
+            l10n: AppL10n.of(AppLanguage.zhHans),
+            child: MaterialApp(
+              theme: AppTheme.build(Brightness.light),
+              home: Scaffold(
+                body: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    MessageBubble(message: assistantMsg, persona: persona),
+                    MessageBubble(message: userMsg, persona: persona),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Long-press assistant markdown text to trigger selection & context menu
+        final assistantTextFinder = find.textContaining('今天过得怎么样');
+        expect(assistantTextFinder, findsOneWidget);
+        await tester.longPress(assistantTextFinder);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(ErrorWidget), findsNothing);
+        expect(find.byType(AdaptiveTextSelectionToolbar), findsOneWidget);
+
+        // Long-press user SelectableText bubble as well
+        final userTextFinder = find.textContaining('刚忙完手头的事情');
+        expect(userTextFinder, findsOneWidget);
+        await tester.longPress(userTextFinder);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(ErrorWidget), findsNothing);
       },
     );
   });

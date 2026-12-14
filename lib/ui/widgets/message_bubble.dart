@@ -294,10 +294,17 @@ class _MessageBubbleState extends State<MessageBubble> {
                       ),
                     ],
                   )
-                : MarkdownBody(
-                    data: widget.message.content,
-                    selectable: true,
-                    styleSheet: _markdownStyle(context),
+                // Use material_ui's SelectionArea instead of MarkdownBody(selectable: true):
+                // flutter_markdown_plus imports legacy package:flutter/material.dart, whose
+                // SelectableText context menu fails to find legacy MaterialLocalizations
+                // inside a material_ui MaterialApp (rendering a full-screen ErrorWidget in
+                // release builds) and falls back to default purple selection handles.
+                : SelectionArea(
+                    child: MarkdownBody(
+                      data: widget.message.content,
+                      selectable: false,
+                      styleSheet: _markdownStyle(context),
+                    ),
                   ),
           ),
           _buildHoverActions(context, alignEnd: false),
