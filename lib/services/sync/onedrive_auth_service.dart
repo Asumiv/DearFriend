@@ -452,9 +452,10 @@ class OneDriveAuthService {
 
     final deviceCode = (decoded['device_code'] as String? ?? '').trim();
     final userCode = (decoded['user_code'] as String? ?? '').trim();
-    final verificationUri =
+    final rawVerificationUri =
         (decoded['verification_uri'] as String? ?? 'https://microsoft.com/devicelogin')
             .trim();
+    final verificationUri = _sanitizeMicrosoftVerificationUri(rawVerificationUri);
     final expiresIn = (decoded['expires_in'] as num?)?.toInt() ?? 900;
     final interval = (decoded['interval'] as num?)?.toInt() ?? 5;
     final message = (decoded['message'] as String? ?? '').trim();
@@ -716,18 +717,37 @@ class OneDriveAuthService {
     return '$bytes B';
   }
 
+  static String _sanitizeMicrosoftVerificationUri(String raw) {
+    const fallback = 'https://microsoft.com/devicelogin';
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.scheme.toLowerCase() != 'https') {
+      return fallback;
+    }
+    final host = uri.host.toLowerCase();
+    final allowed = host == 'microsoft.com' ||
+        host.endsWith('.microsoft.com') ||
+        host == 'microsoftonline.com' ||
+        host.endsWith('.microsoftonline.com') ||
+        host == 'live.com' ||
+        host.endsWith('.live.com');
+    return allowed ? uri.toString() : fallback;
+  }
+
   static String _buildCallbackHtml({
     required bool success,
     required String title,
     required String subtitle,
   }) {
+    const escape = HtmlEscape();
+    final safeTitle = escape.convert(title);
+    final safeSubtitle = escape.convert(subtitle);
     final accent = success ? '#5E7C63' : '#B84A39';
     return '''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>DearFriend · $title</title>
+<title>DearFriend · $safeTitle</title>
 <style>
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:#F6F3EC; color:#23211E; display:flex; align-items:center; justify-content:center; min-height:100vh; }
   .card { background:#FFFFFF; border:1px solid #E6E0D4; border-radius:16px; padding:28px 32px; max-width:420px; box-shadow:0 10px 30px rgba(35,33,30,0.06); text-align:center; }
@@ -737,8 +757,8 @@ class OneDriveAuthService {
 </head>
 <body>
   <div class="card">
-    <h1>$title</h1>
-    <p>$subtitle</p>
+    <h1>$safeTitle</h1>
+    <p>$safeSubtitle</p>
   </div>
 </body>
 </html>''';

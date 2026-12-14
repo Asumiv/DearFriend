@@ -191,9 +191,10 @@ class OneDriveTransport implements CloudSyncTransport {
 
     http.Response contentResp;
     if (downloadUrl != null && downloadUrl.isNotEmpty) {
+      final downloadUri = _validateHttpsUri(downloadUrl, 'OneDrive 下载地址');
       try {
         contentResp = await _client
-            .get(Uri.parse(downloadUrl))
+            .get(downloadUri)
             .timeout(requestTimeout);
       } on TimeoutException {
         throw const CloudSyncTransportException('下载 OneDrive 文件超时');
@@ -322,6 +323,7 @@ class OneDriveTransport implements CloudSyncTransport {
     if (uploadUrl.isEmpty) {
       throw const CloudSyncTransportException('OneDrive 未返回有效的分片上传地址');
     }
+    final uploadUri = _validateHttpsUri(uploadUrl, 'OneDrive 分片上传地址');
 
     final total = bytes.length;
     var offset = 0;
@@ -331,13 +333,13 @@ class OneDriveTransport implements CloudSyncTransport {
       final end = (offset + _uploadChunkSizeBytes > total)
           ? total
           : offset + _uploadChunkSizeBytes;
-      final chunk = bytes.sublist(offset, end);
+      final chunk = Uint8List.sublistView(bytes, offset, end);
 
       http.Response chunkResp;
       try {
         chunkResp = await _client
             .put(
-              Uri.parse(uploadUrl),
+              uploadUri,
               headers: {
                 'Content-Length': '${chunk.length}',
                 'Content-Range': 'bytes $offset-${end - 1}/$total',
@@ -404,8 +406,13 @@ class OneDriveTransport implements CloudSyncTransport {
           '/children?\$select=name,size,eTag,lastModifiedDateTime,folder&\$top=200',
     );
     final entries = <RemoteFileEntry>[];
+    const maxListPages = 100;
+    var pageCount = 0;
 
     while (nextUri != null) {
+      if (++pageCount > maxListPages) {
+        throw const CloudSyncTransportException('OneDrive 目录分页次数超限，已中止读取');
+      }
       final currentUri = nextUri;
       final resp = await _authorizedRequest(
         (token) => _client.get(
@@ -455,11 +462,31 @@ class OneDriveTransport implements CloudSyncTransport {
 
       final nextLink = (decoded['@odata.nextLink'] as String?)?.trim();
       nextUri = (nextLink != null && nextLink.isNotEmpty)
-          ? Uri.tryParse(nextLink)
+          ? _validateGraphNextLink(nextLink)
           : null;
     }
 
     return entries;
+  }
+
+  static Uri _validateHttpsUri(String raw, String label) {
+    final uri = Uri.tryParse(raw);
+    if (uri == null ||
+        uri.scheme.toLowerCase() != 'https' ||
+        uri.host.isEmpty) {
+      throw CloudSyncTransportException('$label 不安全或格式无效（仅允许 HTTPS）');
+    }
+    return uri;
+  }
+
+  static Uri _validateGraphNextLink(String raw) {
+    final uri = _validateHttpsUri(raw, 'OneDrive 分页地址');
+    if (uri.host.toLowerCase() != 'graph.microsoft.com') {
+      throw const CloudSyncTransportException(
+        'OneDrive 分页地址指向非受信域名，已拒绝发送访问令牌',
+      );
+    }
+    return uri;
   }
 
   static Map<String, dynamic> _decodeJsonMap(List<int> bytes) {

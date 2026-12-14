@@ -440,6 +440,7 @@ class _BackdropPainter extends CustomPainter {
   bool shouldRepaint(covariant _BackdropPainter oldDelegate) {
     return oldDelegate.kind != kind ||
         oldDelegate.color != color ||
+        oldDelegate.canvasColor != canvasColor ||
         oldDelegate.enter != enter ||
         oldDelegate.ambient != ambient ||
         oldDelegate.gearUnitOverride != gearUnitOverride;

@@ -95,7 +95,14 @@ class AppState extends ChangeNotifier {
           imageStore: _imageStore,
           onStateChanged: _safeNotifyListeners,
           onLocalDataUpdated: _handleCloudSyncAppliedLocally,
-          isBusyGenerating: () => _isGenerating || _isPacingBubbles,
+          isBusyGenerating: () =>
+              _isGenerating ||
+              _isPacingBubbles ||
+              isWaitingDebounce ||
+              _extractingPersonaIds.isNotEmpty ||
+              _compressingPersonaIds.isNotEmpty ||
+              _runningProactivePersonaIds.isNotEmpty ||
+              _imReplyQueues.isNotEmpty,
           clock: clock,
         );
     _ownsCloudSync = cloudSyncCoordinator == null;
@@ -197,7 +204,18 @@ class AppState extends ChangeNotifier {
   String? _generatingGroupId;
   List<String> _pendingPacingSegments = <String>[];
   StreamSubscription<String>? _streamSub;
+  Completer<void>? _streamDoneCompleter;
+  Completer<void>? _activeRequestAbort;
   Completer<void>? _skipPacingCompleter;
+  final Map<String, int> _personaConversationEpoch = <String, int>{};
+
+  int _conversationEpochFor(String personaId) =>
+      _personaConversationEpoch[personaId] ?? 0;
+
+  void _bumpConversationEpoch(String personaId) {
+    _personaConversationEpoch[personaId] =
+        (_personaConversationEpoch[personaId] ?? 0) + 1;
+  }
 
   // Consecutive user message debounce state (in-app & external IM)
   Timer? _debounceTimer;
@@ -1110,6 +1128,7 @@ class AppState extends ChangeNotifier {
   Future<void> clearCurrentConversation() async {
     final persona = activePersona;
     if (persona == null) return;
+    _bumpConversationEpoch(persona.id);
     _cancelInAppDebounce();
     _cancelImDebouncesWhere((entry) => entry.binding.personaId == persona.id);
     await _flushAndStopGeneration(savePartial: false, recordTurn: false);
@@ -1136,8 +1155,10 @@ class AppState extends ChangeNotifier {
       );
     }
     _personas = await _store.getPersonas();
-    _messages = await _store.getMessages(latest.id);
-    _contextSummaries = [];
+    if (_activePersonaId == latest.id) {
+      _messages = await _store.getMessages(latest.id);
+      _contextSummaries = [];
+    }
     _safeNotifyListeners();
   }
 
@@ -1162,8 +1183,16 @@ class AppState extends ChangeNotifier {
     final partialStream = _streamingContent.trim();
 
     _generationToken++;
+    if (_activeRequestAbort != null && !_activeRequestAbort!.isCompleted) {
+      _activeRequestAbort!.complete();
+    }
+    _activeRequestAbort = null;
     _streamSub?.cancel();
     _streamSub = null;
+    if (_streamDoneCompleter != null && !_streamDoneCompleter!.isCompleted) {
+      _streamDoneCompleter!.complete();
+    }
+    _streamDoneCompleter = null;
     if (_skipPacingCompleter != null && !_skipPacingCompleter!.isCompleted) {
       _skipPacingCompleter!.complete();
     }
@@ -1292,10 +1321,13 @@ class AppState extends ChangeNotifier {
     Future<void> executeRequest(
       List<Map<String, dynamic>> requestPayload,
     ) async {
+      final requestAbort = Completer<void>();
+      _activeRequestAbort = requestAbort;
       if (latestPersona.humanizedPacing) {
         final fullText = await _chatService.completeChat(
           provider: provider,
           messages: requestPayload,
+          abortTrigger: requestAbort.future,
         );
         if (token != _generationToken || _disposed) return;
 
@@ -1343,9 +1375,14 @@ class AppState extends ChangeNotifier {
       } else {
         final buffer = StringBuffer();
         final streamDone = Completer<void>();
+        _streamDoneCompleter = streamDone;
 
         _streamSub = _chatService
-            .streamChatCompletion(provider: provider, messages: requestPayload)
+            .streamChatCompletion(
+              provider: provider,
+              messages: requestPayload,
+              abortTrigger: requestAbort.future,
+            )
             .listen(
           (chunk) {
             if (token != _generationToken || _disposed) return;
@@ -1362,7 +1399,13 @@ class AppState extends ChangeNotifier {
           cancelOnError: true,
         );
 
-        await streamDone.future;
+        try {
+          await streamDone.future;
+        } finally {
+          if (identical(_streamDoneCompleter, streamDone)) {
+            _streamDoneCompleter = null;
+          }
+        }
         if (token != _generationToken || _disposed) return;
 
         final finalText = buffer.toString().trim();
@@ -1439,6 +1482,8 @@ class AppState extends ChangeNotifier {
 
   void _finishGeneration() {
     _streamSub = null;
+    _streamDoneCompleter = null;
+    _activeRequestAbort = null;
     _skipPacingCompleter = null;
     _generatingPersonaId = null;
     _generatingGroupId = null;
@@ -1518,6 +1563,7 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
 
     try {
+      final startEpoch = _conversationEpochFor(personaId);
       final existingMemories = await _store.getMemories(personaId);
       final recentMessages = await _store.getMessages(personaId);
       final capturedTurns = persona.turnsSinceMemoryExtract;
@@ -1529,12 +1575,17 @@ class AppState extends ChangeNotifier {
         recentMessages: recentMessages,
       );
 
-      if (_disposed) return 0;
+      if (_disposed || _conversationEpochFor(personaId) != startEpoch) {
+        return 0;
+      }
 
       // Verify the persona still exists before writing to avoid FK failures if
       // the user deleted it while extraction was in flight.
       final latestPersona = await _store.getPersona(personaId);
-      if (latestPersona == null) return 0;
+      if (latestPersona == null ||
+          _conversationEpochFor(personaId) != startEpoch) {
+        return 0;
+      }
 
       for (final mem in result.newMemories) {
         await _store.upsertMemory(mem);
@@ -1624,6 +1675,7 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
 
     try {
+      final startEpoch = _conversationEpochFor(personaId);
       final allMessages = await _store.getMessages(personaId);
       final existingSummaries = await _store.getContextSummaries(personaId);
       final existingMemories = await _store.getMemories(personaId);
@@ -1680,12 +1732,17 @@ class AppState extends ChangeNotifier {
         extractMemories: _autoMemoryEnabled && !emergency,
       );
 
-      if (_disposed) return emptyOutcome;
+      if (_disposed || _conversationEpochFor(personaId) != startEpoch) {
+        return emptyOutcome;
+      }
       final summaryText = result.summary.trim();
       if (summaryText.isEmpty) return emptyOutcome;
 
       final latestPersona = await _store.getPersona(personaId);
-      if (latestPersona == null) return emptyOutcome;
+      if (latestPersona == null ||
+          _conversationEpochFor(personaId) != startEpoch) {
+        return emptyOutcome;
+      }
 
       final firstMsg = batchMessages.first;
       final lastMsg = batchMessages.last;
@@ -1719,7 +1776,9 @@ class AppState extends ChangeNotifier {
       // Level-2 hierarchical archive merge when summary chunks pile up.
       var archived = false;
       final freshChunks = await _store.getContextSummaries(personaId);
-      if (freshChunks.length > maxSummaryChunksBeforeArchive && !_disposed) {
+      if (freshChunks.length > maxSummaryChunksBeforeArchive &&
+          !_disposed &&
+          _conversationEpochFor(personaId) == startEpoch) {
         try {
           final oldest = freshChunks.take(archiveMergeBatchSize).toList();
           final merged = await _contextCompressor.archiveChunks(
@@ -1727,7 +1786,7 @@ class AppState extends ChangeNotifier {
             persona: updatedPersona,
             chunksToMerge: oldest,
           );
-          if (!_disposed) {
+          if (!_disposed && _conversationEpochFor(personaId) == startEpoch) {
             await _store.replaceContextSummaries(
               deleteIds: oldest.map((e) => e.id).toList(),
               mergedChunk: merged,
@@ -1798,18 +1857,23 @@ class AppState extends ChangeNotifier {
       }
       _personas = await _store.getPersonas();
     }
-    _contextSummaries = remaining;
+    if (_activePersonaId == personaId) {
+      _contextSummaries = remaining;
+    }
     _safeNotifyListeners();
   }
 
   Future<void> resetContextCompression() async {
     final persona = activePersona;
     if (persona == null) return;
+    _bumpConversationEpoch(persona.id);
     await _store.clearContextSummaries(persona.id);
     final latest = await _store.getPersona(persona.id) ?? persona;
     await _store.upsertPersona(latest.copyWith(clearCompressionWatermark: true));
     _personas = await _store.getPersonas();
-    _contextSummaries = [];
+    if (_activePersonaId == persona.id) {
+      _contextSummaries = [];
+    }
     _safeNotifyListeners();
   }
 
@@ -1981,12 +2045,17 @@ class AppState extends ChangeNotifier {
     Future<void> Function() task,
   ) {
     final prev = _imReplyQueues[personaId] ?? Future<void>.value();
-    final next = prev.then((_) async {
+    late final Future<void> next;
+    next = prev.then((_) async {
       if (_disposed) return;
       try {
         await task();
       } catch (_) {
         // Errors are already surfaced safely inside _processIncomingImReply.
+      }
+    }).whenComplete(() {
+      if (identical(_imReplyQueues[personaId], next)) {
+        _imReplyQueues.remove(personaId);
       }
     });
     _imReplyQueues[personaId] = next;
@@ -2102,10 +2171,13 @@ class AppState extends ChangeNotifier {
       return;
     }
 
-    await _processIncomingImReply(
-      binding: binding,
-      adapter: adapter,
-      message: message,
+    await _enqueueImReply(
+      binding.personaId,
+      () => _processIncomingImReply(
+        binding: binding,
+        adapter: adapter,
+        message: message,
+      ),
     );
   }
 
@@ -2712,8 +2784,16 @@ class AppState extends ChangeNotifier {
     }
     _store.onDataMutated = null;
     _generationToken++;
+    if (_activeRequestAbort != null && !_activeRequestAbort!.isCompleted) {
+      _activeRequestAbort!.complete();
+    }
+    _activeRequestAbort = null;
     _streamSub?.cancel();
     _streamSub = null;
+    if (_streamDoneCompleter != null && !_streamDoneCompleter!.isCompleted) {
+      _streamDoneCompleter!.complete();
+    }
+    _streamDoneCompleter = null;
     if (_skipPacingCompleter != null && !_skipPacingCompleter!.isCompleted) {
       _skipPacingCompleter!.complete();
     }

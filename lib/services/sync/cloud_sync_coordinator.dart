@@ -93,6 +93,9 @@ class CloudSyncCoordinator {
   CloudSyncOutcome? _lastOutcome;
   Timer? _autoSyncTimer;
   Future<CloudSyncOutcome>? _inFlightSync;
+  bool _inFlightForcePush = false;
+  bool _inFlightIsRestore = false;
+  int _localMutationEpoch = 0;
   bool _disposed = false;
 
   CloudSyncConfig get config => _config;
@@ -199,6 +202,7 @@ class CloudSyncCoordinator {
   /// Marks that local user data has changed since the last completed sync.
   void markLocalDirty() {
     if (_disposed) return;
+    _localMutationEpoch++;
     if (!_config.hasLocalChanges) {
       _config = _config.copyWith(hasLocalChanges: true);
       unawaited(_persistLocalDirty(true));
@@ -479,24 +483,58 @@ class CloudSyncCoordinator {
     }
   }
 
-  /// Executes one cloud sync cycle. Coalesces concurrent requests safely.
+  /// Executes one cloud sync cycle. Coalesces concurrent requests safely while
+  /// preserving each caller's [silent] error semantics and [forcePush] intent.
   Future<CloudSyncOutcome> syncNow({
     bool silent = false,
     bool forcePush = false,
-  }) {
+  }) async {
     final existing = _inFlightSync;
     if (existing != null) {
-      return existing;
+      if ((forcePush && !_inFlightForcePush) || _inFlightIsRestore) {
+        try {
+          await existing;
+        } catch (_) {
+          // Proceed to execute the follow-up caller's requested sync.
+        }
+        return syncNow(silent: silent, forcePush: forcePush);
+      }
+      try {
+        return await existing;
+      } catch (_) {
+        if (!silent) rethrow;
+        return CloudSyncOutcome(
+          action: CloudSyncAction.upToDate,
+          revision: _config.lastSyncedRevision,
+          syncedAt: _config.lastSyncedAt ?? clock(),
+        );
+      }
     }
 
     final future = _runSync(silent: silent, forcePush: forcePush);
     _inFlightSync = future;
-    future.whenComplete(() {
-      if (identical(_inFlightSync, future)) {
-        _inFlightSync = null;
-      }
-    });
-    return future;
+    _inFlightForcePush = forcePush;
+    _inFlightIsRestore = false;
+    unawaited(
+      future.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+        if (identical(_inFlightSync, future)) {
+          _inFlightSync = null;
+          _inFlightForcePush = false;
+          _inFlightIsRestore = false;
+        }
+      }),
+    );
+
+    try {
+      return await future;
+    } catch (_) {
+      if (!silent) rethrow;
+      return CloudSyncOutcome(
+        action: CloudSyncAction.upToDate,
+        revision: _config.lastSyncedRevision,
+        syncedAt: _config.lastSyncedAt ?? clock(),
+      );
+    }
   }
 
   Future<CloudSyncOutcome> _runSync({
@@ -517,6 +555,7 @@ class CloudSyncCoordinator {
     _notify();
 
     CloudSyncTransport? transport;
+    final startMutationEpoch = _localMutationEpoch;
     try {
       transport = await _createActiveTransport();
       final passphrase = await _secretStore.read(_secretE2eePassphraseKey);
@@ -525,14 +564,16 @@ class CloudSyncCoordinator {
         config: _config,
         e2eePassphrase: passphrase,
         forcePush: forcePush,
+        readLocalMutationEpoch: () => _localMutationEpoch,
       );
 
+      final mutatedDuringSync = _localMutationEpoch != startMutationEpoch;
       _config = _config.copyWith(
         lastSyncedRevision: outcome.revision,
         lastSyncedAt: outcome.syncedAt,
         lastRemoteEtag: outcome.remoteEtag,
         lastSnapshotHash: outcome.snapshotHash,
-        hasLocalChanges: false,
+        hasLocalChanges: mutatedDuringSync,
       );
       _lastOutcome = outcome;
       _lastError = null;
@@ -541,16 +582,14 @@ class CloudSyncCoordinator {
       if (outcome.dataChangedLocally && onLocalDataUpdated != null) {
         await onLocalDataUpdated!();
       }
+      if (mutatedDuringSync) {
+        scheduleAutoSyncAfterTurn();
+      }
       return outcome;
     } catch (e) {
       final safeMsg = CloudSyncTransport.redactError(e);
       _lastError = safeMsg;
-      if (!silent) rethrow;
-      return CloudSyncOutcome(
-        action: CloudSyncAction.upToDate,
-        revision: _config.lastSyncedRevision,
-        syncedAt: _config.lastSyncedAt ?? clock(),
-      );
+      rethrow;
     } finally {
       if (transport != null) {
         _disposeTransport(transport);
@@ -572,6 +611,33 @@ class CloudSyncCoordinator {
   Future<CloudSyncOutcome> restoreHistorySnapshot(
     String historyRelativePath,
   ) async {
+    while (_inFlightSync != null) {
+      try {
+        await _inFlightSync;
+      } catch (_) {
+        // Ignore prior sync failure before running user-initiated restore.
+      }
+    }
+
+    final future = _runRestoreHistorySnapshot(historyRelativePath);
+    _inFlightSync = future;
+    _inFlightForcePush = true;
+    _inFlightIsRestore = true;
+    unawaited(
+      future.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+        if (identical(_inFlightSync, future)) {
+          _inFlightSync = null;
+          _inFlightForcePush = false;
+          _inFlightIsRestore = false;
+        }
+      }),
+    );
+    return future;
+  }
+
+  Future<CloudSyncOutcome> _runRestoreHistorySnapshot(
+    String historyRelativePath,
+  ) async {
     _autoSyncTimer?.cancel();
     _autoSyncTimer = null;
 
@@ -580,6 +646,7 @@ class CloudSyncCoordinator {
     _notify();
 
     CloudSyncTransport? transport;
+    final startMutationEpoch = _localMutationEpoch;
     try {
       transport = await _createActiveTransport();
       final passphrase = await _secretStore.read(_secretE2eePassphraseKey);
@@ -590,12 +657,13 @@ class CloudSyncCoordinator {
         e2eePassphrase: passphrase,
       );
 
+      final mutatedDuringRestore = _localMutationEpoch != startMutationEpoch;
       _config = _config.copyWith(
         lastSyncedRevision: outcome.revision,
         lastSyncedAt: outcome.syncedAt,
         lastRemoteEtag: outcome.remoteEtag,
         lastSnapshotHash: outcome.snapshotHash,
-        hasLocalChanges: false,
+        hasLocalChanges: mutatedDuringRestore,
       );
       _lastOutcome = outcome;
       _lastError = null;

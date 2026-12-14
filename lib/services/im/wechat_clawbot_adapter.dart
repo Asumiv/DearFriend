@@ -503,9 +503,6 @@ class WechatClawBotAdapter implements ImChannelAdapter {
     if (_dedup.checkAndRemember(dedupKey)) return;
 
     final contextToken = (msg['context_token'] ?? '').toString().trim();
-    if (contextToken.isNotEmpty) {
-      _contextTokens[fromUserId] = contextToken;
-    }
 
     final now = DateTime.now();
     _emitStatus(
@@ -515,12 +512,16 @@ class WechatClawBotAdapter implements ImChannelAdapter {
       ),
     );
 
-    if (text.isEmpty) return;
-
     final allowed = _binding.allowedSenderIds;
     if (allowed.isNotEmpty && !allowed.contains(fromUserId)) {
       return;
     }
+
+    if (contextToken.isNotEmpty) {
+      _contextTokens[fromUserId] = contextToken;
+    }
+
+    if (text.isEmpty) return;
 
     if (!_inboundController.isClosed) {
       _inboundController.add(

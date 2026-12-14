@@ -105,7 +105,7 @@ class _MemoryViewState extends State<MemoryView> {
     if (persona == null) return;
     final l10n = context.l10n;
 
-    final contentCtrl = TextEditingController(text: existing?.content ?? '');
+    var currentContent = existing?.content ?? '';
     var selectedCategory = existing?.category ?? MemoryItem.categories.first;
 
     final saved = await showCladeModal<bool>(
@@ -113,79 +113,12 @@ class _MemoryViewState extends State<MemoryView> {
       title: existing == null ? l10n.addMemoryTitle : l10n.editMemoryTitle,
       subtitle: l10n.memoryModalSub(persona.name),
       maxWidth: 480,
-      bodyBuilder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            final warm = ctx.warm;
-            final t = ctx.l10n;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  t.categoryLabel,
-                  style: TextStyle(
-                    color: warm.muted,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 7,
-                  runSpacing: 7,
-                  children: MemoryItem.categories.map((cat) {
-                    final active = selectedCategory == cat;
-                    return MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        onTap: () =>
-                            setDialogState(() => selectedCategory = cat),
-                        child: AnimatedContainer(
-                          duration: CladeMotion.fast,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: active ? warm.primaryWash : warm.surfaceSoft,
-                            borderRadius:
-                                BorderRadius.circular(CladeRadius.control),
-                            border: Border.all(
-                              color: active ? warm.primary : warm.hairline,
-                            ),
-                          ),
-                          child: Text(
-                            t.categoryDisplay(cat),
-                            style: TextStyle(
-                              color: active ? warm.primary : warm.muted,
-                              fontSize: 12.5,
-                              fontWeight:
-                                  active ? FontWeight.w500 : FontWeight.w400,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: contentCtrl,
-                  minLines: 3,
-                  maxLines: 6,
-                  autofocus: true,
-                  decoration: InputDecoration(
-                    labelText: t.memoryContentLabel,
-                    hintText: t.memoryContentHint,
-                    alignLabelWithHint: true,
-                  ),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      bodyBuilder: (ctx) => _MemoryEditorModalBody(
+        initialContent: currentContent,
+        initialCategory: selectedCategory,
+        onContentChanged: (value) => currentContent = value,
+        onCategoryChanged: (value) => selectedCategory = value,
+      ),
       actionsBuilder: (ctx) => [
         TextButton(
           onPressed: () => Navigator.pop(ctx, false),
@@ -198,8 +131,7 @@ class _MemoryViewState extends State<MemoryView> {
       ],
     );
 
-    final text = contentCtrl.text.trim();
-    contentCtrl.dispose();
+    final text = currentContent.trim();
 
     if (saved == true && text.isNotEmpty) {
       final item = MemoryItem(
@@ -241,20 +173,18 @@ class _MemoryViewState extends State<MemoryView> {
 
   Future<void> _editChunkDialog(ContextSummaryChunk chunk) async {
     final l10n = context.l10n;
-    final ctrl = TextEditingController(text: chunk.summary);
+    var currentText = chunk.summary;
     final saved = await showCladeModal<bool>(
       context: context,
       title: l10n.editChunkTitle,
       subtitle: l10n.editChunkSub,
       maxWidth: 540,
-      bodyBuilder: (ctx) => TextField(
-        controller: ctrl,
+      bodyBuilder: (ctx) => _TextFieldModalBody(
+        initialText: currentText,
         minLines: 6,
         maxLines: 12,
-        autofocus: true,
-        decoration: InputDecoration(
-          hintText: ctx.l10n.editSummaryHint,
-        ),
+        hintText: ctx.l10n.editSummaryHint,
+        onChanged: (value) => currentText = value,
       ),
       actionsBuilder: (ctx) => [
         TextButton(
@@ -267,8 +197,7 @@ class _MemoryViewState extends State<MemoryView> {
         ),
       ],
     );
-    final text = ctrl.text.trim();
-    ctrl.dispose();
+    final text = currentText.trim();
     if (saved == true && text.isNotEmpty && mounted) {
       await context.read<AppState>().updateContextSummaryChunk(
             chunk.copyWith(summary: text),
@@ -307,20 +236,18 @@ class _MemoryViewState extends State<MemoryView> {
 
   Future<void> _editSummaryDialog(String currentSummary) async {
     final l10n = context.l10n;
-    final ctrl = TextEditingController(text: currentSummary);
+    var currentText = currentSummary;
     final saved = await showCladeModal<bool>(
       context: context,
       title: l10n.editSummaryTitle,
       subtitle: l10n.editSummarySub,
       maxWidth: 520,
-      bodyBuilder: (ctx) => TextField(
-        controller: ctrl,
+      bodyBuilder: (ctx) => _TextFieldModalBody(
+        initialText: currentText,
         minLines: 5,
         maxLines: 9,
-        autofocus: true,
-        decoration: InputDecoration(
-          hintText: ctx.l10n.editSummaryHint,
-        ),
+        hintText: ctx.l10n.editSummaryHint,
+        onChanged: (value) => currentText = value,
       ),
       actionsBuilder: (ctx) => [
         TextButton(
@@ -333,10 +260,8 @@ class _MemoryViewState extends State<MemoryView> {
         ),
       ],
     );
-    final text = ctrl.text;
-    ctrl.dispose();
     if (saved == true && mounted) {
-      await context.read<AppState>().updateConversationSummary(text);
+      await context.read<AppState>().updateConversationSummary(currentText);
       if (mounted) showCladeToast(context, l10n.summaryUpdatedToast);
     }
   }
@@ -997,6 +922,162 @@ class _MemoryViewState extends State<MemoryView> {
               ],
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _MemoryEditorModalBody extends StatefulWidget {
+  const _MemoryEditorModalBody({
+    required this.initialContent,
+    required this.initialCategory,
+    required this.onContentChanged,
+    required this.onCategoryChanged,
+  });
+
+  final String initialContent;
+  final String initialCategory;
+  final ValueChanged<String> onContentChanged;
+  final ValueChanged<String> onCategoryChanged;
+
+  @override
+  State<_MemoryEditorModalBody> createState() => _MemoryEditorModalBodyState();
+}
+
+class _MemoryEditorModalBodyState extends State<_MemoryEditorModalBody> {
+  late final TextEditingController _contentCtrl;
+  late String _selectedCategory;
+
+  @override
+  void initState() {
+    super.initState();
+    _contentCtrl = TextEditingController(text: widget.initialContent);
+    _selectedCategory = widget.initialCategory;
+  }
+
+  @override
+  void dispose() {
+    _contentCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    final t = context.l10n;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          t.categoryLabel,
+          style: TextStyle(
+            color: warm.muted,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 7,
+          runSpacing: 7,
+          children: MemoryItem.categories.map((cat) {
+            final active = _selectedCategory == cat;
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () {
+                  setState(() => _selectedCategory = cat);
+                  widget.onCategoryChanged(cat);
+                },
+                child: AnimatedContainer(
+                  duration: CladeMotion.fast,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: active ? warm.primaryWash : warm.surfaceSoft,
+                    borderRadius: BorderRadius.circular(CladeRadius.control),
+                    border: Border.all(
+                      color: active ? warm.primary : warm.hairline,
+                    ),
+                  ),
+                  child: Text(
+                    t.categoryDisplay(cat),
+                    style: TextStyle(
+                      color: active ? warm.primary : warm.muted,
+                      fontSize: 12.5,
+                      fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _contentCtrl,
+          minLines: 3,
+          maxLines: 6,
+          autofocus: true,
+          onChanged: widget.onContentChanged,
+          decoration: InputDecoration(
+            labelText: t.memoryContentLabel,
+            hintText: t.memoryContentHint,
+            alignLabelWithHint: true,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TextFieldModalBody extends StatefulWidget {
+  const _TextFieldModalBody({
+    required this.initialText,
+    required this.minLines,
+    required this.maxLines,
+    required this.hintText,
+    required this.onChanged,
+  });
+
+  final String initialText;
+  final int minLines;
+  final int maxLines;
+  final String hintText;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_TextFieldModalBody> createState() => _TextFieldModalBodyState();
+}
+
+class _TextFieldModalBodyState extends State<_TextFieldModalBody> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: _ctrl,
+      minLines: widget.minLines,
+      maxLines: widget.maxLines,
+      autofocus: true,
+      onChanged: widget.onChanged,
+      decoration: InputDecoration(
+        hintText: widget.hintText,
       ),
     );
   }

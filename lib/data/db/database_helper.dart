@@ -15,6 +15,7 @@ class DatabaseHelper {
   static const _dbVersion = 7;
 
   Database? _database;
+  Future<Database>? _openingDatabase;
 
   static bool _ffiInitialized = false;
 
@@ -31,9 +32,27 @@ class DatabaseHelper {
     if (_database != null && _database!.isOpen) {
       return _database!;
     }
+    final inFlight = _openingDatabase;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    final opening = _openDatabase();
+    _openingDatabase = opening;
+    try {
+      final db = await opening;
+      _database = db;
+      return db;
+    } finally {
+      if (identical(_openingDatabase, opening)) {
+        _openingDatabase = null;
+      }
+    }
+  }
+
+  Future<Database> _openDatabase() async {
     ensurePlatformInitialized();
     final dbPath = await _resolveDbPath();
-    _database = await openDatabase(
+    return openDatabase(
       dbPath,
       version: _dbVersion,
       onConfigure: (db) async {
@@ -42,7 +61,6 @@ class DatabaseHelper {
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
-    return _database!;
   }
 
   Future<String> _resolveDbPath() async {
@@ -332,6 +350,12 @@ class DatabaseHelper {
   }
 
   Future<void> close() async {
+    final opening = _openingDatabase;
+    if (opening != null) {
+      try {
+        await opening;
+      } catch (_) {}
+    }
     if (_database != null && _database!.isOpen) {
       await _database!.close();
       _database = null;

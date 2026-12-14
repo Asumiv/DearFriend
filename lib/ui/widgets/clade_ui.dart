@@ -887,10 +887,14 @@ Future<T?> showCladeModal<T>({
                         ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.end,
-                          children: actionsBuilder(dialogCtx)
-                              .expand((w) => [w, const SizedBox(width: 8)])
-                              .toList()
-                            ..removeLast(),
+                          children: () {
+                            final actions = actionsBuilder(dialogCtx);
+                            if (actions.isEmpty) return const <Widget>[];
+                            return actions
+                                .expand((w) => [w, const SizedBox(width: 8)])
+                                .toList()
+                              ..removeLast();
+                          }(),
                         ),
                       ),
                     ],
@@ -903,19 +907,16 @@ Future<T?> showCladeModal<T>({
       );
     },
     transitionBuilder: (ctx, anim, _, child) {
-      final curved = CurvedAnimation(
-        parent: anim,
-        curve: CladeMotion.editorial,
-      );
+      final t = CladeMotion.editorial.transform(anim.value.clamp(0.0, 1.0));
       return BackdropFilter(
         filter: ImageFilter.blur(
-          sigmaX: 7 * curved.value,
-          sigmaY: 7 * curved.value,
+          sigmaX: 7 * t,
+          sigmaY: 7 * t,
         ),
-        child: FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+        child: Opacity(
+          opacity: t,
+          child: Transform.scale(
+            scale: 0.96 + 0.04 * t,
             child: child,
           ),
         ),

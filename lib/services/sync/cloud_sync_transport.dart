@@ -90,9 +90,23 @@ abstract class CloudSyncTransport {
         .toString()
         .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9\-._~+/]+=*'), 'Bearer ***')
         .replaceAll(RegExp(r'Basic\s+[A-Za-z0-9+/=]+'), 'Basic ***')
-        .replaceAll(
-          RegExp(r'(access_token|refresh_token|password|code)=[^&\s]+'),
-          r'$1=***',
+        .replaceAllMapped(
+          RegExp(r'(https?://)([^/@\s:]+):([^/@\s]+)@', caseSensitive: false),
+          (m) => '${m.group(1)}***:***@',
+        )
+        .replaceAllMapped(
+          RegExp(
+            r'([?&]|^)(access_token|refresh_token|password|client_secret|code)=[^&\s]+',
+            caseSensitive: false,
+          ),
+          (m) => '${m.group(1)}${m.group(2)}=***',
+        )
+        .replaceAllMapped(
+          RegExp(
+            r'("(?:access_token|refresh_token|password|client_secret)"\s*:\s*")[^"]*(")',
+            caseSensitive: false,
+          ),
+          (m) => '${m.group(1)}***${m.group(2)}',
         );
   }
 }

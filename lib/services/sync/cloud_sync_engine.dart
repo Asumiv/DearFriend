@@ -57,6 +57,7 @@ class CloudSyncEngine {
     required CloudSyncConfig config,
     String? e2eePassphrase,
     bool forcePush = false,
+    int Function()? readLocalMutationEpoch,
   }) async {
     if (config.e2eeEnabled && (e2eePassphrase?.trim().isEmpty ?? true)) {
       throw const SyncCryptoException(
@@ -76,6 +77,7 @@ class CloudSyncEngine {
           config: config,
           e2eePassphrase: e2eePassphrase,
           forcePush: forcePush,
+          readLocalMutationEpoch: readLocalMutationEpoch,
         );
       } on CloudSyncTransportException catch (e) {
         if (e.isConflict && attempt < maxAttempts - 1) {
@@ -93,8 +95,10 @@ class CloudSyncEngine {
     required CloudSyncConfig config,
     String? e2eePassphrase,
     required bool forcePush,
+    int Function()? readLocalMutationEpoch,
   }) async {
     final now = clock();
+    final startMutationEpoch = readLocalMutationEpoch?.call();
     final localPayload = await _store.exportSyncSnapshot(
       deviceId: config.deviceId,
       now: now,
@@ -214,6 +218,13 @@ class CloudSyncEngine {
 
     // Pull-only path: local has no unsynced changes (or fresh empty install).
     if (!localHasUnsyncedChanges && !encryptionModeChanged) {
+      if (readLocalMutationEpoch != null &&
+          readLocalMutationEpoch() != startMutationEpoch) {
+        throw const CloudSyncTransportException(
+          '同步期间本地数据发生变化，重新合并以防覆盖',
+          isConflict: true,
+        );
+      }
       await _store.applySyncSnapshot(remotePayload);
       final downloaded = config.syncImages
           ? await _downloadMissingImages(
@@ -255,6 +266,13 @@ class CloudSyncEngine {
     // If merge produced the exact same state as remote (and E2EE unchanged),
     // skip redundant upload and just apply locally.
     if (!forcePush && !encryptionModeChanged && mergedHash == remoteHash) {
+      if (readLocalMutationEpoch != null &&
+          readLocalMutationEpoch() != startMutationEpoch) {
+        throw const CloudSyncTransportException(
+          '同步期间本地数据发生变化，重新合并以防覆盖',
+          isConflict: true,
+        );
+      }
       await _store.applySyncSnapshot(merged);
       final downloaded = config.syncImages
           ? await _downloadMissingImages(
@@ -293,11 +311,29 @@ class CloudSyncEngine {
       downloadedImages: 0,
     );
 
-    await _store.applySyncSnapshot(merged);
+    // If local writes occurred while pushing to the cloud, re-export and merge
+    // them with the pushed snapshot so local messages/memories are never lost.
+    var payloadToApply = merged;
+    if (readLocalMutationEpoch != null &&
+        readLocalMutationEpoch() != startMutationEpoch) {
+      final latestLocal = await _store.exportSyncSnapshot(
+        deviceId: config.deviceId,
+        now: clock(),
+      );
+      payloadToApply = mergeSnapshots(
+        local: latestLocal,
+        remote: merged,
+        deviceId: config.deviceId,
+        now: clock(),
+        tombstoneRetention: tombstoneRetention,
+      );
+    }
+
+    await _store.applySyncSnapshot(payloadToApply);
     final downloaded = config.syncImages
         ? await _downloadMissingImages(
             transport: transport,
-            imagePaths: _collectReferencedImages(merged),
+            imagePaths: _collectReferencedImages(payloadToApply),
             remoteMediaFiles: remoteMediaSet,
             encrypted: remoteManifest.encrypted,
             passphrase: e2eePassphrase,
@@ -507,44 +543,59 @@ class CloudSyncEngine {
       utf8.decode(plainBytes, allowMalformed: true),
     );
 
-    await _store.applySyncSnapshot(restoredPayload);
-
-    final remoteManifestObj = await transport.getFile(manifestPath);
-    final currentRev = remoteManifestObj != null
-        ? CloudSyncManifest.fromJsonString(
-            utf8.decode(remoteManifestObj.bytes, allowMalformed: true),
-          ).revision
-        : config.lastSyncedRevision;
-    final remoteMediaSet = remoteManifestObj != null
-        ? CloudSyncManifest.fromJsonString(
-            utf8.decode(remoteManifestObj.bytes, allowMalformed: true),
-          ).mediaFiles.toSet()
-        : const <String>{};
-
-    final downloaded = config.syncImages
-        ? await _downloadMissingImages(
-            transport: transport,
-            imagePaths: _collectReferencedImages(restoredPayload),
-            remoteMediaFiles: remoteMediaSet,
-            encrypted: SyncCrypto.isEncryptedEnvelope(snapObj.bytes),
-            passphrase: e2eePassphrase,
-          )
-        : 0;
-
     final restoredHash = await computePayloadHash(restoredPayload);
-    return _pushPayload(
-      transport: transport,
-      config: config,
-      payload: restoredPayload,
-      payloadHash: restoredHash,
-      nextRevision: currentRev + 1,
-      existingMediaFiles: remoteMediaSet,
-      ifMatchManifestEtag: remoteManifestObj?.eTag,
-      e2eePassphrase: e2eePassphrase,
-      action: CloudSyncAction.restoredHistory,
-      dataChangedLocally: true,
-      downloadedImages: downloaded,
-    );
+    final historyEncrypted = SyncCrypto.isEncryptedEnvelope(snapObj.bytes);
+
+    const maxAttempts = 3;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      final remoteManifestObj = await transport.getFile(manifestPath);
+      final currentManifest = remoteManifestObj != null
+          ? CloudSyncManifest.fromJsonString(
+              utf8.decode(remoteManifestObj.bytes, allowMalformed: true),
+            )
+          : null;
+      final currentRev =
+          currentManifest?.revision ?? config.lastSyncedRevision;
+      final remoteMediaSet =
+          currentManifest?.mediaFiles.toSet() ?? const <String>{};
+
+      final downloaded = config.syncImages
+          ? await _downloadMissingImages(
+              transport: transport,
+              imagePaths: _collectReferencedImages(restoredPayload),
+              remoteMediaFiles: remoteMediaSet,
+              encrypted: historyEncrypted,
+              passphrase: e2eePassphrase,
+            )
+          : 0;
+
+      try {
+        final outcome = await _pushPayload(
+          transport: transport,
+          config: config,
+          payload: restoredPayload,
+          payloadHash: restoredHash,
+          nextRevision: currentRev + 1,
+          existingMediaFiles: remoteMediaSet,
+          ifMatchManifestEtag: remoteManifestObj?.eTag,
+          e2eePassphrase: e2eePassphrase,
+          action: CloudSyncAction.restoredHistory,
+          dataChangedLocally: true,
+          downloadedImages: downloaded,
+        );
+        // Only overwrite the local database after the cloud push succeeds so a
+        // network failure or conflict never leaves local/cloud state diverged.
+        await _store.applySyncSnapshot(restoredPayload);
+        return outcome;
+      } on CloudSyncTransportException catch (e) {
+        if (e.isConflict && attempt < maxAttempts - 1) {
+          continue;
+        }
+        rethrow;
+      }
+    }
+
+    throw const CloudSyncTransportException('恢复历史快照时云端并发冲突次数过多，请稍后重试');
   }
 
   Future<void> _pruneHistory(

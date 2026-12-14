@@ -132,7 +132,15 @@ class WebDavTransport implements CloudSyncTransport {
       headers: headers,
       bodyBytes: bodyBytes,
     );
-    return http.Response.fromStream(streamed);
+    try {
+      return await http.Response.fromStream(streamed).timeout(requestTimeout);
+    } on TimeoutException {
+      throw const CloudSyncTransportException('WebDAV 读取响应超时，请检查网络连接');
+    } catch (e) {
+      throw CloudSyncTransportException(
+        'WebDAV 读取响应失败：${CloudSyncTransport.redactError(e)}',
+      );
+    }
   }
 
   void _checkAuthError(http.Response resp) {

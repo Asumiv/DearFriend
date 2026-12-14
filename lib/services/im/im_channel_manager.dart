@@ -343,17 +343,33 @@ class ImChannelManager {
     ImChannelBinding binding,
     ImChannelRuntimeStatus status,
   ) {
-    final senderId = binding.lastSenderId.trim().isNotEmpty
-        ? binding.lastSenderId.trim()
-        : ((status.lastSeenSenderId ?? '').trim().isNotEmpty
-            ? status.lastSeenSenderId!.trim()
-            : (binding.allowedSenderIds.isNotEmpty
-                ? binding.allowedSenderIds.first
-                : ''));
+    final allowed = binding.allowedSenderIds;
+    if (binding.type == ImChannelType.oneBotV11 && allowed.isEmpty) {
+      return null;
+    }
+
+    bool isAllowed(String candidate) {
+      if (candidate.isEmpty) return false;
+      if (allowed.isEmpty) return true;
+      return allowed.contains(candidate);
+    }
+
+    final persistedSender = binding.lastSenderId.trim();
+    final seenSender = (status.lastSeenSenderId ?? '').trim();
+    String senderId = '';
+    if (isAllowed(persistedSender)) {
+      senderId = persistedSender;
+    } else if (isAllowed(seenSender)) {
+      senderId = seenSender;
+    } else if (allowed.isNotEmpty) {
+      senderId = allowed.first;
+    }
     if (senderId.isEmpty) return null;
 
     if (binding.type == ImChannelType.wechatClawBot) {
-      final token = binding.lastContextToken.trim();
+      final token = senderId == persistedSender
+          ? binding.lastContextToken.trim()
+          : '';
       // Pass null when not yet persisted so WechatClawBotAdapter can also
       // fall back to its in-memory `_contextTokens[senderId]` cache.
       return ImReplyTarget(

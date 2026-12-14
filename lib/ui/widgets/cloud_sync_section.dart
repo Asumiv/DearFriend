@@ -90,8 +90,8 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
           ? _webDavPassController.text
           : null,
     );
-    _webDavPassController.clear();
     if (!mounted) return;
+    _webDavPassController.clear();
     showCladeToast(context, l10n.webDavSavedToast);
   }
 

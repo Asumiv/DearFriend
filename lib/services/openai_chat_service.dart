@@ -32,16 +32,32 @@ class ConnectionTestResult {
 /// and Google Gemini native GenerateContent API (no tool calling, no agentic
 /// execution).
 class OpenAiChatService {
-  OpenAiChatService({http.Client? client}) : _client = client ?? http.Client();
+  OpenAiChatService({
+    http.Client? client,
+    this.streamIdleTimeout = const Duration(seconds: 45),
+    this.errorBodyTimeout = const Duration(seconds: 15),
+  }) : _client = client ?? http.Client();
 
   static const String anthropicVersion = '2023-06-01';
+  static const int _maxNonSseBufferChars = 1024 * 1024;
+  static const int _maxErrorBodyChars = 8192;
   static final RegExp _dataUrlPattern = RegExp(
     r'^data:([^;]+);base64,(.+)$',
     dotAll: true,
     caseSensitive: false,
   );
+  static final RegExp _bearerHeaderPattern = RegExp(
+    r'(Bearer\s+)[^\s",;\r\n]+',
+    caseSensitive: false,
+  );
+  static final RegExp _queryKeyPattern = RegExp(
+    r'([?&](?:key|api_key|access_token)=)[^&\s]+',
+    caseSensitive: false,
+  );
 
   final http.Client _client;
+  final Duration streamIdleTimeout;
+  final Duration errorBodyTimeout;
 
   Map<String, String> _headers(
     ApiProviderConfig provider, {
@@ -79,11 +95,14 @@ class OpenAiChatService {
     required List<Map<String, dynamic>> messages,
     double? temperature,
     int? maxTokens,
+    Future<void>? abortTrigger,
   }) async* {
     _validateProvider(provider);
 
     final uri = Uri.parse(provider.streamChatUrl);
-    final request = http.Request('POST', uri);
+    final http.Request request = abortTrigger != null
+        ? http.AbortableRequest('POST', uri, abortTrigger: abortTrigger)
+        : http.Request('POST', uri);
     request.headers.addAll(_headers(provider, stream: true));
     request.body = jsonEncode(
       _buildRequestBody(
@@ -100,6 +119,8 @@ class OpenAiChatService {
       response = await _client
           .send(request)
           .timeout(const Duration(seconds: 60));
+    } on http.RequestAbortedException {
+      return;
     } on TimeoutException {
       throw const OpenAiApiException('请求超时，请检查网络或 API 地址是否可达');
     } catch (e) {
@@ -109,7 +130,20 @@ class OpenAiChatService {
     }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      final body = await response.stream.bytesToString();
+      String body;
+      try {
+        body = await _readStreamLimitedUtf8(
+          response.stream,
+          maxChars: _maxErrorBodyChars,
+          timeout: errorBodyTimeout,
+        );
+      } on http.RequestAbortedException {
+        return;
+      } on TimeoutException {
+        body = '';
+      } catch (e) {
+        body = e.toString();
+      }
       throw OpenAiApiException(
         _redactSecret(
           _extractErrorMessage(body, response.statusCode),
@@ -120,53 +154,71 @@ class OpenAiChatService {
     }
 
     final lineStream = response.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter());
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .timeout(streamIdleTimeout);
 
     var yieldedAny = false;
     String? geminiBlockReason;
     final nonSseBuffer = StringBuffer();
 
-    await for (final rawLine in lineStream) {
-      final line = rawLine.trim();
-      if (line.isEmpty || line.startsWith(':')) continue;
+    try {
+      await for (final rawLine in lineStream) {
+        final line = rawLine.trim();
+        if (line.isEmpty || line.startsWith(':')) continue;
 
-      if (line.startsWith('event:')) {
-        // SSE event headers (used by Anthropic); data payloads already carry
-        // the `type` discriminator, so skip event lines from nonSseBuffer.
-        continue;
-      }
-
-      if (line.startsWith('data:')) {
-        final payload = line.substring(5).trim();
-        if (payload == '[DONE]') {
-          break;
-        }
-        if (payload.isEmpty) continue;
-
-        dynamic decoded;
-        try {
-          decoded = jsonDecode(payload);
-        } catch (_) {
-          // Ignore malformed keepalive or partial SSE lines safely.
+        if (line.startsWith('event:')) {
+          // SSE event headers (used by Anthropic); data payloads already carry
+          // the `type` discriminator, so skip event lines from nonSseBuffer.
           continue;
         }
 
-        switch (provider.protocol) {
-          case ApiProtocol.openAi:
-            final chunk = _extractOpenAiStreamDelta(decoded);
-            if (chunk != null && chunk.isNotEmpty) {
-              yieldedAny = true;
-              yield chunk;
-            }
+        if (line.startsWith('data:')) {
+          final payload = line.substring(5).trim();
+          if (payload == '[DONE]') {
+            break;
+          }
+          if (payload.isEmpty) continue;
 
-          case ApiProtocol.anthropic:
-            if (decoded is Map<String, dynamic>) {
-              final eventType = decoded['type'] as String?;
-              if (eventType == 'message_stop') {
-                return;
+          dynamic decoded;
+          try {
+            decoded = jsonDecode(payload);
+          } catch (_) {
+            // Ignore malformed keepalive or partial SSE lines safely.
+            continue;
+          }
+
+          switch (provider.protocol) {
+            case ApiProtocol.openAi:
+              final chunk = _extractOpenAiStreamDelta(decoded);
+              if (chunk != null && chunk.isNotEmpty) {
+                yieldedAny = true;
+                yield chunk;
               }
-              if (eventType == 'error') {
+
+            case ApiProtocol.anthropic:
+              if (decoded is Map<String, dynamic>) {
+                final eventType = decoded['type'] as String?;
+                if (eventType == 'message_stop') {
+                  return;
+                }
+                if (eventType == 'error') {
+                  throw OpenAiApiException(
+                    _redactSecret(
+                      _extractErrorMessage(payload, 500),
+                      provider.apiKey,
+                    ),
+                  );
+                }
+                final chunk = _extractAnthropicStreamDelta(decoded);
+                if (chunk != null && chunk.isNotEmpty) {
+                  yieldedAny = true;
+                  yield chunk;
+                }
+              }
+
+            case ApiProtocol.gemini:
+              if (decoded is Map<String, dynamic> && decoded['error'] != null) {
                 throw OpenAiApiException(
                   _redactSecret(
                     _extractErrorMessage(payload, 500),
@@ -174,34 +226,29 @@ class OpenAiChatService {
                   ),
                 );
               }
-              final chunk = _extractAnthropicStreamDelta(decoded);
+              if (decoded is Map<String, dynamic>) {
+                geminiBlockReason ??= _extractGeminiBlockReason(decoded);
+              }
+              final chunk = _extractGeminiTextFromDecoded(decoded);
               if (chunk != null && chunk.isNotEmpty) {
                 yieldedAny = true;
                 yield chunk;
               }
-            }
-
-          case ApiProtocol.gemini:
-            if (decoded is Map<String, dynamic> && decoded['error'] != null) {
-              throw OpenAiApiException(
-                _redactSecret(
-                  _extractErrorMessage(payload, 500),
-                  provider.apiKey,
-                ),
-              );
-            }
-            if (decoded is Map<String, dynamic>) {
-              geminiBlockReason ??= _extractGeminiBlockReason(decoded);
-            }
-            final chunk = _extractGeminiTextFromDecoded(decoded);
-            if (chunk != null && chunk.isNotEmpty) {
-              yieldedAny = true;
-              yield chunk;
-            }
+          }
+        } else if (nonSseBuffer.length < _maxNonSseBufferChars) {
+          nonSseBuffer.writeln(line);
         }
-      } else {
-        nonSseBuffer.writeln(line);
       }
+    } on OpenAiApiException {
+      rethrow;
+    } on http.RequestAbortedException {
+      return;
+    } on TimeoutException {
+      throw const OpenAiApiException('流式响应超时，连接可能已中断');
+    } catch (e) {
+      throw OpenAiApiException(
+        '流式读取失败：${_redactSecret(e.toString(), provider.apiKey)}',
+      );
     }
 
     // Fallback: some proxies ignore SSE and return plain JSON (or a Gemini
@@ -231,27 +278,46 @@ class OpenAiChatService {
     required List<Map<String, dynamic>> messages,
     double? temperature,
     int? maxTokens,
+    Future<void>? abortTrigger,
   }) async {
     _validateProvider(provider);
 
     final uri = Uri.parse(provider.chatCompletionsUrl);
+    final bodyJson = jsonEncode(
+      _buildRequestBody(
+        provider: provider,
+        messages: messages,
+        temperature: temperature,
+        maxTokens: maxTokens,
+        stream: false,
+      ),
+    );
     http.Response response;
     try {
-      response = await _client
-          .post(
-            uri,
-            headers: _headers(provider),
-            body: jsonEncode(
-              _buildRequestBody(
-                provider: provider,
-                messages: messages,
-                temperature: temperature,
-                maxTokens: maxTokens,
-                stream: false,
-              ),
-            ),
-          )
-          .timeout(const Duration(seconds: 75));
+      if (abortTrigger != null) {
+        final request = http.AbortableRequest(
+          'POST',
+          uri,
+          abortTrigger: abortTrigger,
+        )
+          ..headers.addAll(_headers(provider))
+          ..body = bodyJson;
+        final streamed = await _client
+            .send(request)
+            .timeout(const Duration(seconds: 75));
+        response = await http.Response.fromStream(streamed)
+            .timeout(const Duration(seconds: 75));
+      } else {
+        response = await _client
+            .post(
+              uri,
+              headers: _headers(provider),
+              body: bodyJson,
+            )
+            .timeout(const Duration(seconds: 75));
+      }
+    } on http.RequestAbortedException {
+      throw const OpenAiApiException('请求已取消');
     } on TimeoutException {
       throw const OpenAiApiException('请求超时，请稍后再试');
     } catch (e) {
@@ -260,7 +326,7 @@ class OpenAiChatService {
       );
     }
 
-    final rawBody = utf8.decode(response.bodyBytes);
+    final rawBody = utf8.decode(response.bodyBytes, allowMalformed: true);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw OpenAiApiException(
         _redactSecret(
@@ -870,10 +936,65 @@ class OpenAiChatService {
     return body.trim().isNotEmpty ? body.trim() : '服务器返回错误 ($statusCode)';
   }
 
+  Future<String> _readStreamLimitedUtf8(
+    Stream<List<int>> stream, {
+    required int maxChars,
+    required Duration timeout,
+  }) async {
+    final buffer = StringBuffer();
+    final completer = Completer<String>();
+    late StreamSubscription<String> sub;
+    sub = stream
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(
+          (chunk) {
+            if (buffer.length >= maxChars) return;
+            final remaining = maxChars - buffer.length;
+            if (chunk.length <= remaining) {
+              buffer.write(chunk);
+            } else {
+              buffer.write(chunk.substring(0, remaining));
+            }
+            if (buffer.length >= maxChars && !completer.isCompleted) {
+              completer.complete(buffer.toString());
+              unawaited(sub.cancel());
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!completer.isCompleted) {
+              completer.completeError(error, stackTrace);
+            }
+          },
+          onDone: () {
+            if (!completer.isCompleted) {
+              completer.complete(buffer.toString());
+            }
+          },
+          cancelOnError: true,
+        );
+    try {
+      return await completer.future.timeout(timeout);
+    } on TimeoutException {
+      unawaited(sub.cancel());
+      rethrow;
+    }
+  }
+
   String _redactSecret(String text, String secret) {
+    var result = text;
     final trimmed = secret.trim();
-    if (trimmed.isEmpty) return text;
-    return text.replaceAll(trimmed, '***');
+    if (trimmed.isNotEmpty) {
+      result = result.replaceAll(trimmed, '***');
+    }
+    result = result.replaceAllMapped(
+      _bearerHeaderPattern,
+      (m) => '${m.group(1)}***',
+    );
+    result = result.replaceAllMapped(
+      _queryKeyPattern,
+      (m) => '${m.group(1)}***',
+    );
+    return result;
   }
 
   void dispose() {

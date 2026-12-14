@@ -42,22 +42,16 @@ Future<void> showCladeCommandPalette({
       return _CommandPaletteDialog(actions: actions);
     },
     transitionBuilder: (ctx, anim, _, child) {
-      final curved = CurvedAnimation(
-        parent: anim,
-        curve: CladeMotion.editorial,
-      );
+      final t = CladeMotion.editorial.transform(anim.value.clamp(0.0, 1.0));
       return BackdropFilter(
         filter: ImageFilter.blur(
-          sigmaX: 6 * curved.value,
-          sigmaY: 6 * curved.value,
+          sigmaX: 6 * t,
+          sigmaY: 6 * t,
         ),
-        child: FadeTransition(
-          opacity: curved,
-          child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, -0.04),
-              end: Offset.zero,
-            ).animate(curved),
+        child: Opacity(
+          opacity: t,
+          child: FractionalTranslation(
+            translation: Offset(0, -0.04 * (1.0 - t)),
             child: child,
           ),
         ),
