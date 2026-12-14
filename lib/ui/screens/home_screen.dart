@@ -8,6 +8,7 @@ import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
+import '../../data/models/im_channel_binding.dart';
 import '../../data/models/persona.dart';
 import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
@@ -779,7 +780,7 @@ class _HomeScreenState extends State<HomeScreen> {
               return _SidebarPersonaItem(
                 persona: p,
                 selected: selected,
-                hasOnlineIm: state.hasOnlineImChannelForPersona(p.id),
+                onlineImTypes: state.onlineImChannelTypesForPersona(p.id),
                 onTap: () {
                   state.selectPersona(p.id);
                   if (closeDrawerOnSelect) Navigator.pop(context);
@@ -1301,8 +1302,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               persona: persona,
                               providerModel: provider?.model,
                               isSelected: isSelected,
-                              hasOnlineIm: state
-                                  .hasOnlineImChannelForPersona(persona.id),
+                              onlineImTypes: state
+                                  .onlineImChannelTypesForPersona(persona.id),
                               onChat: () {
                                 state.selectPersona(persona.id);
                                 setState(() => _activeTab = _WorkspaceTab.chat);
@@ -2035,13 +2036,13 @@ class _SidebarPersonaItem extends StatefulWidget {
     required this.persona,
     required this.selected,
     required this.onTap,
-    this.hasOnlineIm = false,
+    this.onlineImTypes = const {},
   });
 
   final Persona persona;
   final bool selected;
   final VoidCallback onTap;
-  final bool hasOnlineIm;
+  final Set<ImChannelType> onlineImTypes;
 
   @override
   State<_SidebarPersonaItem> createState() => _SidebarPersonaItemState();
@@ -2116,9 +2117,12 @@ class _SidebarPersonaItemState extends State<_SidebarPersonaItem> {
                     ],
                   ),
                 ),
-                if (widget.hasOnlineIm) ...[
+                if (widget.onlineImTypes.isNotEmpty) ...[
                   const SizedBox(width: 6),
-                  const ImOnlinePill(compact: true),
+                  ImOnlinePill(
+                    compact: true,
+                    onlineTypes: widget.onlineImTypes,
+                  ),
                 ],
                 if (widget.selected)
                   Container(
@@ -2145,7 +2149,7 @@ class _PersonaBookCard extends StatefulWidget {
     required this.persona,
     required this.providerModel,
     required this.isSelected,
-    this.hasOnlineIm = false,
+    this.onlineImTypes = const {},
     required this.onChat,
     required this.onMemory,
     required this.onEdit,
@@ -2154,7 +2158,7 @@ class _PersonaBookCard extends StatefulWidget {
   final Persona persona;
   final String? providerModel;
   final bool isSelected;
-  final bool hasOnlineIm;
+  final Set<ImChannelType> onlineImTypes;
   final VoidCallback onChat;
   final VoidCallback onMemory;
   final VoidCallback onEdit;
@@ -2276,7 +2280,8 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
                       ),
                       if (p.userNickname.isNotEmpty)
                         CladeMonoTag(label: l10n.nicknameTag(p.userNickname)),
-                      if (widget.hasOnlineIm) const ImOnlinePill(),
+                      if (widget.onlineImTypes.isNotEmpty)
+                        ImOnlinePill(onlineTypes: widget.onlineImTypes),
                     ],
                   ),
                 ],

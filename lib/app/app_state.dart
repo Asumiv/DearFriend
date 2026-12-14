@@ -51,6 +51,7 @@ class AppState extends ChangeNotifier {
         _imManager = imChannelManager ?? ImChannelManager() {
     _imManager.onInboundMessage = _handleIncomingImMessage;
     _imManager.onStatusChanged = _safeNotifyListeners;
+    _imManager.onChannelAutoDisabled = _handleImChannelAutoDisabled;
   }
 
   final LocalStore _store;
@@ -152,6 +153,9 @@ class AppState extends ChangeNotifier {
 
   bool hasOnlineImChannelForPersona(String personaId) =>
       _imManager.hasOnlineChannelForPersona(personaId, _imChannels);
+
+  Set<ImChannelType> onlineImChannelTypesForPersona(String personaId) =>
+      _imManager.onlineChannelTypesForPersona(personaId, _imChannels);
 
   bool get isGenerating => _isGenerating;
   bool get isPacingBubbles => _isPacingBubbles;
@@ -1382,6 +1386,7 @@ class AppState extends ChangeNotifier {
   // External IM Channels (QQ Official Bot / OneBot v11 / future WeChat)
   // ---------------------------------------------------------------------------
   Future<void> saveImChannel(ImChannelBinding binding) async {
+    _imManager.clearChannelError(binding.id);
     await _store.upsertImChannel(binding);
     _imChannels = await _store.getImChannels();
     await _imManager.syncBindings(_imChannels);
@@ -1391,11 +1396,30 @@ class AppState extends ChangeNotifier {
   Future<void> toggleImChannelEnabled(String channelId, bool enabled) async {
     final idx = _imChannels.indexWhere((c) => c.id == channelId);
     if (idx < 0) return;
+    _imManager.clearChannelError(channelId);
     final updated = _imChannels[idx].copyWith(
       enabled: enabled,
       updatedAt: DateTime.now(),
     );
     await saveImChannel(updated);
+  }
+
+  Future<void> _handleImChannelAutoDisabled(
+    String channelId,
+    String? reason,
+  ) async {
+    if (_disposed) return;
+    final idx = _imChannels.indexWhere((c) => c.id == channelId);
+    if (idx < 0 || !_imChannels[idx].enabled) return;
+    final updated = _imChannels[idx].copyWith(
+      enabled: false,
+      updatedAt: DateTime.now(),
+    );
+    await _store.upsertImChannel(updated);
+    if (_disposed) return;
+    _imChannels = await _store.getImChannels();
+    await _imManager.syncBindings(_imChannels);
+    _safeNotifyListeners();
   }
 
   Future<void> deleteImChannel(String channelId) async {
@@ -1500,6 +1524,7 @@ class AppState extends ChangeNotifier {
     }
 
     final groupId = _uuid.v4();
+    unawaited(adapter.sendTyping(message.target, isTyping: true));
     try {
       var payload = await buildFreshPayload();
       if (_disposed) return;
@@ -1543,8 +1568,12 @@ class AppState extends ChangeNotifier {
       );
       if (segments.isEmpty) return;
 
-      for (final seg in segments) {
+      for (var i = 0; i < segments.length; i++) {
         if (_disposed) return;
+        final seg = segments[i];
+        if (i > 0) {
+          unawaited(adapter.sendTyping(message.target, isTyping: true));
+        }
         await _imManager.sendThrottledSegment(
           binding: binding,
           adapter: adapter,
@@ -1592,6 +1621,8 @@ class AppState extends ChangeNotifier {
         _messages = [..._messages, errorBubble];
       }
       _safeNotifyListeners();
+    } finally {
+      unawaited(adapter.sendTyping(message.target, isTyping: false));
     }
   }
 

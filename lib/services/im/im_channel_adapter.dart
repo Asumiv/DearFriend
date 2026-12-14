@@ -39,11 +39,16 @@ class ImReplyTarget {
     required this.senderId,
     this.groupId,
     this.replyToMessageId,
+    this.contextToken,
   });
 
   final String senderId;
   final String? groupId;
   final String? replyToMessageId;
+
+  /// Optional session routing token required by channels like WeChat ClawBot
+  /// (iLink `context_token`).
+  final String? contextToken;
 
   bool get isGroup => groupId != null && groupId!.isNotEmpty;
 }
@@ -70,8 +75,10 @@ class ImInboundMessage {
 }
 
 /// Unified contract for external IM channels (QQ Official, OneBot v11, and
-/// future WeChat / WeCom bridges).
+/// WeChat ClawBot).
 abstract class ImChannelAdapter {
+  static const int defaultMaxConsecutiveFailures = 5;
+
   ImChannelBinding get binding;
   Stream<ImInboundMessage> get inboundMessages;
   Stream<ImChannelRuntimeStatus> get statusStream;
@@ -84,6 +91,7 @@ abstract class ImChannelAdapter {
     String text, {
     int sequence = 1,
   });
+  Future<void> sendTyping(ImReplyTarget target, {required bool isTyping});
   Future<ImConnectionTestResult> testConnection();
   Future<void> dispose();
 }

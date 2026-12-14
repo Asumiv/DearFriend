@@ -1,6 +1,7 @@
 enum ImChannelType {
   qqOfficial('qq_official'),
-  oneBotV11('onebot_v11');
+  oneBotV11('onebot_v11'),
+  wechatClawBot('wechat_clawbot');
 
   const ImChannelType(this.storageKey);
 
@@ -8,9 +9,12 @@ enum ImChannelType {
 
   String get messageSource => storageKey;
 
+  bool get isWechat => this == ImChannelType.wechatClawBot;
+
   static ImChannelType fromKey(String? raw) {
     return switch (raw) {
       'onebot_v11' => ImChannelType.oneBotV11,
+      'wechat_clawbot' => ImChannelType.wechatClawBot,
       _ => ImChannelType.qqOfficial,
     };
   }
@@ -49,6 +53,7 @@ class ImChannelRuntimeStatus {
     this.lastError,
     this.lastSeenSenderId,
     this.lastActiveAt,
+    this.autoDisabled = false,
   });
 
   final String channelId;
@@ -57,6 +62,10 @@ class ImChannelRuntimeStatus {
   final String? lastError;
   final String? lastSeenSenderId;
   final DateTime? lastActiveAt;
+
+  /// `true` when the adapter hit the consecutive failure limit and was
+  /// automatically switched off so the UI can keep displaying the reason.
+  final bool autoDisabled;
 
   bool get isOnline => state == ImConnectionState.connected;
 
@@ -68,6 +77,7 @@ class ImChannelRuntimeStatus {
     bool clearLastError = false,
     String? lastSeenSenderId,
     DateTime? lastActiveAt,
+    bool? autoDisabled,
   }) {
     return ImChannelRuntimeStatus(
       channelId: channelId,
@@ -78,6 +88,7 @@ class ImChannelRuntimeStatus {
       lastError: clearLastError ? null : (lastError ?? this.lastError),
       lastSeenSenderId: lastSeenSenderId ?? this.lastSeenSenderId,
       lastActiveAt: lastActiveAt ?? this.lastActiveAt,
+      autoDisabled: autoDisabled ?? this.autoDisabled,
     );
   }
 }
@@ -162,6 +173,15 @@ class ImChannelBinding {
     if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return false;
     final scheme = uri.scheme.toLowerCase();
     return scheme == 'ws' || scheme == 'wss';
+  }
+
+  bool get isValidHttpBaseUrl {
+    final trimmed = normalizedEndpointUrl;
+    if (trimmed.isEmpty) return true;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return scheme == 'https' || scheme == 'http';
   }
 
   bool get usesInsecureRemoteWs {

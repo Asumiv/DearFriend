@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:qr/qr.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../app/app_l10n.dart';
@@ -8,15 +12,17 @@ import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/im_channel_binding.dart';
 import '../../data/models/persona.dart';
+import '../../services/im/wechat_clawbot_adapter.dart';
 import 'clade_ui.dart';
 import 'persona_avatar.dart';
 
 /// Opens the Clade modal editor for creating or editing an external IM channel
-/// binding (QQ Official Bot / OneBot v11).
+/// binding (QQ Official Bot / OneBot v11 / WeChat ClawBot).
 Future<void> showImChannelEditorModal(
   BuildContext context, {
   ImChannelBinding? existing,
   String? lockedPersonaId,
+  WechatClawBotLoginClient? wechatLoginClient,
 }) {
   final l10n = context.l10n;
   return showCladeModal<void>(
@@ -25,10 +31,11 @@ Future<void> showImChannelEditorModal(
         ? l10n.addImChannelModalTitle
         : l10n.editImChannelModalTitle,
     subtitle: l10n.imChannelModalSub,
-    maxWidth: 560,
+    maxWidth: 580,
     bodyBuilder: (_) => _ImChannelEditorForm(
       existing: existing,
       lockedPersonaId: lockedPersonaId,
+      wechatLoginClient: wechatLoginClient,
     ),
   );
 }
@@ -67,7 +74,11 @@ Future<void> confirmDeleteImChannel(
   }
 }
 
-Color imStatusColor(WarmPalette warm, ImChannelBinding binding, ImChannelRuntimeStatus status) {
+Color imStatusColor(
+  WarmPalette warm,
+  ImChannelBinding binding,
+  ImChannelRuntimeStatus status,
+) {
   if (!binding.enabled) return warm.mutedSoft;
   return switch (status.state) {
     ImConnectionState.connected => warm.success,
@@ -77,7 +88,11 @@ Color imStatusColor(WarmPalette warm, ImChannelBinding binding, ImChannelRuntime
   };
 }
 
-String imStatusLabel(AppL10n l10n, ImChannelBinding binding, ImChannelRuntimeStatus status) {
+String imStatusLabel(
+  AppL10n l10n,
+  ImChannelBinding binding,
+  ImChannelRuntimeStatus status,
+) {
   if (!binding.enabled) return l10n.imStatusDisabled;
   return switch (status.state) {
     ImConnectionState.connected => l10n.imStatusConnected,
@@ -92,14 +107,36 @@ String imChannelTypeShortLabel(AppL10n l10n, ImChannelType type) {
   return switch (type) {
     ImChannelType.qqOfficial => l10n.imChannelQqOfficialShort,
     ImChannelType.oneBotV11 => l10n.imChannelOneBotShort,
+    ImChannelType.wechatClawBot => l10n.imChannelWechatClawBotShort,
   };
 }
 
 /// Small live status badge used in persona lists / cards.
 class ImOnlinePill extends StatelessWidget {
-  const ImOnlinePill({super.key, this.compact = false});
+  const ImOnlinePill({
+    super.key,
+    this.compact = false,
+    this.onlineTypes = const {ImChannelType.qqOfficial},
+  });
 
   final bool compact;
+  final Set<ImChannelType> onlineTypes;
+
+  String _resolveLabel(AppL10n l10n) {
+    final hasWechat = onlineTypes.contains(ImChannelType.wechatClawBot);
+    final hasQq = onlineTypes.any((t) => !t.isWechat);
+    if (hasWechat && hasQq) {
+      return compact
+          ? '${l10n.imSourceBadgeQq}/${l10n.imSourceBadgeWechat}'
+          : l10n.imChannelMultiOnlineBadge;
+    }
+    if (hasWechat) {
+      return compact
+          ? l10n.imSourceBadgeWechat
+          : l10n.imChannelWechatOnlineBadge;
+    }
+    return compact ? l10n.imSourceBadgeQq : l10n.imChannelOnlineBadge;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -128,7 +165,7 @@ class ImOnlinePill extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           Text(
-            compact ? l10n.imSourceBadgeQq : l10n.imChannelOnlineBadge,
+            _resolveLabel(l10n),
             style: CladeFonts.mono(
               context,
               size: compact ? 9.5 : 10.5,
@@ -168,6 +205,17 @@ class ImChannelBookCard extends StatefulWidget {
 class _ImChannelBookCardState extends State<ImChannelBookCard> {
   bool _hovered = false;
 
+  String _footerMeta(ImChannelBinding b) {
+    return switch (b.type) {
+      ImChannelType.qqOfficial =>
+        'AppID: ${b.appId.trim().isEmpty ? "-" : b.appId.trim()}',
+      ImChannelType.oneBotV11 => b.normalizedEndpointUrl,
+      ImChannelType.wechatClawBot => b.appId.trim().isNotEmpty
+          ? 'BotID: ${b.appId.trim()}'
+          : WechatClawBotLoginClient.normalizeBaseUrl(b.endpointUrl),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
@@ -191,7 +239,11 @@ class _ImChannelBookCardState extends State<ImChannelBookCard> {
         curve: CladeMotion.editorial,
         builder: (context, hoverT, child) {
           final borderColor = st.isOnline && b.enabled
-              ? Color.lerp(warm.success.withValues(alpha: 0.55), warm.success, hoverT)!
+              ? Color.lerp(
+                  warm.success.withValues(alpha: 0.55),
+                  warm.success,
+                  hoverT,
+                )!
               : Color.lerp(warm.hairline, warm.mutedSoft, hoverT)!;
           return Container(
             constraints: const BoxConstraints(minHeight: 152),
@@ -314,7 +366,7 @@ class _ImChannelBookCardState extends State<ImChannelBookCard> {
                 ),
                 if (st.lastError != null &&
                     st.lastError!.trim().isNotEmpty &&
-                    b.enabled) ...[
+                    (b.enabled || st.autoDisabled)) ...[
                   const SizedBox(height: 8),
                   Text(
                     st.lastError!,
@@ -367,9 +419,7 @@ class _ImChannelBookCardState extends State<ImChannelBookCard> {
               children: [
                 Expanded(
                   child: Text(
-                    b.type == ImChannelType.qqOfficial
-                        ? 'AppID: ${b.appId.trim().isEmpty ? "-" : b.appId.trim()}'
-                        : b.normalizedEndpointUrl,
+                    _footerMeta(b),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: CladeFonts.mono(
@@ -409,10 +459,12 @@ class _ImChannelEditorForm extends StatefulWidget {
   const _ImChannelEditorForm({
     this.existing,
     this.lockedPersonaId,
+    this.wechatLoginClient,
   });
 
   final ImChannelBinding? existing;
   final String? lockedPersonaId;
+  final WechatClawBotLoginClient? wechatLoginClient;
 
   @override
   State<_ImChannelEditorForm> createState() => _ImChannelEditorFormState();
@@ -433,13 +485,25 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
   late final TextEditingController _nameCtrl;
   late final TextEditingController _appIdCtrl;
   late final TextEditingController _endpointCtrl;
+  late final TextEditingController _wechatBaseUrlCtrl;
   late final TextEditingController _secretCtrl;
   late final TextEditingController _whitelistCtrl;
+
+  late final WechatClawBotLoginClient _wechatLoginClient;
+  late final bool _ownsWechatLoginClient;
 
   bool _obscureSecret = true;
   bool _testing = false;
   bool? _testSuccess;
   String? _testMessage;
+
+  // WeChat ClawBot QR authorization state
+  bool _loadingQr = false;
+  bool _showManualWechatToken = false;
+  WechatQrCodeData? _qrData;
+  WechatQrLoginState _qrState = WechatQrLoginState.wait;
+  String? _qrError;
+  int _qrPollEpoch = 0;
 
   @override
   void initState() {
@@ -449,6 +513,9 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
     final fallbackPersona = widget.lockedPersonaId ??
         state.activePersonaId ??
         (state.personas.isNotEmpty ? state.personas.first.id : '');
+
+    _wechatLoginClient = widget.wechatLoginClient ?? WechatClawBotLoginClient();
+    _ownsWechatLoginClient = widget.wechatLoginClient == null;
 
     _type = e?.type ?? ImChannelType.qqOfficial;
     _personaId = e?.personaId ?? fallbackPersona;
@@ -462,9 +529,16 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
     _nameCtrl = TextEditingController(text: e?.displayName ?? '');
     _appIdCtrl = TextEditingController(text: e?.appId ?? '');
     _endpointCtrl = TextEditingController(
-      text: (e?.endpointUrl.isNotEmpty ?? false)
+      text: (e?.type == ImChannelType.oneBotV11 &&
+              (e?.endpointUrl.isNotEmpty ?? false))
           ? e!.endpointUrl
           : 'ws://127.0.0.1:3001',
+    );
+    _wechatBaseUrlCtrl = TextEditingController(
+      text: (e?.type == ImChannelType.wechatClawBot &&
+              (e?.endpointUrl.isNotEmpty ?? false))
+          ? e!.endpointUrl
+          : WechatClawBotAdapter.defaultBaseUrl,
     );
     _secretCtrl = TextEditingController(text: e?.secret ?? '');
     _whitelistCtrl = TextEditingController(text: e?.allowedSenderIdsRaw ?? '');
@@ -472,17 +546,120 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
 
   @override
   void dispose() {
+    _qrPollEpoch++;
+    if (_ownsWechatLoginClient) {
+      _wechatLoginClient.close();
+    }
     _nameCtrl.dispose();
     _appIdCtrl.dispose();
     _endpointCtrl.dispose();
+    _wechatBaseUrlCtrl.dispose();
     _secretCtrl.dispose();
     _whitelistCtrl.dispose();
     super.dispose();
   }
 
+  void _cancelWechatQrPolling() {
+    _qrPollEpoch++;
+  }
+
+  Future<void> _startWechatQrLogin() async {
+    final epoch = ++_qrPollEpoch;
+    setState(() {
+      _loadingQr = true;
+      _qrData = null;
+      _qrError = null;
+      _qrState = WechatQrLoginState.wait;
+      _testMessage = null;
+      _testSuccess = null;
+    });
+
+    final baseUrl = WechatClawBotLoginClient.normalizeBaseUrl(
+      _wechatBaseUrlCtrl.text,
+    );
+
+    try {
+      final qr = await _wechatLoginClient.fetchLoginQrCode(baseUrl: baseUrl);
+      if (!mounted || epoch != _qrPollEpoch) return;
+      setState(() {
+        _loadingQr = false;
+        _qrData = qr;
+        _qrState = WechatQrLoginState.wait;
+      });
+      unawaited(_pollWechatQrLoop(epoch, qr.qrcode, baseUrl));
+    } catch (e) {
+      if (!mounted || epoch != _qrPollEpoch) return;
+      setState(() {
+        _loadingQr = false;
+        _qrError = e.toString();
+      });
+    }
+  }
+
+  Future<void> _pollWechatQrLoop(
+    int epoch,
+    String qrcode,
+    String baseUrl,
+  ) async {
+    while (mounted && epoch == _qrPollEpoch) {
+      try {
+        final res = await _wechatLoginClient.pollLoginQrStatus(
+          qrcode: qrcode,
+          baseUrl: baseUrl,
+        );
+        if (!mounted || epoch != _qrPollEpoch) return;
+
+        if (res.state == WechatQrLoginState.confirmed &&
+            res.botToken != null &&
+            res.botToken!.isNotEmpty) {
+          setState(() {
+            _qrState = WechatQrLoginState.confirmed;
+            _qrData = null;
+            _qrError = null;
+            _secretCtrl.text = res.botToken!;
+            if (res.botId != null && res.botId!.isNotEmpty) {
+              _appIdCtrl.text = res.botId!;
+            }
+            if (res.baseUrl != null && res.baseUrl!.isNotEmpty) {
+              _wechatBaseUrlCtrl.text = res.baseUrl!;
+            }
+            if (res.userId != null &&
+                res.userId!.isNotEmpty &&
+                _whitelistCtrl.text.trim().isEmpty) {
+              _whitelistCtrl.text = res.userId!;
+            }
+          });
+          return;
+        }
+
+        if (res.state == WechatQrLoginState.expired) {
+          setState(() {
+            _qrState = WechatQrLoginState.expired;
+          });
+          return;
+        }
+
+        if (res.state != _qrState) {
+          setState(() => _qrState = res.state);
+        }
+        await Future<void>.delayed(const Duration(seconds: 2));
+      } catch (e) {
+        if (!mounted || epoch != _qrPollEpoch) return;
+        setState(() => _qrError = e.toString());
+        await Future<void>.delayed(const Duration(seconds: 3));
+      }
+    }
+  }
+
   ImChannelBinding _buildDraft() {
     final now = DateTime.now();
     final e = widget.existing;
+    final endpoint = switch (_type) {
+      ImChannelType.oneBotV11 => _endpointCtrl.text.trim(),
+      ImChannelType.wechatClawBot =>
+        WechatClawBotLoginClient.normalizeBaseUrl(_wechatBaseUrlCtrl.text),
+      ImChannelType.qqOfficial => '',
+    };
     return ImChannelBinding(
       id: e?.id ?? _uuid.v4(),
       personaId: _personaId,
@@ -490,11 +667,11 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
       displayName: _nameCtrl.text.trim(),
       enabled: _enabled,
       appId: _appIdCtrl.text.trim(),
-      endpointUrl: _endpointCtrl.text.trim(),
+      endpointUrl: endpoint,
       secret: _secretCtrl.text.trim(),
       allowedSenderIdsRaw: _whitelistCtrl.text.trim(),
-      sandbox: _sandbox,
-      allowGroupAt: _allowGroupAt,
+      sandbox: _type == ImChannelType.qqOfficial ? _sandbox : false,
+      allowGroupAt: _type == ImChannelType.wechatClawBot ? false : _allowGroupAt,
       pacingMode: _pacingMode,
       minReplyIntervalMs: _minReplyIntervalMs,
       createdAt: e?.createdAt ?? now,
@@ -504,6 +681,15 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
 
   Future<void> _testConnection() async {
     if (!_formKey.currentState!.validate()) return;
+    if (_type == ImChannelType.wechatClawBot &&
+        _secretCtrl.text.trim().isEmpty) {
+      setState(() {
+        _testSuccess = false;
+        _testMessage = context.l10n.imWechatTokenRequired;
+      });
+      return;
+    }
+
     setState(() {
       _testing = true;
       _testMessage = null;
@@ -529,6 +715,16 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
     if (!_formKey.currentState!.validate()) return;
     if (_personaId.isEmpty) return;
 
+    if (_type == ImChannelType.wechatClawBot &&
+        _secretCtrl.text.trim().isEmpty) {
+      setState(() {
+        _testSuccess = false;
+        _testMessage = context.l10n.imWechatTokenRequired;
+      });
+      return;
+    }
+
+    _cancelWechatQrPolling();
     final state = context.read<AppState>();
     final l10n = context.l10n;
     await state.saveImChannel(_buildDraft());
@@ -536,6 +732,263 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
       showCladeToast(context, l10n.imChannelSavedToast);
       Navigator.pop(context);
     }
+  }
+
+  Widget _buildWechatClawBotAuthSection(BuildContext context) {
+    final warm = context.warm;
+    final l10n = context.l10n;
+    final hasToken = _secretCtrl.text.trim().isNotEmpty;
+    final botIdDisplay =
+        _appIdCtrl.text.trim().isNotEmpty ? _appIdCtrl.text.trim() : 'ClawBot';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: warm.surfaceSoft,
+            borderRadius: BorderRadius.circular(CladeRadius.box),
+            border: Border.all(
+              color: hasToken
+                  ? warm.success.withValues(alpha: 0.45)
+                  : warm.hairline,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    hasToken
+                        ? Icons.check_circle_outline_rounded
+                        : Icons.qr_code_2_rounded,
+                    size: 18,
+                    color: hasToken ? warm.success : warm.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      hasToken
+                          ? l10n.imWechatQrBoundTitle
+                          : l10n.imWechatQrSectionTitle,
+                      style: TextStyle(
+                        color: warm.ink,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (hasToken)
+                    OutlinedButton.icon(
+                      onPressed: _loadingQr ? null : _startWechatQrLogin,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        minimumSize: const Size(0, 28),
+                      ),
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 14),
+                      label: Text(l10n.imWechatQrRebindButton),
+                    ),
+                ],
+              ),
+              if (hasToken && _qrData == null && !_loadingQr) ...[
+                const SizedBox(height: 6),
+                Text(
+                  l10n.imWechatQrBoundSub(botIdDisplay),
+                  style: TextStyle(
+                    color: warm.muted,
+                    fontSize: 12,
+                    height: 1.45,
+                  ),
+                ),
+              ],
+              if (!hasToken && _qrData == null && !_loadingQr) ...[
+                const SizedBox(height: 8),
+                Text(
+                  l10n.imWechatQrWaitHint,
+                  style: TextStyle(
+                    color: warm.muted,
+                    fontSize: 12,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton.icon(
+                    onPressed: _startWechatQrLogin,
+                    icon: const Icon(Icons.qr_code_2_rounded, size: 16),
+                    label: Text(l10n.imWechatQrGenerateButton),
+                  ),
+                ),
+              ],
+              if (_loadingQr) ...[
+                const SizedBox(height: 16),
+                Center(
+                  child: Column(
+                    children: [
+                      SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: warm.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        l10n.imWechatQrLoading,
+                        style: TextStyle(color: warm.muted, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (_qrData != null) ...[
+                const SizedBox(height: 12),
+                Center(
+                  child: _WechatQrView(
+                    content: _qrData!.qrcodeImgContent,
+                    expired: _qrState == WechatQrLoginState.expired,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        switch (_qrState) {
+                          WechatQrLoginState.scanned =>
+                            l10n.imWechatQrScannedHint,
+                          WechatQrLoginState.expired =>
+                            l10n.imWechatQrExpiredHint,
+                          _ => l10n.imWechatQrWaitHint,
+                        },
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: _qrState == WechatQrLoginState.scanned
+                              ? warm.primary
+                              : (_qrState == WechatQrLoginState.expired
+                                  ? warm.warning
+                                  : warm.muted),
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _startWechatQrLogin,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        minimumSize: const Size(0, 30),
+                      ),
+                      icon: const Icon(Icons.refresh_rounded, size: 14),
+                      label: Text(l10n.imWechatQrRefreshButton),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(
+                          ClipboardData(text: _qrData!.qrcodeImgContent),
+                        );
+                        showCladeToast(context, l10n.imWechatQrUrlCopiedToast);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        minimumSize: const Size(0, 30),
+                      ),
+                      icon: const Icon(Icons.copy_rounded, size: 13.5),
+                      label: Text(l10n.imWechatQrCopyUrlTooltip),
+                    ),
+                  ],
+                ),
+              ],
+              if (_qrError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _qrError!,
+                  style: TextStyle(
+                    color: warm.danger,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => setState(
+              () => _showManualWechatToken = !_showManualWechatToken,
+            ),
+            icon: Icon(
+              _showManualWechatToken
+                  ? Icons.expand_less_rounded
+                  : Icons.expand_more_rounded,
+              size: 16,
+            ),
+            label: Text(l10n.imWechatManualTokenToggle),
+          ),
+        ),
+        if (_showManualWechatToken) ...[
+          const SizedBox(height: 6),
+          TextFormField(
+            controller: _secretCtrl,
+            obscureText: _obscureSecret,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: l10n.imWechatTokenLabel,
+              hintText: l10n.imWechatTokenHint,
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscureSecret
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 18,
+                ),
+                onPressed: () =>
+                    setState(() => _obscureSecret = !_obscureSecret),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextFormField(
+            controller: _wechatBaseUrlCtrl,
+            decoration: InputDecoration(
+              labelText: l10n.imWechatBaseUrlLabel,
+              hintText: WechatClawBotAdapter.defaultBaseUrl,
+            ),
+          ),
+        ],
+        const SizedBox(height: 6),
+        Text(
+          l10n.imWechatSingleAccountNote,
+          style: TextStyle(color: warm.muted, fontSize: 11.5, height: 1.4),
+        ),
+      ],
+    );
   }
 
   @override
@@ -558,18 +1011,37 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1. Channel type selector
+          // 1. Channel type selector (QQ Official / OneBot v11 / WeChat ClawBot)
           CladeSegmentedControl<ImChannelType>(
             expand: true,
             selected: _type,
-            onChanged: (v) => setState(() {
-              _type = v;
-              _testMessage = null;
-              _testSuccess = null;
-            }),
+            onChanged: (v) {
+              _cancelWechatQrPolling();
+              setState(() {
+                _type = v;
+                _testMessage = null;
+                _testSuccess = null;
+                _qrData = null;
+                _qrError = null;
+                _loadingQr = false;
+              });
+            },
             items: [
-              (ImChannelType.qqOfficial, l10n.imChannelQqOfficial, Icons.verified_user_outlined),
-              (ImChannelType.oneBotV11, l10n.imChannelOneBot, Icons.hub_outlined),
+              (
+                ImChannelType.qqOfficial,
+                l10n.imChannelQqOfficialShort,
+                Icons.verified_user_outlined,
+              ),
+              (
+                ImChannelType.oneBotV11,
+                l10n.imChannelOneBotShort,
+                Icons.hub_outlined,
+              ),
+              (
+                ImChannelType.wechatClawBot,
+                l10n.imChannelWechatClawBot,
+                Icons.qr_code_2_rounded,
+              ),
             ],
           ),
           const SizedBox(height: 16),
@@ -639,7 +1111,7 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
                   ? l10n.imChannelAppSecretRequired
                   : null,
             ),
-          ] else ...[
+          ] else if (_type == ImChannelType.oneBotV11) ...[
             TextFormField(
               controller: _endpointCtrl,
               onChanged: (_) => setState(() {}),
@@ -682,6 +1154,8 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
                 ),
               ),
             ),
+          ] else ...[
+            _buildWechatClawBotAuthSection(context),
           ],
 
           const SizedBox(height: 12),
@@ -690,9 +1164,11 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               labelText: l10n.imChannelWhitelistLabel,
-              hintText: _type == ImChannelType.qqOfficial
-                  ? l10n.imChannelWhitelistQqHint
-                  : l10n.imChannelWhitelistOneBotHint,
+              hintText: switch (_type) {
+                ImChannelType.qqOfficial => l10n.imChannelWhitelistQqHint,
+                ImChannelType.oneBotV11 => l10n.imChannelWhitelistOneBotHint,
+                ImChannelType.wechatClawBot => l10n.imWechatWhitelistHint,
+              },
             ),
           ),
           if (_type == ImChannelType.oneBotV11 &&
@@ -736,8 +1212,16 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
                       selected: _pacingMode,
                       onChanged: (v) => setState(() => _pacingMode = v),
                       items: [
-                        (ImPacingMode.followPersona, l10n.imChannelPacingFollowTitle, null),
-                        (ImPacingMode.singleMessage, l10n.imChannelPacingSingleTitle, null),
+                        (
+                          ImPacingMode.followPersona,
+                          l10n.imChannelPacingFollowTitle,
+                          null,
+                        ),
+                        (
+                          ImPacingMode.singleMessage,
+                          l10n.imChannelPacingSingleTitle,
+                          null,
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -792,14 +1276,15 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
                     onChanged: (v) => setState(() => _sandbox = v),
                   ),
                 ),
-              CladeSetRow(
-                title: l10n.imChannelAllowGroupAtTitle,
-                subtitle: l10n.imChannelAllowGroupAtSub,
-                trailing: CladeSwitch(
-                  value: _allowGroupAt,
-                  onChanged: (v) => setState(() => _allowGroupAt = v),
+              if (_type != ImChannelType.wechatClawBot)
+                CladeSetRow(
+                  title: l10n.imChannelAllowGroupAtTitle,
+                  subtitle: l10n.imChannelAllowGroupAtSub,
+                  trailing: CladeSwitch(
+                    value: _allowGroupAt,
+                    onChanged: (v) => setState(() => _allowGroupAt = v),
+                  ),
                 ),
-              ),
               CladeSetRow(
                 title: l10n.imChannelEnabledTitle,
                 subtitle: l10n.imChannelEnabledSub,
@@ -870,4 +1355,103 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
       ),
     );
   }
+}
+
+/// Renders a crisp scannable QR code for WeChat ClawBot authorization.
+/// Intentionally uses a fixed high-contrast white backing and dark modules in
+/// both light and dark themes so phone cameras reliably scan the matrix.
+class _WechatQrView extends StatelessWidget {
+  const _WechatQrView({
+    required this.content,
+    this.expired = false,
+  });
+
+  final String content;
+  final bool expired;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    Widget visual;
+
+    if (content.startsWith('data:image/')) {
+      final commaIdx = content.indexOf(',');
+      if (commaIdx > 0) {
+        try {
+          final bytes = base64Decode(content.substring(commaIdx + 1));
+          visual = Image.memory(
+            bytes,
+            width: 184,
+            height: 184,
+            fit: BoxFit.contain,
+          );
+        } catch (_) {
+          visual = _buildVectorQr();
+        }
+      } else {
+        visual = _buildVectorQr();
+      }
+    } else {
+      visual = _buildVectorQr();
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        // Intentional fixed light quiet-zone for reliable QR camera scanning.
+        color: const Color(0xFFFFFFFF),
+        borderRadius: BorderRadius.circular(CladeRadius.tile),
+        border: Border.all(color: warm.hairline),
+      ),
+      child: Opacity(
+        opacity: expired ? 0.32 : 1.0,
+        child: visual,
+      ),
+    );
+  }
+
+  Widget _buildVectorQr() {
+    final qrCode = QrCode.fromData(
+      data: content,
+      errorCorrectLevel: QrErrorCorrectLevel.M,
+    );
+    final qrImage = QrImage(qrCode);
+    return SizedBox(
+      width: 184,
+      height: 184,
+      child: CustomPaint(
+        painter: _QrMatrixPainter(qrImage),
+      ),
+    );
+  }
+}
+
+class _QrMatrixPainter extends CustomPainter {
+  const _QrMatrixPainter(this.qrImage);
+
+  final QrImage qrImage;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final count = qrImage.moduleCount;
+    if (count <= 0) return;
+    final cell = size.width / count;
+    // Intentional high-contrast dark ink for QR scanner reliability.
+    final paint = Paint()..color = const Color(0xFF181715);
+
+    for (var y = 0; y < count; y++) {
+      for (var x = 0; x < count; x++) {
+        if (qrImage.isDark(y, x)) {
+          canvas.drawRect(
+            Rect.fromLTWH(x * cell, y * cell, cell + 0.35, cell + 0.35),
+            paint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _QrMatrixPainter oldDelegate) =>
+      oldDelegate.qrImage != qrImage;
 }

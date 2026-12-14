@@ -19,6 +19,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
     String? tokenEndpoint,
     String? apiBaseOverride,
     Duration initialReconnectDelay = const Duration(seconds: 2),
+    this.maxConsecutiveFailures = ImChannelAdapter.defaultMaxConsecutiveFailures,
   })  : _http = httpClient ?? http.Client(),
         _ownsHttpClient = httpClient == null,
         _wsConnector = webSocketConnector ?? WebSocket.connect,
@@ -42,6 +43,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
   final String _tokenEndpoint;
   final String? _customApiBase;
   final Duration _reconnectDelay;
+  final int maxConsecutiveFailures;
 
   final _inboundController = StreamController<ImInboundMessage>.broadcast();
   final _statusController = StreamController<ImChannelRuntimeStatus>.broadcast();
@@ -56,6 +58,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
   bool _shouldRun = false;
   bool _disposed = false;
   int _reconnectAttempt = 0;
+  int _consecutiveFailures = 0;
 
   String? _accessToken;
   DateTime? _accessTokenExpiresAt;
@@ -139,7 +142,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
       );
     }
 
-    final decoded = jsonDecode(resp.body);
+    final decoded = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
     if (decoded is! Map<String, dynamic>) {
       throw const ImAdapterException('QQ 鉴权返回格式无效');
     }
@@ -181,7 +184,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
       );
     }
 
-    final decoded = jsonDecode(resp.body);
+    final decoded = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
     if (decoded is! Map<String, dynamic>) {
       throw const ImAdapterException('QQ 网关返回格式无效');
     }
@@ -196,6 +199,8 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
   Future<void> connect() async {
     if (_disposed) return;
     _shouldRun = true;
+    _reconnectAttempt = 0;
+    _consecutiveFailures = 0;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     await _openGateway(attemptResume: false);
@@ -211,6 +216,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
             ? ImConnectionState.reconnecting
             : ImConnectionState.connecting,
         clearLastError: true,
+        autoDisabled: false,
       ),
     );
 
@@ -240,10 +246,28 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
       );
     } catch (e) {
       if (!_shouldRun || _disposed) return;
+      _consecutiveFailures++;
+      final sanitized = _sanitize(e);
+      if (_consecutiveFailures >= maxConsecutiveFailures) {
+        _shouldRun = false;
+        _reconnectTimer?.cancel();
+        _reconnectTimer = null;
+        _emitStatus(
+          _status.copyWith(
+            state: ImConnectionState.error,
+            lastError:
+                '连续连接失败 $maxConsecutiveFailures 次，已自动关闭：$sanitized',
+            autoDisabled: true,
+          ),
+        );
+        return;
+      }
       _emitStatus(
         _status.copyWith(
           state: ImConnectionState.error,
-          lastError: _sanitize(e),
+          lastError:
+              '$sanitized（重试 $_consecutiveFailures/$maxConsecutiveFailures）',
+          autoDisabled: false,
         ),
       );
       _scheduleReconnect(attemptResume: false);
@@ -356,6 +380,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
     switch (eventType) {
       case 'READY':
         _reconnectAttempt = 0;
+        _consecutiveFailures = 0;
         _sessionId = d['session_id']?.toString();
         final user = d['user'];
         final username = user is Map ? user['username']?.toString() : null;
@@ -366,14 +391,17 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
                 ? username.trim()
                 : _binding.appId.trim(),
             clearLastError: true,
+            autoDisabled: false,
           ),
         );
       case 'RESUMED':
         _reconnectAttempt = 0;
+        _consecutiveFailures = 0;
         _emitStatus(
           _status.copyWith(
             state: ImConnectionState.connected,
             clearLastError: true,
+            autoDisabled: false,
           ),
         );
       case 'C2C_MESSAGE_CREATE':
@@ -549,10 +577,10 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
             Uri.parse(path),
             headers: {
               'Authorization': 'QQBot $token',
-              'Content-Type': 'application/json',
+              'Content-Type': 'application/json; charset=utf-8',
               'Accept': 'application/json',
             },
-            body: jsonEncode(body),
+            body: utf8.encode(jsonEncode(body)),
           )
           .timeout(const Duration(seconds: 20));
     } on TimeoutException {
@@ -569,10 +597,10 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
             Uri.parse(path),
             headers: {
               'Authorization': 'QQBot $freshToken',
-              'Content-Type': 'application/json',
+              'Content-Type': 'application/json; charset=utf-8',
               'Accept': 'application/json',
             },
-            body: jsonEncode(body),
+            body: utf8.encode(jsonEncode(body)),
           )
           .timeout(const Duration(seconds: 20));
     }
@@ -580,7 +608,9 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       var detail = 'HTTP ${resp.statusCode}';
       try {
-        final decoded = jsonDecode(resp.body);
+        final decoded = jsonDecode(
+          utf8.decode(resp.bodyBytes, allowMalformed: true),
+        );
         if (decoded is Map && decoded['message'] != null) {
           detail = '${resp.statusCode}: ${decoded['message']}';
         }
@@ -592,6 +622,11 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
     }
 
     _emitStatus(_status.copyWith(lastActiveAt: DateTime.now()));
+  }
+
+  @override
+  Future<void> sendTyping(ImReplyTarget target, {required bool isTyping}) async {
+    // QQ Official Bot v2 does not expose a typing-indicator API.
   }
 
   @override

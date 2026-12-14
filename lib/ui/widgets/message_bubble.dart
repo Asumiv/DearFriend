@@ -186,7 +186,9 @@ class _MessageBubbleState extends State<MessageBubble> {
           if (widget.message.isFromExternalIm)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
-              child: _MessageSourceChip(label: context.l10n.imSourceBadgeQq),
+              child: _MessageSourceChip(
+                label: _resolveSourceLabel(context, widget.message.source),
+              ),
             ),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
@@ -256,7 +258,9 @@ class _MessageBubbleState extends State<MessageBubble> {
                   ),
                   if (widget.message.isFromExternalIm) ...[
                     const SizedBox(width: 6),
-                    _MessageSourceChip(label: context.l10n.imSourceBadgeQq),
+                    _MessageSourceChip(
+                      label: _resolveSourceLabel(context, widget.message.source),
+                    ),
                   ],
                 ],
               ),
@@ -337,7 +341,9 @@ class _MessageBubbleState extends State<MessageBubble> {
                 alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
             children: [
               if (widget.message.isFromExternalIm) ...[
-                _MessageSourceChip(label: context.l10n.imSourceBadgeQq),
+                _MessageSourceChip(
+                  label: _resolveSourceLabel(context, widget.message.source),
+                ),
                 const SizedBox(width: 6),
               ],
               Text(
@@ -470,6 +476,13 @@ class _TinyActionButtonState extends State<_TinyActionButton> {
       ),
     );
   }
+}
+
+String _resolveSourceLabel(BuildContext context, String? source) {
+  if (source == 'wechat_clawbot') {
+    return context.l10n.imSourceBadgeWechat;
+  }
+  return context.l10n.imSourceBadgeQq;
 }
 
 class _MessageSourceChip extends StatelessWidget {

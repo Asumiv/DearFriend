@@ -17,8 +17,10 @@ import 'package:dear_friend/services/im/im_channel_manager.dart';
 import 'package:dear_friend/services/im/im_pacing_scheduler.dart';
 import 'package:dear_friend/services/im/onebot_v11_adapter.dart';
 import 'package:dear_friend/services/im/qq_official_bot_adapter.dart';
+import 'package:dear_friend/services/im/wechat_clawbot_adapter.dart';
 import 'package:dear_friend/services/openai_chat_service.dart';
 import 'package:dear_friend/ui/screens/settings_screen.dart';
+import 'package:dear_friend/ui/widgets/im_channel_widgets.dart';
 import 'package:dear_friend/ui/widgets/message_bubble.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -39,6 +41,7 @@ class _FakeImAdapter implements ImChannelAdapter {
   ImChannelRuntimeStatus _status;
 
   final List<({ImReplyTarget target, String text, int sequence})> sent = [];
+  final List<bool> typingEvents = [];
   bool connectCalled = false;
   bool disposed = false;
 
@@ -81,6 +84,11 @@ class _FakeImAdapter implements ImChannelAdapter {
     int sequence = 1,
   }) async {
     sent.add((target: target, text: text, sequence: sequence));
+  }
+
+  @override
+  Future<void> sendTyping(ImReplyTarget target, {required bool isTyping}) async {
+    typingEvents.add(isTyping);
   }
 
   @override
@@ -347,6 +355,66 @@ void main() {
       await liveSub.cancel();
       await live.dispose();
     });
+
+    test('auto-disables channel in AppState and SQLite after 5 consecutive connection failures', () async {
+      SharedPreferences.setMockInitialValues({});
+      DatabaseHelper.ensurePlatformInitialized();
+
+      final dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+      final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+      var attempts = 0;
+
+      final manager = ImChannelManager(
+        adapterFactory: (binding) => OneBotV11Adapter(
+          binding,
+          initialReconnectDelay: const Duration(milliseconds: 5),
+          webSocketConnector: (url, {headers}) async {
+            attempts++;
+            throw const SocketException('远程计算机拒绝网络连接');
+          },
+        ),
+      );
+
+      final state = AppState(
+        store: store,
+        chatService: OpenAiChatService(),
+        imChannelManager: manager,
+      );
+
+      try {
+        await state.initialize();
+        final personaId = state.personas.first.id;
+        final now = DateTime.now();
+        await state.saveImChannel(
+          ImChannelBinding(
+            id: 'ob-fail-5',
+            personaId: personaId,
+            type: ImChannelType.oneBotV11,
+            enabled: true,
+            endpointUrl: 'ws://127.0.0.1:39999',
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+
+        // Wait for 5 fast backoff attempts (~5+10+20+40ms) to finish.
+        await Future<void>.delayed(const Duration(milliseconds: 280));
+
+        expect(attempts, 5);
+        final inMemory = state.imChannels.singleWhere((c) => c.id == 'ob-fail-5');
+        expect(inMemory.enabled, isFalse);
+
+        final persisted = await store.getImChannels();
+        expect(persisted.single.enabled, isFalse);
+
+        final status = state.imChannelStatus('ob-fail-5');
+        expect(status.autoDisabled, isTrue);
+        expect(status.lastError, contains('连续连接失败 5 次'));
+      } finally {
+        state.dispose();
+        await dbHelper.close();
+      }
+    });
   });
 
   group('QqOfficialBotAdapter HTTP + WebSocket gateway', () {
@@ -494,6 +562,219 @@ void main() {
       expect(postedReplies[0]['msg_id'], 'qq-msg-001');
       expect(postedReplies[0]['msg_seq'], 1);
       expect(postedReplies[1]['msg_seq'], 2);
+
+      await sub.cancel();
+      await adapter.dispose();
+    });
+  });
+
+  group('WechatClawBotLoginClient & WechatClawBotAdapter (iLink protocol)', () {
+    test('completes QR code fetch and status state transitions (wait -> scaned -> confirmed)', () async {
+      var pollCount = 0;
+      final mockHttp = MockClient((request) async {
+        if (request.url.path == '/ilink/bot/get_bot_qrcode') {
+          expect(request.url.queryParameters['bot_type'], '3');
+          return http.Response(
+            jsonEncode({
+              'qrcode': 'qr-token-001',
+              'qrcode_img_content': 'https://liteapp.weixin.qq.com/q/demo123',
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/ilink/bot/get_qrcode_status') {
+          expect(request.headers['iLink-App-ClientVersion'], '1');
+          expect(request.url.queryParameters['qrcode'], 'qr-token-001');
+          pollCount++;
+          if (pollCount == 1) {
+            return http.Response(jsonEncode({'status': 'wait'}), 200);
+          }
+          if (pollCount == 2) {
+            return http.Response(jsonEncode({'status': 'scaned'}), 200);
+          }
+          return http.Response(
+            jsonEncode({
+              'status': 'confirmed',
+              'bot_token': 'ilink_bot_tok_xyz',
+              'ilink_bot_id': 'bot_wx_99',
+              'baseurl': 'https://ilinkai.weixin.qq.com',
+              'ilink_user_id': 'o9cq_user@im.wechat',
+            }),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final login = WechatClawBotLoginClient(client: mockHttp);
+      final qr = await login.fetchLoginQrCode();
+      expect(qr.qrcode, 'qr-token-001');
+      expect(qr.qrcodeImgContent, 'https://liteapp.weixin.qq.com/q/demo123');
+
+      final s1 = await login.pollLoginQrStatus(qrcode: qr.qrcode);
+      expect(s1.state, WechatQrLoginState.wait);
+
+      final s2 = await login.pollLoginQrStatus(qrcode: qr.qrcode);
+      expect(s2.state, WechatQrLoginState.scanned);
+
+      final s3 = await login.pollLoginQrStatus(qrcode: qr.qrcode);
+      expect(s3.state, WechatQrLoginState.confirmed);
+      expect(s3.botToken, 'ilink_bot_tok_xyz');
+      expect(s3.botId, 'bot_wx_99');
+      expect(s3.userId, 'o9cq_user@im.wechat');
+    });
+
+    test('long-polls getupdates with cursor, deduplicates, caches typing_ticket, and sends message with context_token', () async {
+      var getUpdatesCalls = 0;
+      var getConfigCalls = 0;
+      final typingStatuses = <int>[];
+      Map<String, dynamic>? sentPayload;
+      String? secondPollBuf;
+
+      final mockHttp = MockClient((request) async {
+        expect(request.headers['AuthorizationType'], 'ilink_bot_token');
+        expect(request.headers['Authorization'], 'Bearer wx-secret-tok');
+        final uinRaw = request.headers['X-WECHAT-UIN'];
+        expect(uinRaw, isNotNull);
+        expect(int.tryParse(utf8.decode(base64Decode(uinRaw!))), isNotNull);
+
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect((body['base_info'] as Map)['channel_version'], isNotEmpty);
+
+        if (request.url.path == '/ilink/bot/getupdates') {
+          getUpdatesCalls++;
+          if (getUpdatesCalls == 1) {
+            // Deliberately omit `; charset=utf-8` in Content-Type to match
+            // Tencent iLink server responses and guard against Latin-1 mojibake.
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 0,
+                  'errcode': 0,
+                  'get_updates_buf': 'cursor-2',
+                  'msgs': [
+                    // Bot echo -> must be ignored
+                    {
+                      'message_id': 'echo-1',
+                      'from_user_id': 'bot_1',
+                      'message_type': 2,
+                      'item_list': [
+                        {'type': 1, 'text_item': {'text': '我是机器人'}},
+                      ],
+                    },
+                    // Valid user message with Chinese text
+                    {
+                      'message_id': 'wx-msg-1',
+                      'from_user_id': 'o9cq_owner@im.wechat',
+                      'message_type': 1,
+                      'message_state': 2,
+                      'context_token': 'ctx-wx-777',
+                      'item_list': [
+                        {'type': 1, 'text_item': {'text': '下午好呀，微信上能收到吗'}},
+                      ],
+                    },
+                    // Duplicate message_id -> deduplicated
+                    {
+                      'message_id': 'wx-msg-1',
+                      'from_user_id': 'o9cq_owner@im.wechat',
+                      'message_type': 1,
+                      'context_token': 'ctx-wx-777',
+                      'item_list': [
+                        {'type': 1, 'text_item': {'text': '下午好呀，微信上能收到吗'}},
+                      ],
+                    },
+                  ],
+                }),
+              ),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          secondPollBuf = body['get_updates_buf'] as String?;
+          // Trigger session-expired (-14) on 2nd poll to cleanly stop loop
+          return http.Response(
+            jsonEncode({'ret': -14, 'errcode': -14, 'errmsg': 'session expired'}),
+            200,
+          );
+        }
+
+        if (request.url.path == '/ilink/bot/getconfig') {
+          getConfigCalls++;
+          return http.Response(
+            jsonEncode({'ret': 0, 'typing_ticket': 'ticket-abc'}),
+            200,
+          );
+        }
+
+        if (request.url.path == '/ilink/bot/sendtyping') {
+          expect(body['typing_ticket'], 'ticket-abc');
+          typingStatuses.add((body['status'] as num).toInt());
+          return http.Response(jsonEncode({'ret': 0}), 200);
+        }
+
+        if (request.url.path == '/ilink/bot/sendmessage') {
+          sentPayload = body;
+          return http.Response(jsonEncode({'ret': 0}), 200);
+        }
+
+        return http.Response('not found', 404);
+      });
+
+      final now = DateTime.now();
+      final binding = ImChannelBinding(
+        id: 'wx-1',
+        personaId: 'p-1',
+        type: ImChannelType.wechatClawBot,
+        enabled: true,
+        appId: 'bot_wx_99',
+        endpointUrl: 'https://ilinkai.weixin.qq.com',
+        secret: 'wx-secret-tok',
+        allowedSenderIdsRaw: 'o9cq_owner@im.wechat',
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      final adapter = WechatClawBotAdapter(
+        binding,
+        httpClient: mockHttp,
+        random: Random(42),
+      );
+
+      final testRes = await adapter.testConnection();
+      expect(testRes.success, isTrue);
+
+      final received = <ImInboundMessage>[];
+      final sub = adapter.inboundMessages.listen(received.add);
+      await adapter.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(received.length, 1);
+      expect(received.single.text, '下午好呀，微信上能收到吗');
+      expect(received.single.target.senderId, 'o9cq_owner@im.wechat');
+      expect(received.single.target.contextToken, 'ctx-wx-777');
+      expect(secondPollBuf, 'cursor-2');
+      // After -14, adapter transitions cleanly to error state and stops polling.
+      expect(adapter.currentStatus.state, ImConnectionState.error);
+      expect(adapter.currentStatus.lastError, isNot(contains('wx-secret-tok')));
+
+      // Typing ticket is fetched once and cached for both start (1) & stop (2).
+      final configCallsBeforeTyping = getConfigCalls;
+      await adapter.sendTyping(received.single.target, isTyping: true);
+      await adapter.sendTyping(received.single.target, isTyping: false);
+      expect(getConfigCalls - configCallsBeforeTyping, 1);
+      expect(typingStatuses, [1, 2]);
+
+      // Send reply verifies full iLink sendmessage schema.
+      await adapter.sendText(received.single.target, '收到啦，在微信里也能聊！');
+      expect(sentPayload, isNotNull);
+      final msgObj = sentPayload!['msg'] as Map<String, dynamic>;
+      expect(msgObj['to_user_id'], 'o9cq_owner@im.wechat');
+      expect(msgObj['message_type'], 2);
+      expect(msgObj['message_state'], 2);
+      expect(msgObj['context_token'], 'ctx-wx-777');
+      final items = msgObj['item_list'] as List;
+      expect((items.first as Map)['type'], 1);
+      expect(((items.first as Map)['text_item'] as Map)['text'], '收到啦，在微信里也能聊！');
 
       await sub.cancel();
       await adapter.dispose();
@@ -748,6 +1029,9 @@ void main() {
         expect(fakeAdapter.sent.map((e) => e.sequence).toList(), [1, 2, 3, 4]);
         expect(fakeAdapter.sent[0].text, '收到啦');
         expect(fakeAdapter.sent[3].text, '晚上早点歇着\n记得吃晚饭');
+        // Native typing indicator turns on during reply & turns off at the end.
+        expect(fakeAdapter.typingEvents.first, isTrue);
+        expect(fakeAdapter.typingEvents.last, isFalse);
 
         // Switching to that persona in UI reveals merged QQ history with source tag.
         await state.selectPersona(inactivePersona.id);
@@ -810,19 +1094,28 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('添加外部消息通道'), findsOneWidget);
-      expect(find.text('QQ 官方机器人'), findsOneWidget);
-      expect(find.text('OneBot v11 (NapCatQQ)'), findsOneWidget);
+      expect(find.text('QQ 官方'), findsOneWidget);
+      expect(find.text('OneBot v11'), findsOneWidget);
+      expect(find.text('微信 ClawBot'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // Verify MessageBubble shows QQ source chip for synced messages.
+      // Verify MessageBubble shows QQ and WeChat source chips appropriately.
       final persona = state.personas.first;
-      final syncedMsg = ChatMessage(
+      final syncedQqMsg = ChatMessage(
         id: 'msg-qq-1',
         personaId: persona.id,
         role: MessageRole.assistant,
         content: '在 QQ 上也陪着你呀',
         createdAt: DateTime(2026, 12, 14, 15, 30),
         source: ImChannelType.qqOfficial.messageSource,
+      );
+      final syncedWxMsg = ChatMessage(
+        id: 'msg-wx-1',
+        personaId: persona.id,
+        role: MessageRole.assistant,
+        content: '在微信上也能无缝续聊',
+        createdAt: DateTime(2026, 12, 14, 15, 31),
+        source: ImChannelType.wechatClawBot.messageSource,
       );
 
       await tester.pumpWidget(
@@ -831,9 +1124,11 @@ void main() {
           child: MaterialApp(
             theme: AppTheme.build(Brightness.light),
             home: Scaffold(
-              body: MessageBubble(
-                message: syncedMsg,
-                persona: persona,
+              body: Column(
+                children: [
+                  MessageBubble(message: syncedQqMsg, persona: persona),
+                  MessageBubble(message: syncedWxMsg, persona: persona),
+                ],
               ),
             ),
           ),
@@ -842,7 +1137,68 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('QQ'), findsWidgets);
+      expect(find.text('微信'), findsWidgets);
       expect(find.text('在 QQ 上也陪着你呀'), findsOneWidget);
+      expect(find.text('在微信上也能无缝续聊'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Verify WeChat ClawBot QR modal flow renders QR and transitions to bound.
+      final mockQrHttp = MockClient((request) async {
+        if (request.url.path == '/ilink/bot/get_bot_qrcode') {
+          return http.Response(
+            jsonEncode({
+              'qrcode': 'qr-ui-1',
+              'qrcode_img_content': 'https://liteapp.weixin.qq.com/q/ui_test',
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'status': 'confirmed',
+            'bot_token': 'ui-bot-tok',
+            'ilink_bot_id': 'wx_bot_ui',
+            'ilink_user_id': 'u_ui@im.wechat',
+          }),
+          200,
+        );
+      });
+      final loginClient = WechatClawBotLoginClient(client: mockQrHttp);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppState>.value(
+          value: state,
+          child: AppL10nScope(
+            l10n: AppL10n.zhHans,
+            child: MaterialApp(
+              theme: AppTheme.build(Brightness.light),
+              home: Builder(
+                builder: (ctx) => Scaffold(
+                  body: Center(
+                    child: FilledButton(
+                      onPressed: () => showImChannelEditorModal(
+                        ctx,
+                        wechatLoginClient: loginClient,
+                      ),
+                      child: const Text('OPEN_MODAL'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OPEN_MODAL'));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.text('微信 ClawBot'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('生成微信扫码二维码'), findsOneWidget);
+
+      await tester.tap(find.text('生成微信扫码二维码'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('已完成微信 ClawBot 授权'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox.shrink());

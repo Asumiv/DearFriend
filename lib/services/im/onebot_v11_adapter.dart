@@ -13,6 +13,7 @@ class OneBotV11Adapter implements ImChannelAdapter {
     this._binding, {
     ImWebSocketConnector? webSocketConnector,
     Duration initialReconnectDelay = const Duration(seconds: 2),
+    this.maxConsecutiveFailures = ImChannelAdapter.defaultMaxConsecutiveFailures,
   })  : _wsConnector = webSocketConnector ?? WebSocket.connect,
         _reconnectDelay = initialReconnectDelay,
         _status = ImChannelRuntimeStatus(channelId: _binding.id);
@@ -20,6 +21,7 @@ class OneBotV11Adapter implements ImChannelAdapter {
   final ImChannelBinding _binding;
   final ImWebSocketConnector _wsConnector;
   final Duration _reconnectDelay;
+  final int maxConsecutiveFailures;
 
   final _inboundController = StreamController<ImInboundMessage>.broadcast();
   final _statusController = StreamController<ImChannelRuntimeStatus>.broadcast();
@@ -34,6 +36,7 @@ class OneBotV11Adapter implements ImChannelAdapter {
   bool _shouldRun = false;
   bool _disposed = false;
   int _reconnectAttempt = 0;
+  int _consecutiveFailures = 0;
   int _echoSeq = 0;
   String? _selfId;
 
@@ -130,6 +133,8 @@ class OneBotV11Adapter implements ImChannelAdapter {
   Future<void> connect() async {
     if (_disposed) return;
     _shouldRun = true;
+    _reconnectAttempt = 0;
+    _consecutiveFailures = 0;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     await _openConnection();
@@ -140,10 +145,12 @@ class OneBotV11Adapter implements ImChannelAdapter {
     await _closeSocketOnly();
 
     if (!_binding.isValidEndpointUrl) {
+      _shouldRun = false;
       _emitStatus(
         _status.copyWith(
           state: ImConnectionState.error,
           lastError: 'WebSocket 地址无效，请以 ws:// 或 wss:// 开头',
+          autoDisabled: true,
         ),
       );
       return;
@@ -155,6 +162,7 @@ class OneBotV11Adapter implements ImChannelAdapter {
             ? ImConnectionState.reconnecting
             : ImConnectionState.connecting,
         clearLastError: true,
+        autoDisabled: false,
       ),
     );
 
@@ -171,6 +179,7 @@ class OneBotV11Adapter implements ImChannelAdapter {
 
       _socket = ws;
       _reconnectAttempt = 0;
+      _consecutiveFailures = 0;
 
       _socketSub = ws.listen(
         _handleFrame,
@@ -187,6 +196,7 @@ class OneBotV11Adapter implements ImChannelAdapter {
         _status.copyWith(
           state: ImConnectionState.connected,
           clearLastError: true,
+          autoDisabled: false,
         ),
       );
 
@@ -194,10 +204,28 @@ class OneBotV11Adapter implements ImChannelAdapter {
       unawaited(_fetchLoginInfoBestEffort());
     } catch (e) {
       if (!_shouldRun || _disposed) return;
+      _consecutiveFailures++;
+      final sanitized = _sanitize(e);
+      if (_consecutiveFailures >= maxConsecutiveFailures) {
+        _shouldRun = false;
+        _reconnectTimer?.cancel();
+        _reconnectTimer = null;
+        _emitStatus(
+          _status.copyWith(
+            state: ImConnectionState.error,
+            lastError:
+                '连续连接失败 $maxConsecutiveFailures 次，已自动关闭：$sanitized',
+            autoDisabled: true,
+          ),
+        );
+        return;
+      }
       _emitStatus(
         _status.copyWith(
           state: ImConnectionState.error,
-          lastError: _sanitize(e),
+          lastError:
+              '$sanitized（重试 $_consecutiveFailures/$maxConsecutiveFailures）',
+          autoDisabled: false,
         ),
       );
       _scheduleReconnect();
@@ -398,6 +426,11 @@ class OneBotV11Adapter implements ImChannelAdapter {
     }
 
     _emitStatus(_status.copyWith(lastActiveAt: DateTime.now()));
+  }
+
+  @override
+  Future<void> sendTyping(ImReplyTarget target, {required bool isTyping}) async {
+    // Standard OneBot v11 has no portable typing indicator action.
   }
 
   @override

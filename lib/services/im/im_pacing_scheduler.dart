@@ -26,11 +26,13 @@ class ImScheduledSegment {
 class ImPacingScheduler {
   static const int qqOfficialMaxPassiveReplies = 4;
   static const int oneBotDefaultMaxBubbles = 4;
+  static const int wechatClawBotDefaultMaxBubbles = 4;
 
   static int maxBubblesFor(ImChannelType type) {
     return switch (type) {
       ImChannelType.qqOfficial => qqOfficialMaxPassiveReplies,
       ImChannelType.oneBotV11 => oneBotDefaultMaxBubbles,
+      ImChannelType.wechatClawBot => wechatClawBotDefaultMaxBubbles,
     };
   }
 

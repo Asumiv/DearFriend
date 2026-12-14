@@ -6,6 +6,7 @@ import '../../data/models/im_channel_binding.dart';
 import 'im_channel_adapter.dart';
 import 'onebot_v11_adapter.dart';
 import 'qq_official_bot_adapter.dart';
+import 'wechat_clawbot_adapter.dart';
 
 typedef ImAdapterFactory = ImChannelAdapter Function(ImChannelBinding binding);
 
@@ -17,6 +18,11 @@ typedef ImInboundHandler = Future<void> Function(
 
 typedef ImDelayFn = Future<void> Function(Duration duration);
 
+typedef ImAutoDisableHandler = Future<void> Function(
+  String channelId,
+  String? reason,
+);
+
 /// Manages lifecycle, status tracking, and per-persona serialized message
 /// dispatch across all configured external IM channels.
 class ImChannelManager {
@@ -25,6 +31,7 @@ class ImChannelManager {
     ImDelayFn? delayFn,
     this.onInboundMessage,
     this.onStatusChanged,
+    this.onChannelAutoDisabled,
   })  : _adapterFactory = adapterFactory ?? _defaultAdapterFactory,
         _delayFn = delayFn ?? Future<void>.delayed;
 
@@ -32,6 +39,7 @@ class ImChannelManager {
   final ImDelayFn _delayFn;
   ImInboundHandler? onInboundMessage;
   VoidCallback? onStatusChanged;
+  ImAutoDisableHandler? onChannelAutoDisabled;
 
   final Map<String, _ManagedAdapter> _active = {};
   final Map<String, ImChannelRuntimeStatus> _statuses = {};
@@ -44,6 +52,7 @@ class ImChannelManager {
     return switch (binding.type) {
       ImChannelType.qqOfficial => QqOfficialBotAdapter(binding),
       ImChannelType.oneBotV11 => OneBotV11Adapter(binding),
+      ImChannelType.wechatClawBot => WechatClawBotAdapter(binding),
     };
   }
 
@@ -54,18 +63,37 @@ class ImChannelManager {
     return _statuses[channelId] ?? ImChannelRuntimeStatus(channelId: channelId);
   }
 
+  /// Clears any retained auto-disable error notice when the user manually
+  /// edits or toggles a channel.
+  void clearChannelError(String channelId) {
+    final current = _statuses[channelId];
+    if (current == null) return;
+    _statuses[channelId] = current.copyWith(
+      clearLastError: true,
+      autoDisabled: false,
+    );
+  }
+
   int get onlineCount => _statuses.values.where((s) => s.isOnline).length;
 
   bool hasOnlineChannelForPersona(
     String personaId,
     List<ImChannelBinding> bindings,
   ) {
+    return onlineChannelTypesForPersona(personaId, bindings).isNotEmpty;
+  }
+
+  Set<ImChannelType> onlineChannelTypesForPersona(
+    String personaId,
+    List<ImChannelBinding> bindings,
+  ) {
+    final types = <ImChannelType>{};
     for (final b in bindings) {
       if (b.personaId == personaId && b.enabled && statusFor(b.id).isOnline) {
-        return true;
+        types.add(b.type);
       }
     }
-    return false;
+    return types;
   }
 
   /// Synchronizes live adapters against the persisted list of [bindings].
@@ -96,10 +124,14 @@ class ImChannelManager {
         _statuses.remove(id);
         _lastOutboundAt.remove(id);
       } else if (!(nextById[id]!.enabled)) {
+        final prev = _statuses[id];
+        final keepAutoError = prev?.autoDisabled == true;
         _statuses[id] = ImChannelRuntimeStatus(
           channelId: id,
-          lastSeenSenderId: _statuses[id]?.lastSeenSenderId,
-          lastActiveAt: _statuses[id]?.lastActiveAt,
+          lastError: keepAutoError ? prev?.lastError : null,
+          autoDisabled: keepAutoError,
+          lastSeenSenderId: prev?.lastSeenSenderId,
+          lastActiveAt: prev?.lastActiveAt,
         );
       }
     }
@@ -125,10 +157,18 @@ class ImChannelManager {
       late final StreamSubscription<ImChannelRuntimeStatus> statusSub;
       late final StreamSubscription<ImInboundMessage> inboundSub;
 
+      var autoDisableNotified = false;
       statusSub = adapter.statusStream.listen((status) {
         if (_disposed) return;
         _statuses[binding.id] = status;
         onStatusChanged?.call();
+        if (status.autoDisabled && !autoDisableNotified) {
+          autoDisableNotified = true;
+          final handler = onChannelAutoDisabled;
+          if (handler != null) {
+            unawaited(handler(binding.id, status.lastError));
+          }
+        }
       });
 
       inboundSub = adapter.inboundMessages.listen((msg) {

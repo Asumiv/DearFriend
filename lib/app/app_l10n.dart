@@ -858,24 +858,24 @@ class AppL10n {
   String get imChannelsSectionTitle =>
       _pick('外部消息通道', '外部訊息通道', 'External IM Channels');
   String get imChannelsSectionSub => _pick(
-        '将角色接入 QQ 官方机器人或 OneBot v11（如 NapCatQQ），私聊消息与软件内对话、记忆实时合流',
-        '將角色接入 QQ 官方機器人或 OneBot v11（如 NapCatQQ），私訊與軟體內對話、記憶即時合流',
-        'Connect personas to QQ Official Bot or OneBot v11 (e.g. NapCatQQ) with unified chat & memory',
+        '将角色接入 QQ 官方机器人、OneBot v11（如 NapCatQQ）或微信 ClawBot，私聊消息与软件内对话、记忆实时合流',
+        '將角色接入 QQ 官方機器人、OneBot v11（如 NapCatQQ）或微信 ClawBot，私訊與軟體內對話、記憶即時合流',
+        'Connect personas to QQ Official Bot, OneBot v11 (NapCatQQ), or WeChat ClawBot with unified chat & memory',
       );
   String get addImChannel => _pick('添加通道', '新增通道', 'Add channel');
   String get addImChannelCardTitle =>
-      _pick('新增 QQ 通道', '新增 QQ 通道', 'Add QQ channel');
+      _pick('新增 IM 通道', '新增 IM 通道', 'Add IM channel');
   String get addImChannelCardSub => _pick(
-        '支持 QQ 官方直连与 OneBot v11',
-        '支援 QQ 官方直連與 OneBot v11',
-        'QQ Official Bot or OneBot v11',
+        '支持 QQ 官方、OneBot v11 与微信 ClawBot',
+        '支援 QQ 官方、OneBot v11 與微信 ClawBot',
+        'QQ Official, OneBot v11, or WeChat ClawBot',
       );
   String get noImChannelsTitle =>
       _pick('尚未绑定外部消息通道', '尚未綁定外部訊息通道', 'No external IM channels yet');
   String get noImChannelsSub => _pick(
-        '添加 QQ 官方机器人（零个人号封号风险）或对接本机 NapCatQQ，出门也能用手机随时找角色聊天。',
-        '新增 QQ 官方機器人（零個人號封號風險）或對接本機 NapCatQQ，出門也能用手機隨時找角色聊天。',
-        'Bind a QQ Official Bot (zero account-ban risk) or local NapCatQQ to chat with your friends from QQ.',
+        '绑定 QQ 官方机器人、本机 NapCatQQ 或微信 ClawBot（扫码直连），出门也能在手机上随时找角色聊天。',
+        '綁定 QQ 官方機器人、本機 NapCatQQ 或微信 ClawBot（掃碼直連），出門也能在手機上隨時找角色聊天。',
+        'Bind QQ Official Bot, local NapCatQQ, or WeChat ClawBot (QR login) to chat with your friends anywhere.',
       );
   String get addFirstImChannel =>
       _pick('添加第一个通道', '新增第一個通道', 'Add first channel');
@@ -896,6 +896,71 @@ class AppL10n {
   String get imChannelQqOfficialShort =>
       _pick('QQ 官方', 'QQ 官方', 'QQ Official');
   String get imChannelOneBotShort => 'OneBot v11';
+  String get imChannelWechatClawBot =>
+      _pick('微信 ClawBot', '微信 ClawBot', 'WeChat ClawBot');
+  String get imChannelWechatClawBotShort =>
+      _pick('微信 ClawBot', '微信 ClawBot', 'WeChat');
+  String get imWechatQrSectionTitle =>
+      _pick('手机微信扫码授权', '手機微信掃碼授權', 'WeChat QR Authorization');
+  String get imWechatQrGenerateButton =>
+      _pick('生成微信扫码二维码', '產生微信掃碼二維碼', 'Generate WeChat QR code');
+  String get imWechatQrRefreshButton =>
+      _pick('刷新二维码', '重新整理二維碼', 'Refresh QR code');
+  String get imWechatQrRebindButton =>
+      _pick('重新扫码授权', '重新掃碼授權', 'Re-scan QR code');
+  String get imWechatQrLoading =>
+      _pick('正在向微信 iLink 申请二维码…', '正在向微信 iLink 申請二維碼…', 'Requesting QR code from iLink…');
+  String get imWechatQrWaitHint => _pick(
+        '请使用手机微信（8.0.70+）扫一扫上方二维码，仅支持 1v1 私聊，零封号风险',
+        '請使用手機微信（8.0.70+）掃一掃上方二維碼，僅支援 1v1 私訊，零封號風險',
+        'Scan with WeChat (8.0.70+) to bind a private 1-on-1 AI bot directly in WeChat',
+      );
+  String get imWechatQrScannedHint => _pick(
+        '已扫码，请在手机微信上点击「确认登录」…',
+        '已掃碼，請在手機微信上點擊「確認登入」…',
+        'QR scanned — please confirm login on your phone…',
+      );
+  String get imWechatQrExpiredHint => _pick(
+        '二维码已过期，请点击下方按钮重新生成',
+        '二維碼已過期，請點擊下方按鈕重新產生',
+        'QR code expired — tap below to generate a new one',
+      );
+  String get imWechatQrBoundTitle =>
+      _pick('已完成微信 ClawBot 授权', '已完成微信 ClawBot 授權', 'WeChat ClawBot authorized');
+  String imWechatQrBoundSub(String botId) => _pick(
+        'Bot ID：$botId（凭据已存入系统安全密钥库，支持原生“正在输入”状态）',
+        'Bot ID：$botId（憑證已存入系統安全金鑰庫，支援原生「正在輸入」狀態）',
+        'Bot ID: $botId (token secured in OS keychain, native typing indicator enabled)',
+      );
+  String get imWechatQrCopyUrlTooltip =>
+      _pick('复制二维码链接', '複製二維碼連結', 'Copy QR link');
+  String get imWechatQrUrlCopiedToast =>
+      _pick('已复制二维码链接', '已複製二維碼連結', 'QR link copied');
+  String get imWechatManualTokenToggle =>
+      _pick('手动填写 / 修改 Bot Token', '手動填寫 / 修改 Bot Token', 'Enter / edit Bot Token manually');
+  String get imWechatTokenLabel => 'Bot Token';
+  String get imWechatTokenHint => _pick(
+        '扫码后自动填入，也可粘贴已有 iLink Bot Token',
+        '掃碼後自動填入，也可貼上已有 iLink Bot Token',
+        'Auto-filled after QR scan, or paste an existing iLink Bot Token',
+      );
+  String get imWechatTokenRequired => _pick(
+        '请先完成微信扫码授权或填写 Bot Token',
+        '請先完成微信掃碼授權或填寫 Bot Token',
+        'Please scan the WeChat QR code or enter a Bot Token first',
+      );
+  String get imWechatBaseUrlLabel =>
+      _pick('iLink 服务地址（默认官方）', 'iLink 服務位址（預設官方）', 'iLink API Base URL');
+  String get imWechatWhitelistHint => _pick(
+        '选填微信 iLink User ID（扫码后通常自动填入；留空则允许当前扫码账号）',
+        '選填微信 iLink User ID（掃碼後通常自動填入；留空則允許目前掃碼帳號）',
+        'Optional iLink User ID (auto-filled after QR scan; blank allows bound user)',
+      );
+  String get imWechatSingleAccountNote => _pick(
+        '提示：单个微信号同时仅支持 1 个活跃 ClawBot，且仅支持 1v1 私聊；对话时会自动向微信推送“对方正在输入…”状态。',
+        '提示：單個微信號同時僅支援 1 個活躍 ClawBot，且僅支援 1v1 私訊；對話時會自動向微信推送「對方正在輸入…」狀態。',
+        'Note: One active ClawBot per WeChat account (1-on-1 private chat only) with native typing indicator support.',
+      );
   String get imChannelPersonaLabel =>
       _pick('绑定朋友角色', '綁定朋友角色', 'Bound friend');
   String get imChannelNameLabel =>
@@ -1044,19 +1109,24 @@ class AppL10n {
   String get personaImChannelsSection =>
       _pick('外部消息通道', '外部訊息通道', 'External IM Channels');
   String get personaImChannelsEmpty => _pick(
-        '还没有为这位朋友绑定 QQ 通道',
-        '還沒有為這位朋友綁定 QQ 通道',
-        'No QQ channel bound to this friend yet',
+        '还没有为这位朋友绑定外部 IM 通道',
+        '還沒有為這位朋友綁定外部 IM 通道',
+        'No QQ or WeChat channel bound to this friend yet',
       );
   String get personaBindImChannel =>
-      _pick('绑定 QQ 通道', '綁定 QQ 通道', 'Bind QQ channel');
+      _pick('绑定 QQ / 微信', '綁定 QQ / 微信', 'Bind QQ / WeChat');
   String get personaImSaveFirstHint => _pick(
-        '先点击右上角「保存」创建这位朋友，之后即可在这里或设置页绑定 QQ 通道。',
-        '先點擊右上角「儲存」建立這位朋友，之後即可在這裡或設定頁綁定 QQ 通道。',
-        'Save this friend first, then bind a QQ Official or OneBot channel here or in Settings.',
+        '先点击右上角「保存」创建这位朋友，之后即可在这里或设置页绑定 QQ / 微信通道。',
+        '先點擊右上角「儲存」建立這位朋友，之後即可在這裡或設定頁綁定 QQ / 微信通道。',
+        'Save this friend first, then bind QQ or WeChat ClawBot channels here or in Settings.',
       );
   String get imSourceBadgeQq => 'QQ';
+  String get imSourceBadgeWechat => _pick('微信', '微信', 'WeChat');
   String get imChannelOnlineBadge => _pick('QQ 在线', 'QQ 線上', 'QQ Live');
+  String get imChannelWechatOnlineBadge =>
+      _pick('微信在线', '微信線上', 'WeChat Live');
+  String get imChannelMultiOnlineBadge =>
+      _pick('QQ · 微信', 'QQ · 微信', 'QQ · WeChat');
 }
 
 /// InheritedWidget providing [AppL10n] down the widget tree.
