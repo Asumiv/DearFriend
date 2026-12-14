@@ -1,5 +1,15 @@
 # 更新日志 / Changelog
 
+## 1.3.1
+
+### 中文更新日志
+- **修复桌面端无边框窗口无法拖动**：修正 `DesktopWindowDragBar` 背景装饰拦截点击测试导致标题栏无法拖动和双击最大化的问题，同步修复主界面、记忆、角色编辑和设置四个页面的顶部栏，同时保留导航与按钮零延迟点击体验。
+- **新增记住上次窗口位置与状态**：Windows 与 macOS 桌面端现在会在拖动、调整尺寸、最大化切换及关闭时自动记住窗口位置与大小，下次打开直接恢复到上次所在位置，零闪跳并自动适配多显示器、不同 DPI 缩放及外接屏断开后的可见区保护。
+
+### English Release Notes
+- **Fixed Frameless Desktop Window Dragging**: Resolved a hit-testing regression where the masthead background decoration intercepted pointer events above `DesktopWindowDragBar`, restoring smooth window dragging and double-click maximize/restore across the Home, Memory, Persona Editor, and Settings headers while keeping instant zero-delay tab and button clicks.
+- **Remember Last Window Position & State**: Added native desktop window placement persistence on Windows and macOS so reopening the app restores your previous window position, size, and maximized state without startup jump, including multi-monitor, per-monitor DPI, and off-screen recovery safeguards.
+
 ## 1.3.0
 
 ### 中文更新日志
