@@ -197,6 +197,16 @@ class CloudSyncEngine {
       );
     }
 
+    final expectedSha = remoteManifest.snapshotSha256.trim().toLowerCase();
+    if (expectedSha.isNotEmpty) {
+      final actualSha = await SyncCrypto.sha256Hex(remoteSnapObj.bytes);
+      if (actualSha.toLowerCase() != expectedSha) {
+        throw const CloudSyncTransportException(
+          '云端快照完整性校验失败（SHA-256 不匹配），已中止拉取',
+        );
+      }
+    }
+
     final remotePlainBytes = await SyncCrypto.decodePayload(
       wireBytes: remoteSnapObj.bytes,
       passphrase: e2eePassphrase,
@@ -297,6 +307,20 @@ class CloudSyncEngine {
       );
     }
 
+    // When switching encryption modes during a merge, fetch remote-only images
+    // BEFORE pushing the new manifest so they can be re-uploaded under the new
+    // encryption mode instead of disappearing from `manifest.mediaFiles`.
+    var preDownloadedImages = 0;
+    if (encryptionModeChanged && config.syncImages) {
+      preDownloadedImages = await _downloadMissingImages(
+        transport: transport,
+        imagePaths: _collectReferencedImages(merged),
+        remoteMediaFiles: remoteMediaSet,
+        encrypted: remoteManifest.encrypted,
+        passphrase: e2eePassphrase,
+      );
+    }
+
     final outcome = await _pushPayload(
       transport: transport,
       config: config,
@@ -308,7 +332,7 @@ class CloudSyncEngine {
       e2eePassphrase: e2eePassphrase,
       action: CloudSyncAction.merged,
       dataChangedLocally: mergedHash != localHash,
-      downloadedImages: 0,
+      downloadedImages: preDownloadedImages,
     );
 
     // If local writes occurred while pushing to the cloud, re-export and merge
@@ -330,7 +354,7 @@ class CloudSyncEngine {
     }
 
     await _store.applySyncSnapshot(payloadToApply);
-    final downloaded = config.syncImages
+    final postDownloaded = config.syncImages
         ? await _downloadMissingImages(
             transport: transport,
             imagePaths: _collectReferencedImages(payloadToApply),
@@ -339,6 +363,7 @@ class CloudSyncEngine {
             passphrase: e2eePassphrase,
           )
         : 0;
+    final downloaded = preDownloadedImages + postDownloaded;
 
     return CloudSyncOutcome(
       action: outcome.action,
@@ -715,11 +740,19 @@ class CloudSyncEngine {
         }
       }
     }
+    for (final persona in payload.personas) {
+      final rawAvatar = (persona.avatarImagePath ?? '').replaceAll('\\', '/').trim();
+      if (rawAvatar.startsWith('${ChatImageStore.avatarFolderName}/') &&
+          !rawAvatar.contains('..')) {
+        result.add(rawAvatar);
+      }
+    }
     return result;
   }
 
   /// Detects a freshly installed device that only has auto-seeded default
-  /// greeting messages and no user-authored messages or memories yet.
+  /// personas/greetings and no user-authored messages, memories, or custom
+  /// personas yet.
   static bool _looksLikeFreshSeededDevice(CloudSyncSnapshotPayload local) {
     if (local.memories.isNotEmpty || local.contextSummaries.isNotEmpty) {
       return false;
@@ -730,6 +763,15 @@ class CloudSyncEngine {
     final hasAnyUserMessage =
         local.messages.any((m) => m.role == MessageRole.user);
     if (hasAnyUserMessage) return false;
+    // Never treat a device with user-created custom personas as a blank seed.
+    const defaultSeedIds = {
+      LocalStore.defaultDaFeiYuId,
+      LocalStore.legacyDefaultLinId,
+      'persona-su',
+    };
+    if (local.personas.any((p) => !defaultSeedIds.contains(p.id))) {
+      return false;
+    }
     return local.messages.length <= local.personas.length + 1;
   }
 

@@ -165,11 +165,13 @@ class ImChannelBinding {
   final DateTime createdAt;
   final DateTime updatedAt;
 
+  static final RegExp _senderSplitPattern = RegExp(r'[,，;\s]+');
+
   Set<String> get allowedSenderIds {
     final trimmed = allowedSenderIdsRaw.trim();
     if (trimmed.isEmpty) return const {};
     return trimmed
-        .split(RegExp(r'[,，;\s]+'))
+        .split(_senderSplitPattern)
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toSet();

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
@@ -57,8 +56,11 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
 
   bool _shouldRun = false;
   bool _disposed = false;
+  int _connectEpoch = 0;
   int _reconnectAttempt = 0;
   int _consecutiveFailures = 0;
+  bool _gatewayReady = false;
+  bool _awaitingHeartbeatAck = false;
 
   String? _accessToken;
   DateTime? _accessTokenExpiresAt;
@@ -208,7 +210,9 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
 
   Future<void> _openGateway({required bool attemptResume}) async {
     if (!_shouldRun || _disposed) return;
+    final epoch = ++_connectEpoch;
     await _closeSocketOnly();
+    if (epoch != _connectEpoch || !_shouldRun || _disposed) return;
 
     _emitStatus(
       _status.copyWith(
@@ -222,56 +226,70 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
 
     try {
       final token = await _ensureAccessToken();
+      if (epoch != _connectEpoch || !_shouldRun || _disposed) return;
       final gatewayUrl = await _fetchGatewayUrl(token);
-      if (!_shouldRun || _disposed) return;
+      if (epoch != _connectEpoch || !_shouldRun || _disposed) return;
 
       final ws = await _wsConnector(gatewayUrl).timeout(
         const Duration(seconds: 15),
       );
-      if (!_shouldRun || _disposed) {
+      if (epoch != _connectEpoch || !_shouldRun || _disposed) {
         await ws.close();
         return;
       }
 
       _socket = ws;
+      _gatewayReady = false;
+      _awaitingHeartbeatAck = false;
       _socketSub = ws.listen(
-        (raw) => _handleGatewayFrame(raw, attemptResume: attemptResume),
+        (raw) {
+          if (epoch != _connectEpoch) return;
+          _handleGatewayFrame(raw, attemptResume: attemptResume);
+        },
         onError: (Object err) {
+          if (epoch != _connectEpoch) return;
           _handleSocketClosed(errorMessage: _sanitize(err));
         },
         onDone: () {
+          if (epoch != _connectEpoch) return;
           _handleSocketClosed();
         },
         cancelOnError: true,
       );
     } catch (e) {
-      if (!_shouldRun || _disposed) return;
-      _consecutiveFailures++;
-      final sanitized = _sanitize(e);
-      if (_consecutiveFailures >= maxConsecutiveFailures) {
-        _shouldRun = false;
-        _reconnectTimer?.cancel();
-        _reconnectTimer = null;
-        _emitStatus(
-          _status.copyWith(
-            state: ImConnectionState.error,
-            lastError:
-                '连续连接失败 $maxConsecutiveFailures 次，已自动关闭：$sanitized',
-            autoDisabled: true,
-          ),
-        );
-        return;
-      }
+      if (epoch != _connectEpoch || !_shouldRun || _disposed) return;
+      _recordFailureAndMaybeReconnect(_sanitize(e), attemptResume: false);
+    }
+  }
+
+  void _recordFailureAndMaybeReconnect(
+    String sanitized, {
+    required bool attemptResume,
+  }) {
+    _consecutiveFailures++;
+    if (_consecutiveFailures >= maxConsecutiveFailures) {
+      _shouldRun = false;
+      _reconnectTimer?.cancel();
+      _reconnectTimer = null;
       _emitStatus(
         _status.copyWith(
           state: ImConnectionState.error,
           lastError:
-              '$sanitized（重试 $_consecutiveFailures/$maxConsecutiveFailures）',
-          autoDisabled: false,
+              '连续连接失败 $maxConsecutiveFailures 次，已自动关闭：$sanitized',
+          autoDisabled: true,
         ),
       );
-      _scheduleReconnect(attemptResume: false);
+      return;
     }
+    _emitStatus(
+      _status.copyWith(
+        state: ImConnectionState.error,
+        lastError:
+            '$sanitized（重试 $_consecutiveFailures/$maxConsecutiveFailures）',
+        autoDisabled: false,
+      ),
+    );
+    _scheduleReconnect(attemptResume: attemptResume);
   }
 
   void _handleGatewayFrame(dynamic raw, {required bool attemptResume}) {
@@ -304,13 +322,18 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
       case 1: // Server requests immediate heartbeat
         _sendHeartbeat();
       case 11: // Heartbeat ACK
-        break;
+        _awaitingHeartbeatAck = false;
       case 7: // Server requests reconnect
         unawaited(_reconnectNow(attemptResume: true));
       case 9: // Invalid session
         _sessionId = null;
         _lastSeq = null;
-        unawaited(_reconnectNow(attemptResume: false));
+        _gatewayReady = false;
+        unawaited(_closeSocketOnly());
+        _recordFailureAndMaybeReconnect(
+          'QQ 网关会话无效（op=9），请检查 AppID / AppSecret 或沙箱配置',
+          attemptResume: false,
+        );
       case 0: // Dispatch event
         final eventType = packet['t']?.toString() ?? '';
         final d = packet['d'];
@@ -363,13 +386,21 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
 
   void _startHeartbeat(Duration interval) {
     _heartbeatTimer?.cancel();
-    _heartbeatTimer = Timer.periodic(interval, (_) => _sendHeartbeat());
+    _awaitingHeartbeatAck = false;
+    _heartbeatTimer = Timer.periodic(interval, (_) {
+      if (_awaitingHeartbeatAck) {
+        unawaited(_reconnectNow(attemptResume: true));
+        return;
+      }
+      _sendHeartbeat();
+    });
   }
 
   void _sendHeartbeat() {
     final ws = _socket;
     if (ws == null || ws.readyState != WebSocket.open) return;
     try {
+      _awaitingHeartbeatAck = true;
       ws.add(jsonEncode({'op': 1, 'd': _lastSeq}));
     } catch (_) {
       // Socket error/done callbacks will trigger reconnect.
@@ -379,6 +410,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
   void _handleDispatch(String eventType, Map<String, dynamic> d) {
     switch (eventType) {
       case 'READY':
+        _gatewayReady = true;
         _reconnectAttempt = 0;
         _consecutiveFailures = 0;
         _sessionId = d['session_id']?.toString();
@@ -395,6 +427,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
           ),
         );
       case 'RESUMED':
+        _gatewayReady = true;
         _reconnectAttempt = 0;
         _consecutiveFailures = 0;
         _emitStatus(
@@ -512,6 +545,9 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
   }
 
   void _handleSocketClosed({String? errorMessage}) {
+    final wasReady = _gatewayReady;
+    _gatewayReady = false;
+    _awaitingHeartbeatAck = false;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _socketSub = null;
@@ -519,6 +555,14 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
 
     if (!_shouldRun || _disposed) {
       _emitStatus(_status.copyWith(state: ImConnectionState.disconnected));
+      return;
+    }
+
+    if (!wasReady) {
+      _recordFailureAndMaybeReconnect(
+        errorMessage ?? 'QQ 网关在鉴权完成前断开连接',
+        attemptResume: false,
+      );
       return;
     }
 
@@ -534,13 +578,12 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
   void _scheduleReconnect({required bool attemptResume}) {
     if (!_shouldRun || _disposed) return;
     _reconnectTimer?.cancel();
-    final multiplier = math.pow(2, math.min(_reconnectAttempt, 4)).toInt();
-    _reconnectAttempt++;
-    final delayMs = math.min(
-      30000,
-      _reconnectDelay.inMilliseconds * multiplier,
+    final delay = computeBackoffDelay(
+      attempt: _reconnectAttempt,
+      baseDelay: _reconnectDelay,
     );
-    _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
+    _reconnectAttempt++;
+    _reconnectTimer = Timer(delay, () {
       if (_shouldRun && !_disposed) {
         unawaited(_openGateway(attemptResume: attemptResume));
       }
@@ -592,17 +635,23 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
     if (resp.statusCode == 401) {
       // Retry once with freshly fetched access_token.
       final freshToken = await _ensureAccessToken(forceRefresh: true);
-      resp = await _http
-          .post(
-            Uri.parse(path),
-            headers: {
-              'Authorization': 'QQBot $freshToken',
-              'Content-Type': 'application/json; charset=utf-8',
-              'Accept': 'application/json',
-            },
-            body: utf8.encode(jsonEncode(body)),
-          )
-          .timeout(const Duration(seconds: 20));
+      try {
+        resp = await _http
+            .post(
+              Uri.parse(path),
+              headers: {
+                'Authorization': 'QQBot $freshToken',
+                'Content-Type': 'application/json; charset=utf-8',
+                'Accept': 'application/json',
+              },
+              body: utf8.encode(jsonEncode(body)),
+            )
+            .timeout(const Duration(seconds: 20));
+      } on TimeoutException {
+        throw const ImAdapterException('发送 QQ 官方消息超时');
+      } catch (e) {
+        throw ImAdapterException('发送 QQ 官方消息失败：${_sanitize(e)}');
+      }
     }
 
     if (resp.statusCode < 200 || resp.statusCode >= 300) {

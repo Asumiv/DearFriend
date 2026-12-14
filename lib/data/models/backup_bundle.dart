@@ -41,40 +41,39 @@ class BackupBundle {
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 
   factory BackupBundle.fromJson(Map<String, dynamic> json) {
-    final personasRaw = (json['personas'] as List<dynamic>? ?? []);
-    final messagesRaw = (json['messages'] as List<dynamic>? ?? []);
-    final memoriesRaw = (json['memories'] as List<dynamic>? ?? []);
-    final summariesRaw = (json['contextSummaries'] as List<dynamic>? ?? []);
-    final providersRaw = (json['providers'] as List<dynamic>? ?? []);
+    List<Map<String, dynamic>> readList(String key) {
+      final raw = json[key];
+      if (raw == null) return const [];
+      if (raw is! List) {
+        throw FormatException('备份字段 $key 格式无效：应为列表');
+      }
+      final out = <Map<String, dynamic>>[];
+      for (final item in raw) {
+        if (item is! Map) {
+          throw FormatException('备份字段 $key 中包含非对象元素');
+        }
+        out.add(Map<String, dynamic>.from(item));
+      }
+      return out;
+    }
+
+    final exportedAtRaw = json['exportedAt'];
+    final exportedAt = exportedAtRaw is String
+        ? (DateTime.tryParse(exportedAtRaw) ?? DateTime.now())
+        : DateTime.now();
 
     return BackupBundle(
-      schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? 1,
-      exportedAt: json['exportedAt'] != null
-          ? DateTime.tryParse(json['exportedAt'] as String) ?? DateTime.now()
-          : DateTime.now(),
-      personas: personasRaw
-          .map((e) => Persona.fromJson(Map<String, dynamic>.from(e as Map)))
+      schemaVersion: (json['schemaVersion'] is num)
+          ? (json['schemaVersion'] as num).toInt()
+          : 1,
+      exportedAt: exportedAt,
+      personas: readList('personas').map(Persona.fromJson).toList(),
+      messages: readList('messages').map(ChatMessage.fromJson).toList(),
+      memories: readList('memories').map(MemoryItem.fromJson).toList(),
+      contextSummaries: readList('contextSummaries')
+          .map(ContextSummaryChunk.fromJson)
           .toList(),
-      messages: messagesRaw
-          .map((e) => ChatMessage.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList(),
-      memories: memoriesRaw
-          .map((e) => MemoryItem.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList(),
-      contextSummaries: summariesRaw
-          .map(
-            (e) => ContextSummaryChunk.fromJson(
-              Map<String, dynamic>.from(e as Map),
-            ),
-          )
-          .toList(),
-      providers: providersRaw
-          .map(
-            (e) => ApiProviderConfig.fromJson(
-              Map<String, dynamic>.from(e as Map),
-            ),
-          )
-          .toList(),
+      providers: readList('providers').map(ApiProviderConfig.fromJson).toList(),
     );
   }
 

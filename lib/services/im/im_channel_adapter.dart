@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import '../../data/models/im_channel_binding.dart';
 
@@ -109,7 +110,11 @@ class ImSecretSanitizer {
     caseSensitive: false,
   );
   static final RegExp _tokenQueryPattern = RegExp(
-    r'(access_token|clientSecret|appSecret|token)=([^&\s"]+)',
+    r'(access_token|clientSecret|appSecret|bot_token|token)=([^&\s"]+)',
+    caseSensitive: false,
+  );
+  static final RegExp _jsonSecretPattern = RegExp(
+    r'("(?:clientSecret|appSecret|bot_token|access_token|refresh_token|secret)"\s*:\s*")[^"]*(")',
     caseSensitive: false,
   );
 
@@ -126,16 +131,45 @@ class ImSecretSanitizer {
       _tokenQueryPattern,
       (m) => '${m.group(1)}=[REDACTED]',
     );
+    text = text.replaceAllMapped(
+      _jsonSecretPattern,
+      (m) => '${m.group(1)}[REDACTED]${m.group(2)}',
+    );
     return text;
   }
 }
 
-/// Bounded FIFO deduplicator for external message IDs.
+final math.Random _backoffJitterRandom = math.Random();
+
+/// Computes an exponential backoff duration with ±15% random jitter to prevent
+/// synchronized reconnect storms across multiple IM channels.
+Duration computeBackoffDelay({
+  required int attempt,
+  required Duration baseDelay,
+  Duration maxDelay = const Duration(seconds: 30),
+  math.Random? random,
+}) {
+  final multiplier = math.pow(2, math.min(attempt.clamp(0, 10), 4)).toInt();
+  final rawMs = math.min(
+    maxDelay.inMilliseconds,
+    baseDelay.inMilliseconds * multiplier,
+  );
+  if (rawMs <= 10) return Duration(milliseconds: rawMs);
+  final rng = random ?? _backoffJitterRandom;
+  final jitterFactor = 0.85 + rng.nextDouble() * 0.30; // [0.85, 1.15]
+  final jitteredMs = (rawMs * jitterFactor).round().clamp(
+    1,
+    maxDelay.inMilliseconds,
+  );
+  return Duration(milliseconds: jitteredMs);
+}
+
+/// Bounded FIFO deduplicator for external message IDs backed by a single
+/// insertion-ordered [Set] (`LinkedHashSet`) for O(1) eviction.
 class BoundedIdCache {
   BoundedIdCache({this.maxEntries = 256});
 
   final int maxEntries;
-  final List<String> _order = <String>[];
   final Set<String> _seen = <String>{};
 
   /// Returns `true` if [id] was already seen; otherwise records it and returns
@@ -145,10 +179,8 @@ class BoundedIdCache {
     if (key.isEmpty) return false;
     if (_seen.contains(key)) return true;
     _seen.add(key);
-    _order.add(key);
-    if (_order.length > maxEntries) {
-      final evicted = _order.removeAt(0);
-      _seen.remove(evicted);
+    if (_seen.length > maxEntries) {
+      _seen.remove(_seen.first);
     }
     return false;
   }

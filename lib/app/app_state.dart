@@ -562,6 +562,13 @@ class AppState extends ChangeNotifier {
     if (cloudSyncSchedulerEnabled) {
       _cloudSync.triggerStartupAutoSync();
     }
+    // Prune very old sync tombstones even when cloud sync is disabled so the
+    // table never grows without bound.
+    unawaited(
+      _store
+          .pruneTombstonesOlderThan(clock().subtract(const Duration(days: 30)))
+          .catchError((Object _) => 0),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -744,7 +751,7 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   Future<void> setThemeMode(ThemeMode mode) async {
     _themeMode = mode;
-    notifyListeners();
+    _safeNotifyListeners();
     final prefs = await SharedPreferences.getInstance();
     final str = switch (mode) {
       ThemeMode.light => 'light',
@@ -757,7 +764,7 @@ class AppState extends ChangeNotifier {
   Future<void> setLanguage(AppLanguage lang) async {
     if (_language == lang) return;
     _language = lang;
-    notifyListeners();
+    _safeNotifyListeners();
     unawaited(_syncDesktopTray());
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefLanguage, lang.code);
@@ -877,13 +884,13 @@ class AppState extends ChangeNotifier {
     if (_defaultProviderId == null || _providers.length == 1) {
       await setDefaultProvider(provider.id);
     } else {
-      notifyListeners();
+      _safeNotifyListeners();
     }
   }
 
   Future<void> setDefaultProvider(String id) async {
     _defaultProviderId = id;
-    notifyListeners();
+    _safeNotifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefDefaultProviderId, id);
   }
@@ -906,7 +913,7 @@ class AppState extends ChangeNotifier {
       await prefs.remove(_prefCompressProviderId);
     }
     _personas = await _store.getPersonas();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<List<String>> fetchModels(ApiProviderConfig provider) {
@@ -946,9 +953,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> savePersona(Persona persona, {bool isNew = false}) async {
     var toSave = persona;
+    String? oldAvatarPath;
     if (!isNew) {
       final latest = await _store.getPersona(persona.id);
       if (latest != null) {
+        oldAvatarPath = latest.avatarImagePath;
         toSave = persona.copyWith(
           conversationSummary: latest.conversationSummary,
           turnsSinceMemoryExtract: latest.turnsSinceMemoryExtract,
@@ -959,6 +968,9 @@ class AppState extends ChangeNotifier {
       }
     }
     await _store.upsertPersona(toSave);
+    if (oldAvatarPath != null && oldAvatarPath != toSave.avatarImagePath) {
+      unawaited(_imageStore.deleteAvatar(oldAvatarPath));
+    }
     if (isNew && toSave.greeting.trim().isNotEmpty) {
       await _store.insertMessage(
         ChatMessage(
@@ -1005,8 +1017,12 @@ class AppState extends ChangeNotifier {
     if (_activePersonaId == personaId) {
       await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     }
+    final existing = await _store.getPersona(personaId);
     await _store.deletePersona(personaId);
     unawaited(_imageStore.deletePersonaImages(personaId));
+    if (existing?.avatarImagePath != null) {
+      unawaited(_imageStore.deleteAvatar(existing!.avatarImagePath));
+    }
     _personas = await _store.getPersonas();
     _imChannels = await _store.getImChannels();
     await _imManager.syncBindings(_imChannels);

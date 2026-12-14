@@ -302,39 +302,43 @@ class CladeSwitch extends StatelessWidget {
       cursor: disabled ? SystemMouseCursors.basic : SystemMouseCursors.click,
       child: GestureDetector(
         onTap: disabled ? null : () => onChanged!(!value),
-        child: AnimatedContainer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: value ? 1.0 : 0.0),
           duration: CladeMotion.base,
           curve: CladeMotion.editorial,
-          width: 38,
-          height: 21,
-          padding: const EdgeInsets.all(2.5),
-          decoration: BoxDecoration(
-            color: value ? warm.primary : warm.surfaceStrong,
-            borderRadius: BorderRadius.circular(CladeRadius.full),
-            border: Border.all(
-              color: value ? warm.primary : warm.hairline,
-            ),
-          ),
-          child: AnimatedAlign(
-            duration: CladeMotion.base,
-            curve: CladeMotion.editorial,
-            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              width: 14,
-              height: 14,
+          builder: (context, t, _) {
+            final trackColor = Color.lerp(warm.surfaceStrong, warm.primary, t)!;
+            final borderColor = Color.lerp(warm.hairline, warm.primary, t)!;
+            final thumbColor = Color.lerp(warm.canvas, warm.onPrimary, t)!;
+            return Container(
+              width: 38,
+              height: 21,
+              padding: const EdgeInsets.all(2.5),
               decoration: BoxDecoration(
-                color: value ? warm.onPrimary : warm.canvas,
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.12),
-                    blurRadius: 2,
-                    offset: const Offset(0, 1),
-                  ),
-                ],
+                color: trackColor,
+                borderRadius: BorderRadius.circular(CladeRadius.full),
+                border: Border.all(color: borderColor),
               ),
-            ),
-          ),
+              child: Align(
+                alignment: Alignment(-1.0 + 2.0 * t, 0.0),
+                child: Container(
+                  width: 14,
+                  height: 14,
+                  decoration: BoxDecoration(
+                    color: thumbColor,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: warm.hoverShadow,
+                        blurRadius: 2,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -558,31 +562,47 @@ class CladeSegmentedControl<T> extends StatelessWidget {
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => onChanged(item.$1),
-                  child: AnimatedContainer(
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween<double>(end: isSelected ? 1.0 : 0.0),
                     duration: CladeMotion.base,
                     curve: CladeMotion.editorial,
-                    alignment: Alignment.center,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: compact ? 6 : 12,
-                      vertical: compact ? 8 : 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isSelected ? warm.canvas : Colors.transparent,
-                      borderRadius:
-                          BorderRadius.circular(CladeRadius.control - 1),
-                      border: Border.all(
-                        color: isSelected ? warm.hairline : Colors.transparent,
-                      ),
-                      boxShadow: isSelected
-                          ? [
-                              BoxShadow(
-                                color: warm.hoverShadow,
-                                blurRadius: 3,
-                                offset: const Offset(0, 1),
-                              ),
-                            ]
-                          : null,
-                    ),
+                    builder: (context, t, inner) {
+                      return Container(
+                        alignment: Alignment.center,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 6 : 12,
+                          vertical: compact ? 8 : 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Color.lerp(
+                            Colors.transparent,
+                            warm.canvas,
+                            t,
+                          ),
+                          borderRadius:
+                              BorderRadius.circular(CladeRadius.control - 1),
+                          border: Border.all(
+                            color: Color.lerp(
+                              Colors.transparent,
+                              warm.hairline,
+                              t,
+                            )!,
+                          ),
+                          boxShadow: t > 0.01
+                              ? [
+                                  BoxShadow(
+                                    color: warm.hoverShadow.withValues(
+                                      alpha: warm.hoverShadow.a * t,
+                                    ),
+                                    blurRadius: 3,
+                                    offset: const Offset(0, 1),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: inner,
+                      );
+                    },
                     child: expand
                         ? FittedBox(
                             fit: BoxFit.scaleDown,
@@ -701,17 +721,26 @@ class _CladeDashedCardButtonState extends State<CladeDashedCardButton> {
             color: _hovered ? warm.primary : warm.hairline,
             radius: CladeRadius.card,
           ),
-          child: AnimatedContainer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
             duration: CladeMotion.fast,
-            constraints: BoxConstraints(minHeight: widget.minHeight),
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: _hovered
-                  ? warm.primaryWash.withValues(alpha: 0.45)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(CladeRadius.card),
-            ),
-            alignment: Alignment.center,
+            curve: CladeMotion.editorial,
+            builder: (context, t, inner) {
+              return Container(
+                constraints: BoxConstraints(minHeight: widget.minHeight),
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Color.lerp(
+                    Colors.transparent,
+                    warm.primaryWash.withValues(alpha: 0.45),
+                    t,
+                  ),
+                  borderRadius: BorderRadius.circular(CladeRadius.card),
+                ),
+                alignment: Alignment.center,
+                child: inner,
+              );
+            },
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [

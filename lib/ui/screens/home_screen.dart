@@ -2199,21 +2199,44 @@ class _SidebarPersonaItemState extends State<_SidebarPersonaItem> {
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
           onTap: widget.onTap,
-          child: AnimatedContainer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(
+              end: widget.selected ? 1.0 : (_hovered ? 0.5 : 0.0),
+            ),
             duration: CladeMotion.fast,
             curve: CladeMotion.editorial,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-            decoration: BoxDecoration(
-              color: widget.selected
-                  ? warm.surfaceCard
-                  : _hovered
-                      ? warm.surfaceSoft
-                      : Colors.transparent,
-              borderRadius: BorderRadius.circular(CladeRadius.tile - 2),
-              border: Border.all(
-                color: widget.selected ? warm.hairline : Colors.transparent,
-              ),
-            ),
+            builder: (context, t, inner) {
+              final bg = t >= 0.5
+                  ? Color.lerp(
+                      warm.surfaceSoft,
+                      warm.surfaceCard,
+                      (t - 0.5) * 2.0,
+                    )
+                  : Color.lerp(
+                      Colors.transparent,
+                      warm.surfaceSoft,
+                      t * 2.0,
+                    );
+              final borderT = ((t - 0.5) * 2.0).clamp(0.0, 1.0);
+              return Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(CladeRadius.tooltip),
+                  border: Border.all(
+                    color: Color.lerp(
+                      Colors.transparent,
+                      warm.hairline,
+                      borderT,
+                    )!,
+                  ),
+                ),
+                child: inner,
+              );
+            },
             child: Row(
               children: [
                 PersonaAvatar(persona: p, size: 32),
@@ -2328,31 +2351,36 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: widget.onChat,
-        child: AnimatedContainer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
           duration: CladeMotion.fast,
           curve: CladeMotion.editorial,
-          constraints: const BoxConstraints(minHeight: 204),
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: warm.surfaceCard,
-            borderRadius: BorderRadius.circular(CladeRadius.card),
-            border: Border.all(
-              color: widget.isSelected
-                  ? warm.primary
-                  : _hovered
-                      ? warm.mutedSoft
-                      : warm.hairline,
-            ),
-            boxShadow: _hovered
-                ? [
-                    BoxShadow(
-                      color: warm.hoverShadow,
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
+          builder: (context, t, inner) {
+            final borderColor = widget.isSelected
+                ? warm.primary
+                : Color.lerp(warm.hairline, warm.mutedSoft, t)!;
+            return Container(
+              constraints: const BoxConstraints(minHeight: 204),
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: warm.surfaceCard,
+                borderRadius: BorderRadius.circular(CladeRadius.card),
+                border: Border.all(color: borderColor),
+                boxShadow: t > 0.01
+                    ? [
+                        BoxShadow(
+                          color: warm.hoverShadow.withValues(
+                            alpha: warm.hoverShadow.a * t,
+                          ),
+                          blurRadius: 6,
+                          offset: const Offset(0, 2),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: inner,
+            );
+          },
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: MainAxisAlignment.spaceBetween,

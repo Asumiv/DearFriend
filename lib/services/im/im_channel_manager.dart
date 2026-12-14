@@ -58,6 +58,7 @@ class ImChannelManager {
   final Map<String, ImChannelRuntimeStatus> _statuses = {};
   final Map<String, Future<void>> _personaQueues = {};
   final Map<String, DateTime> _lastOutboundAt = {};
+  Future<void> _syncChain = Future<void>.value();
 
   bool _disposed = false;
 
@@ -110,8 +111,16 @@ class ImChannelManager {
   }
 
   /// Synchronizes live adapters against the persisted list of [bindings].
-  /// Only restarts an adapter when its connection configuration actually changes.
-  Future<void> syncBindings(List<ImChannelBinding> bindings) async {
+  /// Serializes overlapping calls so a slow `dispose()` can never race with a
+  /// concurrent sync and leak duplicate adapters.
+  Future<void> syncBindings(List<ImChannelBinding> bindings) {
+    final snapshot = List<ImChannelBinding>.from(bindings);
+    final next = _syncChain.then((_) => _syncBindingsSerial(snapshot));
+    _syncChain = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _syncBindingsSerial(List<ImChannelBinding> bindings) async {
     if (_disposed) return;
 
     final nextById = {for (final b in bindings) b.id: b};
@@ -198,6 +207,7 @@ class ImChannelManager {
       );
       _statuses[binding.id] = adapter.currentStatus;
       unawaited(adapter.connect());
+      _statuses[binding.id] = adapter.currentStatus;
     }
 
     onStatusChanged?.call();
@@ -211,16 +221,22 @@ class ImChannelManager {
     final handler = onInboundMessage;
     if (handler == null || _disposed) return;
 
-    final prev = _personaQueues[binding.personaId] ?? Future<void>.value();
-    final next = prev.then((_) async {
+    final personaId = binding.personaId;
+    final prev = _personaQueues[personaId] ?? Future<void>.value();
+    late final Future<void> next;
+    next = prev.then((_) async {
       if (_disposed) return;
       try {
         await handler(binding, adapter, message);
       } catch (_) {
         // Handler errors are surfaced cleanly inside AppState / status.
       }
+    }).whenComplete(() {
+      if (identical(_personaQueues[personaId], next)) {
+        _personaQueues.remove(personaId);
+      }
     });
-    _personaQueues[binding.personaId] = next;
+    _personaQueues[personaId] = next;
   }
 
   /// Sends a single text segment through [adapter] while respecting the
@@ -402,8 +418,6 @@ class ImChannelManager {
       b.allowedSenderIdsRaw.trim(),
       b.sandbox,
       b.allowGroupAt,
-      b.pacingMode.storageKey,
-      b.minReplyIntervalMs,
     ].join('|');
   }
 

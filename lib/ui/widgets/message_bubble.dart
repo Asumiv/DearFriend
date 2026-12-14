@@ -17,21 +17,6 @@ class TimeDivider extends StatelessWidget {
 
   final DateTime timestamp;
 
-  static String formatFriendly(DateTime dt, {DateTime? now}) {
-    final current = now ?? DateTime.now();
-    final today = DateTime(current.year, current.month, current.day);
-    final date = DateTime(dt.year, dt.month, dt.day);
-    final diffDays = today.difference(date).inDays;
-    final hm = DateFormat('HH:mm').format(dt);
-
-    if (diffDays == 0) return '今天 $hm';
-    if (diffDays == 1) return '昨天 $hm';
-    if (dt.year == current.year) {
-      return DateFormat('M月d日 HH:mm').format(dt);
-    }
-    return DateFormat('yyyy年M月d日 HH:mm').format(dt);
-  }
-
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
@@ -520,21 +505,28 @@ class _TinyActionButtonState extends State<_TinyActionButton> {
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
           onTap: widget.onTap,
-          child: AnimatedContainer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
             duration: CladeMotion.fast,
-            margin: const EdgeInsets.only(left: 2),
-            padding: const EdgeInsets.all(4.5),
-            decoration: BoxDecoration(
-              color: _hovered ? warm.surfaceCard : Colors.transparent,
-              borderRadius: BorderRadius.circular(CladeRadius.tag),
-            ),
-            child: Icon(
-              widget.icon,
-              size: 13.5,
-              color: _hovered
-                  ? (widget.color ?? warm.ink)
-                  : (widget.color?.withValues(alpha: 0.78) ?? warm.mutedSoft),
-            ),
+            curve: CladeMotion.editorial,
+            builder: (context, t, _) {
+              final idleIconColor =
+                  widget.color?.withValues(alpha: 0.78) ?? warm.mutedSoft;
+              final hoverIconColor = widget.color ?? warm.ink;
+              return Container(
+                margin: const EdgeInsets.only(left: 2),
+                padding: const EdgeInsets.all(4.5),
+                decoration: BoxDecoration(
+                  color: Color.lerp(Colors.transparent, warm.surfaceCard, t),
+                  borderRadius: BorderRadius.circular(CladeRadius.tag),
+                ),
+                child: Icon(
+                  widget.icon,
+                  size: 13.5,
+                  color: Color.lerp(idleIconColor, hoverIconColor, t),
+                ),
+              );
+            },
           ),
         ),
       ),

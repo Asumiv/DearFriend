@@ -401,24 +401,38 @@ class _MemoryViewState extends State<MemoryView> {
                                 setState(() => _selectedCategory = _allKey);
                                 state.selectPersona(p.id);
                               },
-                              child: AnimatedContainer(
+                              child: TweenAnimationBuilder<double>(
+                                tween: Tween<double>(
+                                  end: selected ? 1.0 : 0.0,
+                                ),
                                 duration: CladeMotion.fast,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: selected
-                                      ? warm.surfaceCard
-                                      : warm.canvas,
-                                  borderRadius: BorderRadius.circular(
-                                      CladeRadius.control),
-                                  border: Border.all(
-                                    color: selected
-                                        ? warm.primary.withValues(alpha: 0.45)
-                                        : warm.hairline,
-                                  ),
-                                ),
+                                curve: CladeMotion.editorial,
+                                builder: (context, t, inner) {
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Color.lerp(
+                                        warm.canvas,
+                                        warm.surfaceCard,
+                                        t,
+                                      ),
+                                      borderRadius: BorderRadius.circular(
+                                        CladeRadius.control,
+                                      ),
+                                      border: Border.all(
+                                        color: Color.lerp(
+                                          warm.hairline,
+                                          warm.primary.withValues(alpha: 0.45),
+                                          t,
+                                        )!,
+                                      ),
+                                    ),
+                                    child: inner,
+                                  );
+                                },
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -554,24 +568,36 @@ class _MemoryViewState extends State<MemoryView> {
                           child: GestureDetector(
                             onTap: () =>
                                 setState(() => _selectedCategory = cat),
-                            child: AnimatedContainer(
+                            child: TweenAnimationBuilder<double>(
+                              tween: Tween<double>(end: active ? 1.0 : 0.0),
                               duration: CladeMotion.fast,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: active
-                                    ? warm.surfaceCard
-                                    : Colors.transparent,
-                                borderRadius:
-                                    BorderRadius.circular(CladeRadius.control),
-                                border: Border.all(
-                                  color: active
-                                      ? warm.hairline
-                                      : Colors.transparent,
-                                ),
-                              ),
+                              curve: CladeMotion.editorial,
+                              builder: (context, t, inner) {
+                                return Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Color.lerp(
+                                      Colors.transparent,
+                                      warm.surfaceCard,
+                                      t,
+                                    ),
+                                    borderRadius: BorderRadius.circular(
+                                      CladeRadius.control,
+                                    ),
+                                    border: Border.all(
+                                      color: Color.lerp(
+                                        Colors.transparent,
+                                        warm.hairline,
+                                        t,
+                                      )!,
+                                    ),
+                                  ),
+                                  child: inner,
+                                );
+                              },
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -1038,27 +1064,43 @@ class _MemoryEditorModalBodyState extends State<_MemoryEditorModalBody> {
                   setState(() => _selectedCategory = cat);
                   widget.onCategoryChanged(cat);
                 },
-                child: AnimatedContainer(
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween<double>(end: active ? 1.0 : 0.0),
                   duration: CladeMotion.fast,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: active ? warm.primaryWash : warm.surfaceSoft,
-                    borderRadius: BorderRadius.circular(CladeRadius.control),
-                    border: Border.all(
-                      color: active ? warm.primary : warm.hairline,
-                    ),
-                  ),
-                  child: Text(
-                    t.categoryDisplay(cat),
-                    style: TextStyle(
-                      color: active ? warm.primary : warm.muted,
-                      fontSize: 12.5,
-                      fontWeight: active ? FontWeight.w500 : FontWeight.w400,
-                    ),
-                  ),
+                  curve: CladeMotion.editorial,
+                  builder: (context, progress, _) {
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Color.lerp(
+                          warm.surfaceSoft,
+                          warm.primaryWash,
+                          progress,
+                        ),
+                        borderRadius:
+                            BorderRadius.circular(CladeRadius.control),
+                        border: Border.all(
+                          color: Color.lerp(
+                            warm.hairline,
+                            warm.primary,
+                            progress,
+                          )!,
+                        ),
+                      ),
+                      child: Text(
+                        t.categoryDisplay(cat),
+                        style: TextStyle(
+                          color: Color.lerp(warm.muted, warm.primary, progress),
+                          fontSize: 12.5,
+                          fontWeight:
+                              active ? FontWeight.w500 : FontWeight.w400,
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             );

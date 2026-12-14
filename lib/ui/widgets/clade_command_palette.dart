@@ -275,13 +275,20 @@ class _PaletteRowState extends State<_PaletteRow> {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: widget.onTap,
-        child: AnimatedContainer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
           duration: CladeMotion.fast,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-          decoration: BoxDecoration(
-            color: _hovered ? warm.surfaceSoft : Colors.transparent,
-            borderRadius: BorderRadius.circular(CladeRadius.control),
-          ),
+          curve: CladeMotion.editorial,
+          builder: (context, t, inner) {
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              decoration: BoxDecoration(
+                color: Color.lerp(Colors.transparent, warm.surfaceSoft, t),
+                borderRadius: BorderRadius.circular(CladeRadius.control),
+              ),
+              child: inner,
+            );
+          },
           child: Row(
             children: [
               if (action.persona != null)

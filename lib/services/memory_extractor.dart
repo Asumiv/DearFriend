@@ -1,11 +1,10 @@
-import 'dart:convert';
-
 import 'package:uuid/uuid.dart';
 
 import '../data/models/api_provider.dart';
 import '../data/models/chat_message.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
+import 'llm_response_utils.dart';
 import 'openai_chat_service.dart';
 
 class MemoryExtractionResult {
@@ -77,11 +76,8 @@ class MemoryExtractor {
       transcript.writeln('$speaker: ${entry.$2}');
     }
 
-    final existingText = existingMemories.isEmpty
-        ? '（暂无）'
-        : existingMemories
-            .map((e) => '- [${e.category}] ${e.content}')
-            .join('\n');
+    final existingText =
+        LlmResponseUtils.formatExistingMemoriesForPrompt(existingMemories);
 
     final systemMsg = '''
 你是一个安静、克制的对话记忆整理助手。请从下面的私人聊天记录中：
@@ -133,45 +129,20 @@ $transcript
     required String personaId,
     required List<MemoryItem> existingMemories,
   }) {
-    final cleaned = _stripCodeFences(_stripThinkBlocks(raw));
-    final jsonMap = _tryExtractJsonObject(cleaned);
+    final cleaned = LlmResponseUtils.stripCodeFences(
+      LlmResponseUtils.stripThinkBlocks(raw),
+    );
+    final jsonMap = LlmResponseUtils.tryExtractJsonObject(cleaned);
     if (jsonMap == null) {
       return const MemoryExtractionResult(newMemories: [], parsed: false);
     }
 
-    final existingNormalized = existingMemories
-        .map((m) => _normalizeForDedup(m.content))
-        .toSet();
-
-    final now = DateTime.now();
-    final extracted = <MemoryItem>[];
-    final rawList = jsonMap['memories'];
-    if (rawList is List) {
-      for (final item in rawList) {
-        if (item is! Map) continue;
-        final content = (item['content'] ?? '').toString().trim();
-        if (content.length < 2) continue;
-
-        final norm = _normalizeForDedup(content);
-        if (existingNormalized.contains(norm)) continue;
-        existingNormalized.add(norm);
-
-        final rawCat = (item['category'] ?? '其他').toString().trim();
-        final category =
-            MemoryItem.categories.contains(rawCat) ? rawCat : '其他';
-
-        extracted.add(
-          MemoryItem(
-            id: _uuid.v4(),
-            personaId: personaId,
-            content: content,
-            category: category,
-            enabled: true,
-            createdAt: now,
-          ),
-        );
-      }
-    }
+    final extracted = LlmResponseUtils.parseNewMemories(
+      rawList: jsonMap['memories'],
+      personaId: personaId,
+      existingMemories: existingMemories,
+      uuid: _uuid,
+    );
 
     final summaryRaw = jsonMap['summary']?.toString().trim();
     return MemoryExtractionResult(
@@ -180,49 +151,5 @@ $transcript
           (summaryRaw != null && summaryRaw.isNotEmpty) ? summaryRaw : null,
       parsed: true,
     );
-  }
-
-  String _stripThinkBlocks(String raw) {
-    return raw
-        .replaceAll(
-          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
-          '',
-        )
-        .trim();
-  }
-
-  String _stripCodeFences(String raw) {
-    final trimmed = raw.trim();
-    final fenceMatch =
-        RegExp(r'```(?:json)?\s*([\s\S]*?)\s*```').firstMatch(trimmed);
-    if (fenceMatch != null) {
-      return fenceMatch.group(1)!.trim();
-    }
-    return trimmed;
-  }
-
-  Map<String, dynamic>? _tryExtractJsonObject(String text) {
-    try {
-      final decoded = jsonDecode(text);
-      if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {
-      final start = text.indexOf('{');
-      final end = text.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        try {
-          final decoded = jsonDecode(text.substring(start, end + 1));
-          if (decoded is Map<String, dynamic>) return decoded;
-        } catch (_) {
-          return null;
-        }
-      }
-    }
-    return null;
-  }
-
-  String _normalizeForDedup(String s) {
-    return s
-        .toLowerCase()
-        .replaceAll(RegExp(r'[\s，。！？、,.!?；;：:"“”‘’]+'), '');
   }
 }

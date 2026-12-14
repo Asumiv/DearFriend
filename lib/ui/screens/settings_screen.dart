@@ -1536,31 +1536,36 @@ class _ProviderBookCardState extends State<_ProviderBookCard> {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: widget.onSelect,
-        child: AnimatedContainer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
           duration: CladeMotion.fast,
           curve: CladeMotion.editorial,
-          constraints: const BoxConstraints(minHeight: 138),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: widget.isDefault ? warm.surfaceCard : warm.canvas,
-            borderRadius: BorderRadius.circular(CladeRadius.card),
-            border: Border.all(
-              color: widget.isDefault
-                  ? warm.primary
-                  : _hovered
-                      ? warm.mutedSoft
-                      : warm.hairline,
-            ),
-            boxShadow: _hovered
-                ? [
-                    BoxShadow(
-                      color: warm.hoverShadow,
-                      blurRadius: 4,
-                      offset: const Offset(0, 1),
-                    ),
-                  ]
-                : null,
-          ),
+          builder: (context, t, inner) {
+            final borderColor = widget.isDefault
+                ? warm.primary
+                : Color.lerp(warm.hairline, warm.mutedSoft, t)!;
+            return Container(
+              constraints: const BoxConstraints(minHeight: 138),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: widget.isDefault ? warm.surfaceCard : warm.canvas,
+                borderRadius: BorderRadius.circular(CladeRadius.card),
+                border: Border.all(color: borderColor),
+                boxShadow: t > 0.01
+                    ? [
+                        BoxShadow(
+                          color: warm.hoverShadow.withValues(
+                            alpha: warm.hoverShadow.a * t,
+                          ),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: inner,
+            );
+          },
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2196,24 +2201,30 @@ class _PresetChip extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: onTap,
-        child: AnimatedContainer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: selected ? 1.0 : 0.0),
           duration: CladeMotion.fast,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: selected ? warm.primaryWash : warm.surfaceSoft,
-            borderRadius: BorderRadius.circular(CladeRadius.control),
-            border: Border.all(
-              color: selected ? warm.primary : warm.hairline,
-            ),
-          ),
-          child: Text(
-            label,
-            style: CladeFonts.mono(
-              context,
-              size: 11.5,
-              color: selected ? warm.primary : warm.muted,
-            ),
-          ),
+          curve: CladeMotion.editorial,
+          builder: (context, t, _) {
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: Color.lerp(warm.surfaceSoft, warm.primaryWash, t),
+                borderRadius: BorderRadius.circular(CladeRadius.control),
+                border: Border.all(
+                  color: Color.lerp(warm.hairline, warm.primary, t)!,
+                ),
+              ),
+              child: Text(
+                label,
+                style: CladeFonts.mono(
+                  context,
+                  size: 11.5,
+                  color: Color.lerp(warm.muted, warm.primary, t),
+                ),
+              ),
+            );
+          },
         ),
       ),
     );

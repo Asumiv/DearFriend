@@ -95,7 +95,9 @@ class WechatClawBotLoginClient {
     if (qrcode.isEmpty || content.isEmpty) {
       final msg = decoded['errmsg']?.toString() ?? decoded['message']?.toString();
       throw ImAdapterException(
-        msg != null && msg.isNotEmpty ? '获取二维码失败：$msg' : '未返回有效的二维码数据',
+        msg != null && msg.isNotEmpty
+            ? '获取二维码失败：${ImSecretSanitizer.redact(msg)}'
+            : '未返回有效的二维码数据',
       );
     }
 
@@ -204,6 +206,8 @@ class WechatClawBotAdapter implements ImChannelAdapter {
   final _statusController = StreamController<ImChannelRuntimeStatus>.broadcast();
   final _dedup = BoundedIdCache(maxEntries: 256);
 
+  static const int _maxCachedPeers = 256;
+
   /// Cached `typing_ticket` per user (valid for ~20-24h; refreshed after 18h).
   final Map<String, ({String ticket, DateTime expiresAt})> _typingTickets = {};
 
@@ -213,6 +217,47 @@ class WechatClawBotAdapter implements ImChannelAdapter {
   ImChannelRuntimeStatus _status;
   http.Client? _pollClient;
   http.Client? _actionClient;
+  Completer<void>? _backoffCancelCompleter;
+
+  void _rememberContextToken(String userId, String token) {
+    _contextTokens.remove(userId);
+    _contextTokens[userId] = token;
+    while (_contextTokens.length > _maxCachedPeers) {
+      _contextTokens.remove(_contextTokens.keys.first);
+    }
+  }
+
+  void _rememberTypingTicket(String userId, String ticket, DateTime expiresAt) {
+    _typingTickets.remove(userId);
+    _typingTickets[userId] = (ticket: ticket, expiresAt: expiresAt);
+    while (_typingTickets.length > _maxCachedPeers) {
+      _typingTickets.remove(_typingTickets.keys.first);
+    }
+  }
+
+  Future<void> _cancellableDelay(Duration duration) async {
+    final cancel = Completer<void>();
+    _backoffCancelCompleter = cancel;
+    final timer = Timer(duration, () {
+      if (!cancel.isCompleted) cancel.complete();
+    });
+    try {
+      await cancel.future;
+    } finally {
+      timer.cancel();
+      if (identical(_backoffCancelCompleter, cancel)) {
+        _backoffCancelCompleter = null;
+      }
+    }
+  }
+
+  void _cancelBackoff() {
+    final c = _backoffCancelCompleter;
+    _backoffCancelCompleter = null;
+    if (c != null && !c.isCompleted) {
+      c.complete();
+    }
+  }
 
   bool _shouldRun = false;
   bool _disposed = false;
@@ -473,13 +518,12 @@ class WechatClawBotAdapter implements ImChannelAdapter {
             autoDisabled: false,
           ),
         );
-        final multiplier = math.pow(2, math.min(_errorAttempt, 4)).toInt();
-        _errorAttempt++;
-        final delayMs = math.min(
-          30000,
-          _reconnectDelay.inMilliseconds * multiplier,
+        final delay = computeBackoffDelay(
+          attempt: _errorAttempt,
+          baseDelay: _reconnectDelay,
         );
-        await Future<void>.delayed(Duration(milliseconds: delayMs));
+        _errorAttempt++;
+        await _cancellableDelay(delay);
       }
     }
   }
@@ -518,7 +562,7 @@ class WechatClawBotAdapter implements ImChannelAdapter {
     }
 
     if (contextToken.isNotEmpty) {
-      _contextTokens[fromUserId] = contextToken;
+      _rememberContextToken(fromUserId, contextToken);
     }
 
     if (text.isEmpty) return;
@@ -580,9 +624,10 @@ class WechatClawBotAdapter implements ImChannelAdapter {
       final ticket = (decoded['typing_ticket'] as String? ?? '').trim();
       if (ticket.isEmpty) return null;
 
-      _typingTickets[userId] = (
-        ticket: ticket,
-        expiresAt: now.add(const Duration(hours: 18)),
+      _rememberTypingTicket(
+        userId,
+        ticket,
+        now.add(const Duration(hours: 18)),
       );
       return ticket;
     } catch (_) {
@@ -669,6 +714,23 @@ class WechatClawBotAdapter implements ImChannelAdapter {
       throw ImAdapterException('发送微信 ClawBot 消息失败：${_sanitize(e)}');
     }
 
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      _shouldRun = false;
+      _loopEpoch++;
+      _cancelBackoff();
+      _closePollClient();
+      _emitStatus(
+        _status.copyWith(
+          state: ImConnectionState.error,
+          lastError: '微信 ClawBot 凭证已失效（HTTP ${resp.statusCode}），请重新扫码授权',
+          autoDisabled: true,
+        ),
+      );
+      throw ImAdapterException(
+        '微信 ClawBot 凭证已失效（HTTP ${resp.statusCode}）',
+        statusCode: resp.statusCode,
+      );
+    }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw ImAdapterException(
         '微信 ClawBot 发送失败（HTTP ${resp.statusCode}）',
@@ -683,6 +745,20 @@ class WechatClawBotAdapter implements ImChannelAdapter {
         if (decoded is Map<String, dynamic>) {
           final ret = (decoded['ret'] as num?)?.toInt() ?? 0;
           final errcode = (decoded['errcode'] as num?)?.toInt() ?? 0;
+          if (ret == -14 || errcode == -14) {
+            _shouldRun = false;
+            _loopEpoch++;
+            _cancelBackoff();
+            _closePollClient();
+            _emitStatus(
+              _status.copyWith(
+                state: ImConnectionState.error,
+                lastError: '微信 ClawBot 登录会话已过期（-14），请重新扫码登录',
+                autoDisabled: true,
+              ),
+            );
+            throw const ImAdapterException('微信 ClawBot 登录会话已过期（-14）');
+          }
           if (ret != 0 || errcode != 0) {
             final msg = decoded['errmsg']?.toString() ?? '发送被拒绝';
             throw ImAdapterException(
@@ -806,6 +882,7 @@ class WechatClawBotAdapter implements ImChannelAdapter {
     _shouldRun = false;
     _loopEpoch++;
     _errorAttempt = 0;
+    _cancelBackoff();
     _closePollClient();
     _emitStatus(
       _status.copyWith(
@@ -821,7 +898,10 @@ class WechatClawBotAdapter implements ImChannelAdapter {
     _disposed = true;
     _shouldRun = false;
     _loopEpoch++;
+    _cancelBackoff();
     _closePollClient();
+    _typingTickets.clear();
+    _contextTokens.clear();
     final act = _actionClient;
     _actionClient = null;
     if (act != null) {

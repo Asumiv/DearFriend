@@ -438,20 +438,32 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                         child: GestureDetector(
                                           onTap: () =>
                                               setState(() => _avatarColor = c),
-                                          child: AnimatedContainer(
-                                            duration: CladeMotion.fast,
-                                            width: 26,
-                                            height: 26,
-                                            padding: const EdgeInsets.all(2.5),
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              border: Border.all(
-                                                color: selected
-                                                    ? warm.ink
-                                                    : Colors.transparent,
-                                                width: 1.6,
-                                              ),
+                                          child: TweenAnimationBuilder<double>(
+                                            tween: Tween<double>(
+                                              end: selected ? 1.0 : 0.0,
                                             ),
+                                            duration: CladeMotion.fast,
+                                            curve: CladeMotion.editorial,
+                                            builder: (context, t, inner) {
+                                              return Container(
+                                                width: 26,
+                                                height: 26,
+                                                padding:
+                                                    const EdgeInsets.all(2.5),
+                                                decoration: BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(
+                                                    color: Color.lerp(
+                                                      Colors.transparent,
+                                                      warm.ink,
+                                                      t,
+                                                    )!,
+                                                    width: 1.6,
+                                                  ),
+                                                ),
+                                                child: inner,
+                                              );
+                                            },
                                             child: Container(
                                               decoration: BoxDecoration(
                                                 color: Color(c),
@@ -477,26 +489,40 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                             _emojiCtrl.text = em;
                                             _avatarImagePath = null;
                                           }),
-                                          child: AnimatedContainer(
-                                            duration: CladeMotion.fast,
-                                            width: 34,
-                                            height: 34,
-                                            decoration: BoxDecoration(
-                                              color: selected
-                                                  ? warm.canvas
-                                                  : warm.canvas
-                                                      .withValues(alpha: 0.45),
-                                              borderRadius:
-                                                  BorderRadius.circular(
-                                                CladeRadius.control,
-                                              ),
-                                              border: Border.all(
-                                                color: selected
-                                                    ? warm.primary
-                                                    : warm.hairline,
-                                              ),
+                                          child: TweenAnimationBuilder<double>(
+                                            tween: Tween<double>(
+                                              end: selected ? 1.0 : 0.0,
                                             ),
-                                            alignment: Alignment.center,
+                                            duration: CladeMotion.fast,
+                                            curve: CladeMotion.editorial,
+                                            builder: (context, t, inner) {
+                                              return Container(
+                                                width: 34,
+                                                height: 34,
+                                                decoration: BoxDecoration(
+                                                  color: Color.lerp(
+                                                    warm.canvas.withValues(
+                                                      alpha: 0.45,
+                                                    ),
+                                                    warm.canvas,
+                                                    t,
+                                                  ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    CladeRadius.control,
+                                                  ),
+                                                  border: Border.all(
+                                                    color: Color.lerp(
+                                                      warm.hairline,
+                                                      warm.primary,
+                                                      t,
+                                                    )!,
+                                                  ),
+                                                ),
+                                                alignment: Alignment.center,
+                                                child: inner,
+                                              );
+                                            },
                                             child: Text(
                                               em,
                                               style:

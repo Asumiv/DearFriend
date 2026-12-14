@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 
@@ -8,6 +6,7 @@ import '../data/models/chat_message.dart';
 import '../data/models/context_summary_chunk.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
+import 'llm_response_utils.dart';
 import 'openai_chat_service.dart';
 import 'token_estimator.dart';
 
@@ -90,11 +89,8 @@ class ContextCompressor {
             .map((c) => '- ${c.summary.trim()}')
             .join('\n');
 
-    final existingMemText = existingMemories.isEmpty
-        ? '（暂无）'
-        : existingMemories
-            .map((e) => '- [${e.category}] ${e.content}')
-            .join('\n');
+    final existingMemText =
+        LlmResponseUtils.formatExistingMemoriesForPrompt(existingMemories);
 
     final systemMsg = extractMemories
         ? '''
@@ -233,8 +229,10 @@ $transcript
     required List<MemoryItem> existingMemories,
     bool extractMemories = true,
   }) {
-    final cleaned = _stripCodeFences(_stripThinkBlocks(raw));
-    final jsonMap = _tryExtractJsonObject(cleaned);
+    final cleaned = LlmResponseUtils.stripCodeFences(
+      LlmResponseUtils.stripThinkBlocks(raw),
+    );
+    final jsonMap = LlmResponseUtils.tryExtractJsonObject(cleaned);
     if (jsonMap == null) {
       final fallback = cleaned.trim();
       return ContextCompressionResult(
@@ -245,41 +243,14 @@ $transcript
     }
 
     final summary = (jsonMap['summary'] ?? '').toString().trim();
-    final extracted = <MemoryItem>[];
-
-    if (extractMemories) {
-      final existingNormalized = existingMemories
-          .map((m) => _normalizeForDedup(m.content))
-          .toSet();
-      final now = DateTime.now();
-      final rawList = jsonMap['memories'];
-      if (rawList is List) {
-        for (final item in rawList) {
-          if (item is! Map) continue;
-          final content = (item['content'] ?? '').toString().trim();
-          if (content.length < 2) continue;
-
-          final norm = _normalizeForDedup(content);
-          if (existingNormalized.contains(norm)) continue;
-          existingNormalized.add(norm);
-
-          final rawCat = (item['category'] ?? '其他').toString().trim();
-          final category =
-              MemoryItem.categories.contains(rawCat) ? rawCat : '其他';
-
-          extracted.add(
-            MemoryItem(
-              id: _uuid.v4(),
-              personaId: personaId,
-              content: content,
-              category: category,
-              enabled: true,
-              createdAt: now,
-            ),
-          );
-        }
-      }
-    }
+    final extracted = extractMemories
+        ? LlmResponseUtils.parseNewMemories(
+            rawList: jsonMap['memories'],
+            personaId: personaId,
+            existingMemories: existingMemories,
+            uuid: _uuid,
+          )
+        : const <MemoryItem>[];
 
     return ContextCompressionResult(
       summary: summary.isNotEmpty ? summary : cleaned.trim(),
@@ -288,9 +259,10 @@ $transcript
     );
   }
 
+  static final DateFormat _dayFmt = DateFormat('yyyy-MM-dd');
+  static final DateFormat _timeFmt = DateFormat('HH:mm');
+
   String _buildTranscript(List<ChatMessage> messages, String personaName) {
-    final dayFmt = DateFormat('yyyy-MM-dd');
-    final timeFmt = DateFormat('HH:mm');
     final buf = StringBuffer();
     String? lastDay;
 
@@ -310,13 +282,13 @@ $transcript
     }
 
     for (final entry in merged) {
-      final day = dayFmt.format(entry.$2);
+      final day = _dayFmt.format(entry.$2);
       if (day != lastDay) {
         buf.writeln('--- $day ---');
         lastDay = day;
       }
       final speaker = entry.$1 == MessageRole.user ? '用户' : personaName;
-      buf.writeln('[${timeFmt.format(entry.$2)}] $speaker: ${entry.$3}');
+      buf.writeln('[${_timeFmt.format(entry.$2)}] $speaker: ${entry.$3}');
     }
     return buf.toString().trim();
   }
@@ -329,49 +301,5 @@ $transcript
         : '[发送了 ${m.imagePaths.length} 张图片]';
     if (trimmed.isEmpty) return tag;
     return '$trimmed $tag';
-  }
-
-  String _stripThinkBlocks(String raw) {
-    return raw
-        .replaceAll(
-          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
-          '',
-        )
-        .trim();
-  }
-
-  String _stripCodeFences(String raw) {
-    final trimmed = raw.trim();
-    final fenceMatch =
-        RegExp(r'```(?:json)?\s*([\s\S]*?)\s*```').firstMatch(trimmed);
-    if (fenceMatch != null) {
-      return fenceMatch.group(1)!.trim();
-    }
-    return trimmed;
-  }
-
-  Map<String, dynamic>? _tryExtractJsonObject(String text) {
-    try {
-      final decoded = jsonDecode(text);
-      if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {
-      final start = text.indexOf('{');
-      final end = text.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        try {
-          final decoded = jsonDecode(text.substring(start, end + 1));
-          if (decoded is Map<String, dynamic>) return decoded;
-        } catch (_) {
-          return null;
-        }
-      }
-    }
-    return null;
-  }
-
-  String _normalizeForDedup(String s) {
-    return s
-        .toLowerCase()
-        .replaceAll(RegExp(r'[\s，。！？、,.!?；;：:"“”‘’]+'), '');
   }
 }

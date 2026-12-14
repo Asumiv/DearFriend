@@ -672,16 +672,29 @@ class _SendActionButtonState extends State<_SendActionButton> {
         cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
         child: GestureDetector(
           onTap: widget.onTap,
-          child: AnimatedContainer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(
+              end: (enabled && _hovered && widget.background == warm.primary)
+                  ? 1.0
+                  : 0.0,
+            ),
             duration: CladeMotion.fast,
             curve: CladeMotion.editorial,
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(CladeRadius.control + 2),
-            ),
-            alignment: Alignment.center,
+            builder: (context, t, inner) {
+              final effectiveBg = widget.background == warm.primary
+                  ? Color.lerp(warm.primary, warm.primaryActive, t)!
+                  : bg;
+              return Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: effectiveBg,
+                  borderRadius: BorderRadius.circular(CladeRadius.tooltip),
+                ),
+                alignment: Alignment.center,
+                child: inner,
+              );
+            },
             child: Icon(widget.icon, size: 18, color: widget.foreground),
           ),
         ),

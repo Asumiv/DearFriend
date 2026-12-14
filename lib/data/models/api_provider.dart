@@ -113,6 +113,38 @@ class ApiProviderConfig {
     );
   }
 
+  static double _clampTemperature(dynamic raw) {
+    final v = (raw is num) ? raw.toDouble() : 0.85;
+    if (v.isNaN || v.isInfinite) return 0.85;
+    return v.clamp(0.0, 2.0);
+  }
+
+  static int _clampMaxTokens(dynamic raw) {
+    final v = (raw is num) ? raw.toInt() : 2048;
+    return v.clamp(64, 131072);
+  }
+
+  static int _clampContextMessageLimit(dynamic raw) {
+    final v = (raw is num) ? raw.toInt() : defaultContextMessageLimit;
+    return v.clamp(0, 500);
+  }
+
+  static int _clampContextTokenLimit(dynamic raw) {
+    final v = (raw is num) ? raw.toInt() : defaultContextTokenLimit;
+    return v.clamp(0, 2000000);
+  }
+
+  /// Returns `true` when [normalizedBaseUrl] uses `http` or `https` with a
+  /// non-empty host.
+  bool get hasValidBaseUrl {
+    final norm = normalizedBaseUrl;
+    if (norm.isEmpty) return false;
+    final uri = Uri.tryParse(norm);
+    if (uri == null || uri.host.isEmpty) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return scheme == 'https' || scheme == 'http';
+  }
+
   /// Normalizes user-entered Base URLs according to [protocol] so bare hosts,
   /// versioned prefixes, and pasted full endpoint URLs all resolve cleanly.
   String get normalizedBaseUrl {
@@ -227,17 +259,17 @@ class ApiProviderConfig {
       baseUrl: map['base_url'] as String,
       apiKey: secretApiKey ?? '',
       model: map['model'] as String,
-      protocol: ApiProtocol.fromWireValue(map['protocol'] as String?),
-      temperature: (map['temperature'] as num?)?.toDouble() ?? 0.85,
-      maxTokens: (map['max_tokens'] as num?)?.toInt() ?? 2048,
-      contextMessageLimit:
-          (map['context_message_limit'] as num?)?.toInt() ??
-              defaultContextMessageLimit,
-      contextTokenLimit:
-          (map['context_token_limit'] as num?)?.toInt() ??
-              defaultContextTokenLimit,
-      createdAt: map['created_at'] != null
-          ? DateTime.fromMillisecondsSinceEpoch(map['created_at'] as int)
+      protocol: ApiProtocol.fromWireValue(map['protocol']?.toString()),
+      temperature: _clampTemperature(map['temperature']),
+      maxTokens: _clampMaxTokens(map['max_tokens']),
+      contextMessageLimit: _clampContextMessageLimit(
+        map['context_message_limit'],
+      ),
+      contextTokenLimit: _clampContextTokenLimit(map['context_token_limit']),
+      createdAt: map['created_at'] is num
+          ? DateTime.fromMillisecondsSinceEpoch(
+              (map['created_at'] as num).toInt(),
+            )
           : null,
     );
   }
@@ -259,22 +291,24 @@ class ApiProviderConfig {
   }
 
   factory ApiProviderConfig.fromJson(Map<String, dynamic> json) {
+    final rawId = json['id'];
+    if (rawId is! String || rawId.trim().isEmpty) {
+      throw const FormatException('ApiProviderConfig 缺少有效的 id');
+    }
     return ApiProviderConfig(
-      id: json['id'] as String,
-      name: json['name'] as String? ?? 'Unnamed API',
-      baseUrl: json['baseUrl'] as String? ?? '',
-      apiKey: json['apiKey'] as String? ?? '',
-      model: json['model'] as String? ?? '',
-      protocol: ApiProtocol.fromWireValue(json['protocol'] as String?),
-      temperature: (json['temperature'] as num?)?.toDouble() ?? 0.85,
-      maxTokens: (json['maxTokens'] as num?)?.toInt() ?? 2048,
-      contextMessageLimit:
-          (json['contextMessageLimit'] as num?)?.toInt() ??
-              defaultContextMessageLimit,
-      contextTokenLimit:
-          (json['contextTokenLimit'] as num?)?.toInt() ??
-              defaultContextTokenLimit,
-      createdAt: json['createdAt'] != null
+      id: rawId,
+      name: json['name'] is String ? json['name'] as String : 'Unnamed API',
+      baseUrl: json['baseUrl'] is String ? json['baseUrl'] as String : '',
+      apiKey: json['apiKey'] is String ? json['apiKey'] as String : '',
+      model: json['model'] is String ? json['model'] as String : '',
+      protocol: ApiProtocol.fromWireValue(json['protocol']?.toString()),
+      temperature: _clampTemperature(json['temperature']),
+      maxTokens: _clampMaxTokens(json['maxTokens']),
+      contextMessageLimit: _clampContextMessageLimit(
+        json['contextMessageLimit'],
+      ),
+      contextTokenLimit: _clampContextTokenLimit(json['contextTokenLimit']),
+      createdAt: json['createdAt'] is String
           ? DateTime.tryParse(json['createdAt'] as String)
           : null,
     );

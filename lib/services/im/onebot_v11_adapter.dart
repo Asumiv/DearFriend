@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import '../../data/models/im_channel_binding.dart';
 import 'im_channel_adapter.dart';
@@ -35,8 +34,10 @@ class OneBotV11Adapter implements ImChannelAdapter {
 
   bool _shouldRun = false;
   bool _disposed = false;
+  int _connectEpoch = 0;
   int _reconnectAttempt = 0;
   int _consecutiveFailures = 0;
+  bool _receivedValidFrameOnSocket = false;
   int _echoSeq = 0;
   String? _selfId;
 
@@ -192,7 +193,9 @@ class OneBotV11Adapter implements ImChannelAdapter {
 
   Future<void> _openConnection() async {
     if (!_shouldRun || _disposed) return;
+    final epoch = ++_connectEpoch;
     await _closeSocketOnly();
+    if (epoch != _connectEpoch || !_shouldRun || _disposed) return;
 
     if (!_binding.isValidEndpointUrl) {
       _shouldRun = false;
@@ -222,21 +225,24 @@ class OneBotV11Adapter implements ImChannelAdapter {
         headers: _buildHeaders(),
       ).timeout(const Duration(seconds: 12));
 
-      if (!_shouldRun || _disposed) {
+      if (epoch != _connectEpoch || !_shouldRun || _disposed) {
         await ws.close();
         return;
       }
 
+      ws.pingInterval = const Duration(seconds: 25);
       _socket = ws;
+      _receivedValidFrameOnSocket = false;
       _reconnectAttempt = 0;
-      _consecutiveFailures = 0;
 
       _socketSub = ws.listen(
         _handleFrame,
         onError: (Object err) {
+          if (epoch != _connectEpoch) return;
           _handleSocketClosed(errorMessage: _sanitize(err));
         },
         onDone: () {
+          if (epoch != _connectEpoch) return;
           _handleSocketClosed();
         },
         cancelOnError: true,
@@ -253,33 +259,36 @@ class OneBotV11Adapter implements ImChannelAdapter {
       // Query login info opportunistically for friendly UI status display.
       unawaited(_fetchLoginInfoBestEffort());
     } catch (e) {
-      if (!_shouldRun || _disposed) return;
-      _consecutiveFailures++;
-      final sanitized = _sanitize(e);
-      if (_consecutiveFailures >= maxConsecutiveFailures) {
-        _shouldRun = false;
-        _reconnectTimer?.cancel();
-        _reconnectTimer = null;
-        _emitStatus(
-          _status.copyWith(
-            state: ImConnectionState.error,
-            lastError:
-                '连续连接失败 $maxConsecutiveFailures 次，已自动关闭：$sanitized',
-            autoDisabled: true,
-          ),
-        );
-        return;
-      }
+      if (epoch != _connectEpoch || !_shouldRun || _disposed) return;
+      _recordFailureAndMaybeReconnect(_sanitize(e));
+    }
+  }
+
+  void _recordFailureAndMaybeReconnect(String sanitized) {
+    _consecutiveFailures++;
+    if (_consecutiveFailures >= maxConsecutiveFailures) {
+      _shouldRun = false;
+      _reconnectTimer?.cancel();
+      _reconnectTimer = null;
       _emitStatus(
         _status.copyWith(
           state: ImConnectionState.error,
           lastError:
-              '$sanitized（重试 $_consecutiveFailures/$maxConsecutiveFailures）',
-          autoDisabled: false,
+              '连续连接失败 $maxConsecutiveFailures 次，已自动关闭：$sanitized',
+          autoDisabled: true,
         ),
       );
-      _scheduleReconnect();
+      return;
     }
+    _emitStatus(
+      _status.copyWith(
+        state: ImConnectionState.error,
+        lastError:
+            '$sanitized（重试 $_consecutiveFailures/$maxConsecutiveFailures）',
+        autoDisabled: false,
+      ),
+    );
+    _scheduleReconnect();
   }
 
   Future<void> _fetchLoginInfoBestEffort() async {
@@ -314,6 +323,9 @@ class OneBotV11Adapter implements ImChannelAdapter {
     } catch (_) {
       return;
     }
+
+    _receivedValidFrameOnSocket = true;
+    _consecutiveFailures = 0;
 
     // 1. Action response matching a pending echo ID.
     final echo = packet['echo']?.toString();
@@ -590,6 +602,8 @@ class OneBotV11Adapter implements ImChannelAdapter {
   }
 
   void _handleSocketClosed({String? errorMessage}) {
+    final hadValidFrame = _receivedValidFrameOnSocket;
+    _receivedValidFrameOnSocket = false;
     _socketSub = null;
     _socket = null;
     _failAllPendingActions(
@@ -598,6 +612,13 @@ class OneBotV11Adapter implements ImChannelAdapter {
 
     if (!_shouldRun || _disposed) {
       _emitStatus(_status.copyWith(state: ImConnectionState.disconnected));
+      return;
+    }
+
+    if (!hadValidFrame) {
+      _recordFailureAndMaybeReconnect(
+        errorMessage ?? 'OneBot WebSocket 握手后立即断开，请检查地址或访问令牌',
+      );
       return;
     }
 
@@ -613,13 +634,12 @@ class OneBotV11Adapter implements ImChannelAdapter {
   void _scheduleReconnect() {
     if (!_shouldRun || _disposed) return;
     _reconnectTimer?.cancel();
-    final multiplier = math.pow(2, math.min(_reconnectAttempt, 4)).toInt();
-    _reconnectAttempt++;
-    final delayMs = math.min(
-      30000,
-      _reconnectDelay.inMilliseconds * multiplier,
+    final delay = computeBackoffDelay(
+      attempt: _reconnectAttempt,
+      baseDelay: _reconnectDelay,
     );
-    _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
+    _reconnectAttempt++;
+    _reconnectTimer = Timer(delay, () {
       if (_shouldRun && !_disposed) {
         unawaited(_openConnection());
       }

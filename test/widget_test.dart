@@ -1154,7 +1154,7 @@ void main() {
           expect(textFinder, findsOneWidget);
           final pillFinder = find.ancestor(
             of: textFinder,
-            matching: find.byType(AnimatedContainer),
+            matching: find.byType(Container),
           ).first;
           final textRect = tester.getRect(textFinder);
           final pillRect = tester.getRect(pillFinder);

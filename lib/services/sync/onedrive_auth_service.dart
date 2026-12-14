@@ -127,7 +127,8 @@ class OneDriveAuthService {
   SecretStore get _secretStore => secretStore;
 
   HttpServer? _activeCallbackServer;
-  bool _deviceCodeCancelled = false;
+  int _deviceCodeEpoch = 0;
+  Future<String>? _refreshInFlight;
 
   void dispose() {
     cancelPendingSignIn();
@@ -144,7 +145,7 @@ class OneDriveAuthService {
   }
 
   void cancelPendingSignIn() {
-    _deviceCodeCancelled = true;
+    _deviceCodeEpoch++;
     final server = _activeCallbackServer;
     _activeCallbackServer = null;
     if (server != null) {
@@ -212,12 +213,29 @@ class OneDriveAuthService {
       );
     }
 
-    final refreshed = await refreshAccessToken(
-      clientId: effectiveClientId,
-      refreshToken: stored.refreshToken,
-    );
-    await saveTokens(refreshed);
-    return refreshed.accessToken;
+    // Coalesce concurrent token refreshes so rotating refresh_tokens are never
+    // consumed twice simultaneously.
+    final inFlight = _refreshInFlight;
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final refreshFuture = () async {
+      final refreshed = await refreshAccessToken(
+        clientId: effectiveClientId,
+        refreshToken: stored.refreshToken,
+      );
+      await saveTokens(refreshed);
+      return refreshed.accessToken;
+    }();
+    _refreshInFlight = refreshFuture;
+    try {
+      return await refreshFuture;
+    } finally {
+      if (identical(_refreshInFlight, refreshFuture)) {
+        _refreshInFlight = null;
+      }
+    }
   }
 
   /// Refreshes an expired access token using the stored `refresh_token`.
@@ -429,7 +447,7 @@ class OneDriveAuthService {
         isAuthError: true,
       );
     }
-    _deviceCodeCancelled = false;
+    _deviceCodeEpoch++;
 
     final resp = await _postForm(
       Uri.parse('$_authorityBase/devicecode'),
@@ -481,11 +499,12 @@ class OneDriveAuthService {
     required OneDriveDeviceCodeSession session,
   }) async {
     final effectiveClientId = resolveClientId(clientId);
+    final epoch = _deviceCodeEpoch;
     var intervalSec = session.intervalSeconds;
 
-    while (!_deviceCodeCancelled && !session.isExpired) {
+    while (epoch == _deviceCodeEpoch && !clock().isAfter(session.expiresAt)) {
       await Future<void>.delayed(Duration(seconds: intervalSec));
-      if (_deviceCodeCancelled) {
+      if (epoch != _deviceCodeEpoch) {
         throw const CloudSyncTransportException('已取消 OneDrive 登录');
       }
 
@@ -535,7 +554,7 @@ class OneDriveAuthService {
       );
     }
 
-    if (_deviceCodeCancelled) {
+    if (epoch != _deviceCodeEpoch) {
       throw const CloudSyncTransportException('已取消 OneDrive 登录');
     }
     throw const CloudSyncTransportException('设备验证码已过期，请重新获取');

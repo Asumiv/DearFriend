@@ -950,6 +950,10 @@ class LocalStore {
       }
     }
 
+    var importedMessages = 0;
+    var importedMemories = 0;
+    var importedSummaries = 0;
+
     await db.transaction((txn) async {
       if (mode == ImportMode.replace) {
         await txn.delete('im_channels');
@@ -957,6 +961,7 @@ class LocalStore {
         await txn.delete('messages');
         await txn.delete('memories');
         await txn.delete('personas');
+        await txn.delete('sync_tombstones');
         if (importProviders && bundle.providers.isNotEmpty) {
           await txn.delete('api_providers');
         }
@@ -1003,6 +1008,7 @@ class LocalStore {
           msg.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
+        importedMessages++;
       }
 
       for (final mem in bundle.memories) {
@@ -1012,6 +1018,7 @@ class LocalStore {
           mem.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
+        importedMemories++;
       }
 
       for (final chunk in bundle.contextSummaries) {
@@ -1021,6 +1028,7 @@ class LocalStore {
           chunk.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
+        importedSummaries++;
       }
       await batch.commit(noResult: true);
     });
@@ -1050,10 +1058,10 @@ class LocalStore {
 
     return ImportResult(
       personasCount: bundle.personas.length,
-      messagesCount: bundle.messages.length,
-      memoriesCount: bundle.memories.length,
+      messagesCount: importedMessages,
+      memoriesCount: importedMemories,
       providersCount: importProviders ? bundle.providers.length : 0,
-      contextSummariesCount: bundle.contextSummaries.length,
+      contextSummariesCount: importedSummaries,
     );
   }
 }

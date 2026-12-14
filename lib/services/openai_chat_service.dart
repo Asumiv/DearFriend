@@ -41,11 +41,6 @@ class OpenAiChatService {
   static const String anthropicVersion = '2023-06-01';
   static const int _maxNonSseBufferChars = 1024 * 1024;
   static const int _maxErrorBodyChars = 8192;
-  static final RegExp _dataUrlPattern = RegExp(
-    r'^data:([^;]+);base64,(.+)$',
-    dotAll: true,
-    caseSensitive: false,
-  );
   static final RegExp _bearerHeaderPattern = RegExp(
     r'(Bearer\s+)[^\s",;\r\n]+',
     caseSensitive: false,
@@ -370,7 +365,7 @@ class OpenAiChatService {
       );
     }
 
-    final rawBody = utf8.decode(response.bodyBytes);
+    final rawBody = utf8.decode(response.bodyBytes, allowMalformed: true);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw OpenAiApiException(
         _redactSecret(
@@ -381,7 +376,12 @@ class OpenAiChatService {
       );
     }
 
-    final decoded = jsonDecode(rawBody);
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(rawBody);
+    } on FormatException {
+      throw const OpenAiApiException('模型列表接口返回格式异常（非有效 JSON）');
+    }
     if (decoded is! Map<String, dynamic>) {
       return const [];
     }
@@ -455,6 +455,9 @@ class OpenAiChatService {
   void _validateProvider(ApiProviderConfig provider) {
     if (provider.normalizedBaseUrl.isEmpty) {
       throw const OpenAiApiException('API Base URL 不能为空');
+    }
+    if (!provider.hasValidBaseUrl) {
+      throw const OpenAiApiException('API Base URL 格式无效（仅支持 http:// 或 https://）');
     }
     if (provider.normalizedModelId.isEmpty) {
       throw const OpenAiApiException('请填写或选择一个模型名称');
@@ -580,6 +583,17 @@ class OpenAiChatService {
     return body;
   }
 
+  static ({String mimeType, String data})? _parseBase64DataUrl(String url) {
+    if (url.length < 15) return null;
+    if (!url.substring(0, 5).toLowerCase().startsWith('data:')) return null;
+    final markerIdx = url.toLowerCase().indexOf(';base64,', 5);
+    if (markerIdx <= 5) return null;
+    final mimeType = url.substring(5, markerIdx).trim();
+    final data = url.substring(markerIdx + 8).trim();
+    if (mimeType.isEmpty || data.isEmpty) return null;
+    return (mimeType: mimeType, data: data);
+  }
+
   List<Map<String, dynamic>> _toAnthropicBlocks(dynamic content) {
     if (content is String) {
       final text = content.trim();
@@ -601,14 +615,14 @@ class OpenAiChatService {
         } else if (type == 'image_url') {
           final url = _extractImageUrl(item);
           if (url == null || url.isEmpty) continue;
-          final dataMatch = _dataUrlPattern.firstMatch(url);
-          if (dataMatch != null) {
+          final parsedData = _parseBase64DataUrl(url);
+          if (parsedData != null) {
             blocks.add({
               'type': 'image',
               'source': {
                 'type': 'base64',
-                'media_type': dataMatch.group(1)!.trim(),
-                'data': dataMatch.group(2)!.trim(),
+                'media_type': parsedData.mimeType,
+                'data': parsedData.data,
               },
             });
           } else if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -716,12 +730,12 @@ class OpenAiChatService {
         } else if (type == 'image_url') {
           final url = _extractImageUrl(item);
           if (url == null || url.isEmpty) continue;
-          final dataMatch = _dataUrlPattern.firstMatch(url);
-          if (dataMatch != null) {
+          final parsedData = _parseBase64DataUrl(url);
+          if (parsedData != null) {
             parts.add({
               'inlineData': {
-                'mimeType': dataMatch.group(1)!.trim(),
-                'data': dataMatch.group(2)!.trim(),
+                'mimeType': parsedData.mimeType,
+                'data': parsedData.data,
               },
             });
           } else if (url.startsWith('http://') || url.startsWith('https://')) {

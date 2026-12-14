@@ -279,6 +279,65 @@ class ChatImageStore {
     }
   }
 
+  /// Deletes a managed avatar file (never deletes files outside `avatars/`).
+  Future<void> deleteAvatar(String? storedPath) async {
+    if (storedPath == null) return;
+    final trimmed = storedPath.trim();
+    if (trimmed.isEmpty || p.isAbsolute(trimmed)) return;
+    if (!trimmed.startsWith('$avatarFolderName/')) return;
+    final file = await resolveFile(trimmed);
+    if (file != null && await file.exists()) {
+      try {
+        await file.delete();
+      } catch (_) {}
+    }
+  }
+
+  /// Removes unreferenced files under `chat_images/` and `avatars/` that are
+  /// older than [minAge] (default 10 minutes, avoiding races with freshly
+  /// picked drafts that haven't been saved yet).
+  Future<int> pruneOrphanFiles({
+    required Set<String> referencedImagePaths,
+    required Set<String> referencedAvatarPaths,
+    Duration minAge = const Duration(minutes: 10),
+  }) async {
+    final root = await ensureRootDir();
+    final cutoff = DateTime.now().subtract(minAge);
+    var deleted = 0;
+
+    Future<void> scanDir(
+      String subFolder,
+      Set<String> keepNormalized,
+    ) async {
+      final dir = Directory(p.join(root.path, subFolder));
+      if (!await dir.exists()) return;
+      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final rel = p
+            .relative(entity.path, from: root.path)
+            .replaceAll('\\', '/');
+        if (keepNormalized.contains(rel)) continue;
+        try {
+          final stat = await entity.stat();
+          if (stat.modified.isAfter(cutoff)) continue;
+          await entity.delete();
+          deleted++;
+        } catch (_) {}
+      }
+    }
+
+    final normalizedImages = referencedImagePaths
+        .map((s) => s.trim().replaceAll('\\', '/'))
+        .toSet();
+    final normalizedAvatars = referencedAvatarPaths
+        .map((s) => s.trim().replaceAll('\\', '/'))
+        .toSet();
+
+    await scanDir(folderName, normalizedImages);
+    await scanDir(avatarFolderName, normalizedAvatars);
+    return deleted;
+  }
+
   Future<void> deletePersonaImages(String personaId) async {
     final root = await ensureRootDir();
     final safePersona = _sanitizeSegment(personaId);
@@ -316,21 +375,39 @@ class ChatImageStore {
   }
 
   Future<Uint8List?> _tryDownscaleToPng(Uint8List bytes) async {
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    ui.FrameInfo? frame;
     try {
-      final codec = await ui.instantiateImageCodec(
-        bytes,
-        targetWidth: maxTargetDimension,
+      buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final srcW = descriptor.width;
+      final srcH = descriptor.height;
+      final longEdge = srcW > srcH ? srcW : srcH;
+      // Never upscale images whose longest edge is already within bounds.
+      if (longEdge <= maxTargetDimension || srcW <= 0 || srcH <= 0) {
+        return null;
+      }
+      final targetW = srcW >= srcH ? maxTargetDimension : null;
+      final targetH = srcH > srcW ? maxTargetDimension : null;
+      codec = await descriptor.instantiateCodec(
+        targetWidth: targetW,
+        targetHeight: targetH,
       );
-      final frame = await codec.getNextFrame();
+      frame = await codec.getNextFrame();
       final data = await frame.image.toByteData(
         format: ui.ImageByteFormat.png,
       );
-      frame.image.dispose();
-      codec.dispose();
       if (data == null) return null;
       return data.buffer.asUint8List();
     } catch (_) {
       return null;
+    } finally {
+      frame?.image.dispose();
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer?.dispose();
     }
   }
 }

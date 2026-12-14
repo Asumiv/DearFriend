@@ -461,12 +461,38 @@ class WebDavTransport implements CloudSyncTransport {
     return trimmed;
   }
 
+  static final RegExp _xmlEntityPattern = RegExp(
+    r'&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);',
+  );
+
   static String _unescapeXml(String input) {
-    return input
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .replaceAll('&apos;', "'");
+    return input.replaceAllMapped(_xmlEntityPattern, (m) {
+      final token = m.group(1)!;
+      switch (token) {
+        case 'amp':
+          return '&';
+        case 'lt':
+          return '<';
+        case 'gt':
+          return '>';
+        case 'quot':
+          return '"';
+        case 'apos':
+          return "'";
+        default:
+          if (token.startsWith('#x') || token.startsWith('#X')) {
+            final code = int.tryParse(token.substring(2), radix: 16);
+            if (code != null && code > 0 && code <= 0x10FFFF) {
+              return String.fromCharCode(code);
+            }
+          } else if (token.startsWith('#')) {
+            final code = int.tryParse(token.substring(1));
+            if (code != null && code > 0 && code <= 0x10FFFF) {
+              return String.fromCharCode(code);
+            }
+          }
+          return m.group(0)!;
+      }
+    });
   }
 }
