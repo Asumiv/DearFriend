@@ -173,18 +173,33 @@ jobs:
             $dartDefines += "--dart-define=ONEDRIVE_CLIENT_ID=$($env:ONEDRIVE_CLIENT_ID.Trim())"
           }
           flutter build windows --release @dartDefines
-      - name: Build Windows Installer (.exe)
+      - name: Build Windows Installer (.exe) & Portable (.zip)
         shell: pwsh
         env:
           APP_VER: ${{ needs.test.outputs.version }}
           NUM_VER: ${{ needs.test.outputs.numeric_version }}
         run: |
+          $releaseDir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path "$releaseDir\DearFriend.exe")) {
+            throw "Windows release binary not found in $releaseDir"
+          }
+
           $outputName = "DearFriend-$env:APP_VER-windows-x64-setup"
           iscc "/DMyAppVersion=$env:NUM_VER" "/DOutputName=$outputName" windows\installer\dearfriend.iss
+
+          $distDir = "dist"
+          if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+
+          Copy-Item "build\installer\$outputName.exe" -Destination $distDir
+          $zipPath = Join-Path $distDir "DearFriend-$env:APP_VER-windows-x64.zip"
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          Get-ChildItem $distDir | Format-Table Name, Length -AutoSize
       - uses: actions/upload-artifact@v4
         with:
           name: staging-windows
-          path: build/installer/DearFriend-*-windows-x64-setup.exe
+          path: dist/DearFriend-*-windows-x64*
           retention-days: 1
 
   build-macos:
@@ -296,9 +311,10 @@ jobs:
               "",
               "---",
               "",
-              "## 安装包下载 / Downloads（直出文件，无需解压 / Direct Installers）",
+              "## 安装包下载 / Downloads",
               "",
               f"- **Windows (x64 安装程序 / Installer)**：`DearFriend-{ver}-windows-x64-setup.exe`",
+              f"- **Windows (x64 便携版，解压即用 / Portable ZIP)**：`DearFriend-{ver}-windows-x64.zip`",
               f"- **macOS (Universal 镜像，支持 Apple Silicon & Intel)**：`DearFriend-{ver}-macos-universal.dmg`",
               f"- **Android (arm64-v8a，推荐大多数现代手机 / Recommended)**：`DearFriend-{ver}-arm64-v8a.apk`",
               f"- **Android (armeabi-v7a，旧款 32 位设备 / Legacy 32-bit)**：`DearFriend-{ver}-armeabi-v7a.apk`",
@@ -308,7 +324,7 @@ jobs:
               f.write("\n".join(parts).strip() + "\n")
           PY
           cat release_body.md
-      - name: Publish direct installers and APKs to GitHub Releases
+      - name: Publish installers, portable archive, and APKs to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.test.outputs.tag }}
@@ -316,6 +332,7 @@ jobs:
           body_path: release_body.md
           files: |
             release-assets/DearFriend-${{ needs.test.outputs.version }}-windows-x64-setup.exe
+            release-assets/DearFriend-${{ needs.test.outputs.version }}-windows-x64.zip
             release-assets/DearFriend-${{ needs.test.outputs.version }}-macos-universal.dmg
             release-assets/DearFriend-${{ needs.test.outputs.version }}-arm64-v8a.apk
             release-assets/DearFriend-${{ needs.test.outputs.version }}-armeabi-v7a.apk
@@ -325,9 +342,10 @@ jobs:
           REL_TAG: ${{ needs.test.outputs.tag }}
           APP_VER: ${{ needs.test.outputs.version }}
         run: |
-          echo "### DearFriend ${REL_TAG} 构建完成（直接下载，无压缩包）" >> "$GITHUB_STEP_SUMMARY"
+          echo "### DearFriend ${REL_TAG} 构建完成" >> "$GITHUB_STEP_SUMMARY"
           echo "- Release 页面：https://github.com/${{ github.repository }}/releases/tag/${REL_TAG}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Windows 安装程序：\`DearFriend-${APP_VER}-windows-x64-setup.exe\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Windows 便携版：\`DearFriend-${APP_VER}-windows-x64.zip\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- macOS 安装镜像 (Universal)：\`DearFriend-${APP_VER}-macos-universal.dmg\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Android (arm64-v8a)：\`DearFriend-${APP_VER}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Android (armeabi-v7a)：\`DearFriend-${APP_VER}-armeabi-v7a.apk\`" >> "$GITHUB_STEP_SUMMARY"

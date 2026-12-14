@@ -91,19 +91,38 @@ jobs:
             $dartDefines += "--dart-define=ONEDRIVE_CLIENT_ID=$($env:ONEDRIVE_CLIENT_ID.Trim())"
           }
           flutter build windows --release @dartDefines
-      - name: Build Windows Installer (.exe)
+      - name: Build Windows Installer (.exe) & Portable (.zip)
         shell: pwsh
         env:
           APP_VER: ${{ steps.meta.outputs.version }}
           NUM_VER: ${{ steps.meta.outputs.numeric_version }}
         run: |
+          $releaseDir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path "$releaseDir\DearFriend.exe")) {
+            throw "Windows release binary not found in $releaseDir"
+          }
+
           $outputName = "DearFriend-$env:APP_VER-windows-x64-setup"
           iscc "/DMyAppVersion=$env:NUM_VER" "/DOutputName=$outputName" windows\installer\dearfriend.iss
           Get-Item "build\installer\$outputName.exe"
+
+          $distDir = "dist"
+          if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+
+          $zipPath = Join-Path $distDir "DearFriend-$env:APP_VER-windows-x64.zip"
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          Get-Item $zipPath
       - uses: actions/upload-artifact@v4
         with:
           name: DearFriend-${{ steps.meta.outputs.version }}-windows-x64-setup
           path: build/installer/DearFriend-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DearFriend-${{ steps.meta.outputs.version }}-windows-x64-portable
+          path: dist/DearFriend-${{ steps.meta.outputs.version }}-windows-x64.zip
           retention-days: 14
           if-no-files-found: error
       - name: Write build summary
@@ -112,9 +131,10 @@ jobs:
           APP_VER: ${{ steps.meta.outputs.version }}
         run: |
           @(
-            "### DearFriend Windows 安装包构建完成（未发布 Release）"
-            "- 目标平台：Windows x64 Installer"
-            "- 产物文件名：``DearFriend-$env:APP_VER-windows-x64-setup.exe``"
+            "### DearFriend Windows 产物构建完成（未发布 Release）"
+            "- 目标平台：Windows x64 (Installer + Portable ZIP)"
+            "- 安装程序：``DearFriend-$env:APP_VER-windows-x64-setup.exe``"
+            "- 便携版：``DearFriend-$env:APP_VER-windows-x64.zip``"
             "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载"
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 

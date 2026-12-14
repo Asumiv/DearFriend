@@ -54,7 +54,7 @@
 
 | 平台 | 下载文件 | 安装说明 |
 | :--- | :--- | :--- |
-| **Windows** | `DearFriend-<版本>-windows-x64-setup.exe` | 双击安装程序按提示完成安装即可使用 |
+| **Windows** | `DearFriend-<版本>-windows-x64-setup.exe`<br>`DearFriend-<版本>-windows-x64.zip` | 安装程序双击按提示完成安装；便携版解压后直接运行 `DearFriend.exe` |
 | **macOS** | `DearFriend-<版本>-macos-universal.dmg` | 同时支持 Apple Silicon (M 系列) 与 Intel 芯片，打开 DMG 将 `DearFriend.app` 拖入「应用程序」 |
 | **Android** | `DearFriend-<版本>-arm64-v8a.apk` | 绝大多数现代安卓手机直接安装 `arm64-v8a` 版本（老旧 32 位机型选 `armeabi-v7a`，模拟器选 `x86_64`） |
 
@@ -219,7 +219,7 @@ flutter build apk --release
 
 ### 云端手动打包（GitHub Actions）
 仓库内置 `.github/workflows/build.yml`（全平台发版）与 `.github/workflows/build-single.yml`（单平台打包，均不随 `git push` 自动触发）。需要打包时，前往 GitHub 仓库的 **Actions** 页面手动点击 **Run workflow**，自动产出：
-- Windows：`DearFriend-<版本号>-windows-x64-setup.exe`
+- Windows：`DearFriend-<版本号>-windows-x64-setup.exe`（安装程序）、`DearFriend-<版本号>-windows-x64.zip`（便携版）
 - macOS Universal：`DearFriend-<版本号>-macos-universal.dmg`
 - Android：`DearFriend-<版本号>-arm64-v8a.apk`、`armeabi-v7a.apk`、`x86_64.apk`
 
