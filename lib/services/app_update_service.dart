@@ -40,7 +40,7 @@ class UpdateCheckResult {
 }
 
 /// Checks GitHub Releases for newer DearFriend versions and launches external
-/// HTTPS links safely across Windows, macOS, and Android.
+/// HTTPS links safely across Windows, macOS, Android, and iOS.
 class AppUpdateService {
   AppUpdateService({
     http.Client? client,

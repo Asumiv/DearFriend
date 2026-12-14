@@ -6,7 +6,7 @@
 
 **一款极简、温润风格的纯聊天 AI 伴侣客户端**
 
-支持 **Windows** · **macOS (Apple Silicon & Intel)** · **Android**
+支持 **Windows** · **macOS (Apple Silicon & Intel)** · **Android** · **iOS (15.0+)**
 
 自带 API（BYOK）· 拟人分段回复 · 透明长期记忆 · 纯本地存储
 
@@ -57,6 +57,7 @@
 | **Windows** | `DearFriend-<版本>-windows-x64-setup.exe`<br>`DearFriend-<版本>-windows-x64.zip` | 安装程序双击按提示完成安装；便携版解压后直接运行 `DearFriend.exe` |
 | **macOS** | `DearFriend-<版本>-macos-universal.dmg` | 同时支持 Apple Silicon (M 系列) 与 Intel 芯片，打开 DMG 将 `DearFriend.app` 拖入「应用程序」 |
 | **Android** | `DearFriend-<版本>-arm64-v8a.apk` | 绝大多数现代安卓手机直接安装 `arm64-v8a` 版本（老旧 32 位机型选 `armeabi-v7a`，模拟器选 `x86_64`） |
+| **iOS** | `DearFriend-<版本>-ios-unsigned.ipa` | 未签名 IPA（需 iOS 15.0+），可通过 AltStore、SideStore、TrollStore 或 Xcode 自签安装 |
 
 > **macOS 首次打开提示说明**：由于应用未经过 Apple 公证，首次打开若系统提示无法验证开发者，请在「访达 → 应用程序」中 **右键点击 `DearFriend.app` → 选择「打开」**；或者在终端执行一次：
 > ```bash
@@ -141,7 +142,7 @@ DearFriend 采用自带接口（BYOK）模式，软件本身不绑定任何账�
 ## 五、数据安全与隐私
 
 - **纯本地存储**：朋友人设、聊天记录和长期记忆全部保存在本机 SQLite 数据库中，无任何云端账号与远程收集。
-- **密钥安全隔离**：API Key 不会以明文保存在数据库中，而是由系统原生安全密钥库加密存储（Windows DPAPI / macOS 钥匙串 / Android KeyStore），且 Android 端已禁用系统自动云备份。
+- **密钥安全隔离**：API Key 不会以明文保存在数据库中，而是由系统原生安全密钥库加密存储（Windows DPAPI / macOS 钥匙串 / Android KeyStore / iOS Keychain 仅本机存储），且 Android 端已禁用系统自动云备份、iOS 端不随 iCloud 同步密钥。
 - **直连接口**：所有对话请求仅直接发往你自己配置的 API 服务商地址，不经过任何中转服务器。
 
 ---
@@ -217,10 +218,19 @@ flutter build apk --release
 ```
 构建产物位于 `build/app/outputs/flutter-apk/app-release.apk`。
 
+### 运行 / 打包 iOS（iOS 15.0+）
+需在 macOS 上安装 **Xcode**（插件已通过 Swift Package Manager 管理，无需 CocoaPods）：
+```bash
+flutter run -d ios
+flutter build ios --release --no-codesign
+```
+构建产物位于 `build/ios/iphoneos/Runner.app`（如需签名为 `.ipa` 上架或安装到真机，可在 Xcode 打开 `ios/Runner.xcworkspace` 配置开发团队签名后 Archive，或执行 `flutter build ipa`）。
+
 ### 云端手动打包（GitHub Actions）
 仓库内置 `.github/workflows/build.yml`（全平台发版）与 `.github/workflows/build-single.yml`（单平台打包，均不随 `git push` 自动触发）。需要打包时，前往 GitHub 仓库的 **Actions** 页面手动点击 **Run workflow**，自动产出：
 - Windows：`DearFriend-<版本号>-windows-x64-setup.exe`（安装程序）、`DearFriend-<版本号>-windows-x64.zip`（便携版）
 - macOS Universal：`DearFriend-<版本号>-macos-universal.dmg`
 - Android：`DearFriend-<版本号>-arm64-v8a.apk`、`armeabi-v7a.apk`、`x86_64.apk`
+- iOS：`DearFriend-<版本号>-ios-unsigned.ipa`（未签名 IPA）
 
 </details>

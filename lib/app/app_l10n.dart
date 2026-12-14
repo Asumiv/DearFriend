@@ -617,9 +617,9 @@ class AppL10n {
   String get aboutReleasesTitle =>
       _pick('发行版本与更新日志', '發行版本與更新日誌', 'Releases & Changelog');
   String get aboutReleasesSub => _pick(
-        '前往 GitHub Releases 下载 Windows / macOS / Android 安装包',
-        '前往 GitHub Releases 下載 Windows / macOS / Android 安裝包',
-        'Download Windows, macOS, and Android builds from GitHub Releases',
+        '前往 GitHub Releases 下载 Windows / macOS / Android / iOS 安装包',
+        '前往 GitHub Releases 下載 Windows / macOS / Android / iOS 安裝包',
+        'Download Windows, macOS, Android, and iOS builds from GitHub Releases',
       );
   String get copyRepoUrlTooltip => _pick('复制仓库地址', '複製倉庫位址', 'Copy repository URL');
   String get openLinkFailToast => _pick(
@@ -631,9 +631,9 @@ class AppL10n {
   // Backup dialogs
   String get exportModalTitle => _pick('导出本地数据备份', '匯出本機資料備份', 'Export Local Backup');
   String get exportModalSub => _pick(
-        '方便在 Windows、macOS 与 Android 之间迁移',
-        '方便在 Windows、macOS 與 Android 之間遷移',
-        'Easily migrate between Windows, macOS, and Android',
+        '方便在 Windows、macOS、Android 与 iOS 之间迁移',
+        '方便在 Windows、macOS、Android 與 iOS 之間遷移',
+        'Easily migrate between Windows, macOS, Android, and iOS',
       );
   String get exportModalDesc => _pick(
         '将所有朋友人设、聊天记录和长期记忆打包为一个 JSON 文件。',

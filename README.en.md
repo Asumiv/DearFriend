@@ -6,7 +6,7 @@
 
 **A warm, minimalist pure-chat AI companion client**
 
-Available for **Windows** · **macOS (Apple Silicon & Intel)** · **Android**
+Available for **Windows** · **macOS (Apple Silicon & Intel)** · **Android** · **iOS (15.0+)**
 
 Bring Your Own API (BYOK) · Humanized Bubble Pacing · Transparent Long-Term Memory · 100% Local Storage
 
@@ -57,6 +57,7 @@ Download the installer for your platform from the [GitHub Releases page](https:/
 | **Windows** | `DearFriend-<version>-windows-x64-setup.exe` | Double-click the installer and follow the setup wizard |
 | **macOS** | `DearFriend-<version>-macos-universal.dmg` | Universal build for both Apple Silicon (M-series) and Intel Macs; open the DMG and drag `DearFriend.app` into **Applications** |
 | **Android** | `DearFriend-<version>-arm64-v8a.apk` | Use `arm64-v8a` for almost all modern Android phones (`armeabi-v7a` for older 32-bit devices, `x86_64` for emulators) |
+| **iOS** | `DearFriend-<version>-ios-unsigned.ipa` | Unsigned IPA (iOS 15.0+); sideload via AltStore, SideStore, TrollStore, or sign with Xcode |
 
 > **First-launch note on macOS**: Because the app is not notarized by Apple, macOS may warn about an unverified developer on first launch. Open **Finder → Applications**, **right-click `DearFriend.app` → Open**, or run once in Terminal:
 > ```bash
@@ -141,7 +142,7 @@ Open the **Memory** tab to inspect everything the active friend remembers about 
 ## 5. Privacy & Data Security
 
 - **100% local storage**: All personas, chat logs, and memories live strictly in a local SQLite database with no cloud account or telemetry.
-- **OS-level secret storage**: API keys are never stored in plaintext in SQLite — they are encrypted via your OS native credential vault (Windows DPAPI, macOS Keychain, Android KeyStore), and Android cloud auto-backup is disabled.
+- **OS-level secret storage**: API keys are never stored in plaintext in SQLite — they are encrypted via your OS native credential vault (Windows DPAPI, macOS Keychain, Android KeyStore, iOS Keychain device-only), with Android cloud auto-backup and iOS iCloud Keychain sync disabled.
 - **Direct API requests**: Chat requests are sent directly from your device to the API endpoint you configure, with no intermediate server.
 
 ---
@@ -217,10 +218,19 @@ flutter build apk --release
 ```
 Output is placed in `build/app/outputs/flutter-apk/app-release.apk`.
 
+### Run / Build for iOS (iOS 15.0+)
+Requires **Xcode** on macOS (all iOS plugins use Swift Package Manager; no CocoaPods needed):
+```bash
+flutter run -d ios
+flutter build ios --release --no-codesign
+```
+Output is placed in `build/ios/iphoneos/Runner.app` (open `ios/Runner.xcworkspace` in Xcode to configure signing and archive, or run `flutter build ipa`).
+
 ### Manual Cloud Packaging (GitHub Actions)
 The repository includes `.github/workflows/build.yml` (all platforms) and `.github/workflows/build-single.yml` (single platform); neither triggers automatically on `git push`. To build releases, open the **Actions** tab on GitHub and click **Run workflow** to produce:
 - Windows: `DearFriend-<version>-windows-x64-setup.exe`
 - macOS Universal: `DearFriend-<version>-macos-universal.dmg`
 - Android: `DearFriend-<version>-arm64-v8a.apk`, `armeabi-v7a.apk`, `x86_64.apk`
+- iOS: `DearFriend-<version>-ios-unsigned.ipa` (unsigned IPA)
 
 </details>

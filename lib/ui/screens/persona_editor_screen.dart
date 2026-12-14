@@ -116,9 +116,37 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
   }
 
   Future<void> _pickAvatarImage() async {
-    final picked = await FilePicker.pickFile(type: FileType.image);
-    if (picked?.path != null) {
-      setState(() => _avatarImagePath = picked!.path);
+    final l10n = context.l10n;
+    try {
+      final picked = await FilePicker.pickFile(
+        type: FileType.image,
+        compressionQuality: 0,
+        darwinOptions: const DarwinOptions(
+          assetRepresentationMode: DarwinAssetRepresentationMode.compatible,
+        ),
+      );
+      if (picked == null || !mounted) return;
+
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+
+      if (bytes.isNotEmpty) {
+        final storedPath = await context.read<AppState>().imageStore.saveAvatarBytes(
+              bytes: bytes,
+              originalFileName: picked.name,
+            );
+        if (!mounted) return;
+        setState(() => _avatarImagePath = storedPath);
+        return;
+      }
+
+      if (picked.path != null) {
+        setState(() => _avatarImagePath = picked.path);
+      }
+    } catch (e) {
+      if (mounted) {
+        showCladeToast(context, l10n.imagePickFailedToast(e), isError: true);
+      }
     }
   }
 

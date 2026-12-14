@@ -9,7 +9,8 @@ abstract class SecretStore {
 }
 
 /// Production implementation backed by Android KeyStore (AES-GCM) on Android,
-/// Windows DPAPI Credential Storage on Windows, and macOS Login Keychain on macOS.
+/// iOS Keychain on iOS, Windows DPAPI Credential Storage on Windows, and macOS
+/// Login Keychain on macOS.
 class SecureSecretStore implements SecretStore {
   SecureSecretStore({FlutterSecureStorage? storage})
       : _storage = storage ??
@@ -17,6 +18,12 @@ class SecureSecretStore implements SecretStore {
               aOptions: AndroidOptions(
                 resetOnError: true,
                 migrateWithBackup: false,
+              ),
+              // Keep API keys strictly local to this iOS device (never synced
+              // via iCloud Keychain or migrated to another device via backups).
+              iOptions: IOSOptions(
+                accessibility: KeychainAccessibility.first_unlock_this_device,
+                synchronizable: false,
               ),
               wOptions: WindowsOptions(),
               // Use the standard macOS login keychain so ad-hoc signed DMG builds

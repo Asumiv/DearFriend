@@ -52,7 +52,18 @@ flutter build apk --release
 
 只做 Windows 桌面开发可以不装。
 
-### 4. 拉依赖
+### 4. iOS 构建（可选，仅 macOS）
+
+需要在 macOS 上安装 **Xcode**（支持 iOS 15.0+，插件已通过 Swift Package Manager 管理，无需 CocoaPods）：
+
+```bash
+flutter run -d ios
+flutter build ios --release --no-codesign
+```
+
+如需签名安装到真机或归档分发，可在 Xcode 中打开 `ios/Runner.xcworkspace` 配置 Team 签名，或运行 `flutter build ipa`。
+
+### 5. 拉依赖
 
 ```bash
 flutter pub get
@@ -89,6 +100,7 @@ export NO_PROXY="127.0.0.1,localhost,::1"   # bash
 |---|---|
 | Windows | `%APPDATA%\com.dearfriend\DearFriend\dear_friend.db` |
 | Android | 应用私有目录下的 `dear_friend.db` |
+| iOS | 应用沙盒 `Documents/dear_friend.db`（`sqflite` 默认数据库目录） |
 
 > ⚠️ 这个库里有全部聊天记录、记忆和 API 配置（Key 本身在系统密钥库里，不在库内，
 > 但配置记录会丢）。**删之前先复制一份备份。**
@@ -134,7 +146,7 @@ lib/
 
 源码仓库中**不内置**明文的 Microsoft Entra ID Client ID。
 
-- **GitHub Actions 官方发版**：在仓库的 `Settings → Secrets and variables → Actions` 新增名为 `ONEDRIVE_CLIENT_ID` 的 Secret，[build.yml](../.github/workflows/build.yml) 与 [build-single.yml](../.github/workflows/build-single.yml) 会在打包 Windows / macOS / Android 时自动通过 `--dart-define=ONEDRIVE_CLIENT_ID=...` 注入，普通用户下载安装包即可一键登录 OneDrive。
+- **GitHub Actions 官方发版**：在仓库的 `Settings → Secrets and variables → Actions` 新增名为 `ONEDRIVE_CLIENT_ID` 的 Secret，[build.yml](../.github/workflows/build.yml) 与 [build-single.yml](../.github/workflows/build-single.yml) 会在打包 Windows / macOS / Android / iOS 时自动通过 `--dart-define=ONEDRIVE_CLIENT_ID=...` 注入，普通用户下载安装包即可一键登录 OneDrive。
 - **本地自编译**：构建或运行时传 `--dart-define=ONEDRIVE_CLIENT_ID=<你的ID>`，或直接在 App 设置页「云端同步 → OneDrive → 自定义 Client ID」中填写（也随时可改用无需任何账号注册的 WebDAV / NAS 同步）。
 
 ## 提交前检查

@@ -24,6 +24,7 @@ class ChatImageStore {
   ChatImageStore({this.customRootDir});
 
   static const String folderName = 'chat_images';
+  static const String avatarFolderName = 'avatars';
   static const int maxImagesPerMessage = 4;
   static const int maxRawFileBytes = 15 * 1024 * 1024;
   static const int resizeThresholdBytes = 1500 * 1024;
@@ -150,6 +151,47 @@ class ChatImageStore {
     await file.writeAsBytes(outputBytes, flush: true);
 
     return '$folderName/$safePersona/$fileName';
+  }
+
+  /// Persists a custom persona avatar under `avatars/<uuid>.<ext>` and returns
+  /// a portable forward-slash relative path so avatars survive iOS/Android
+  /// temporary picker cleanup and sandbox container relocation.
+  Future<String> saveAvatarBytes({
+    required Uint8List bytes,
+    String? originalFileName,
+  }) async {
+    if (bytes.isEmpty) {
+      throw const FormatException('图片内容为空');
+    }
+    if (bytes.length > maxRawFileBytes) {
+      throw const FormatException('图片体积过大（最大支持 15 MB）');
+    }
+
+    var mime = detectMimeType(bytes, fileName: originalFileName);
+    if (mime == null) {
+      throw const FormatException('不支持的图片格式，请使用 JPG、PNG、WebP 或 GIF');
+    }
+
+    var outputBytes = bytes;
+    if (bytes.length > resizeThresholdBytes && mime != 'image/gif') {
+      final resized = await _tryDownscaleToPng(bytes);
+      if (resized != null && resized.length < bytes.length) {
+        outputBytes = resized;
+        mime = 'image/png';
+      }
+    }
+
+    final root = await ensureRootDir();
+    final targetDir = Directory(p.join(root.path, avatarFolderName));
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+
+    final fileName = '${_uuid.v4()}${_extensionForMime(mime)}';
+    final file = File(p.join(targetDir.path, fileName));
+    await file.writeAsBytes(outputBytes, flush: true);
+
+    return '$avatarFolderName/$fileName';
   }
 
   /// Resolves a stored relative path (or existing absolute path) safely.

@@ -32,6 +32,8 @@ abstract final class CladeMotion {
 abstract final class CladeFonts {
   static bool get isWindowsDesktop => !kIsWeb && Platform.isWindows;
   static bool get isMacOSDesktop => !kIsWeb && Platform.isMacOS;
+  static bool get isIOS => !kIsWeb && Platform.isIOS;
+  static bool get isApplePlatform => isMacOSDesktop || isIOS;
 
   static String? get sansFamily =>
       isWindowsDesktop ? 'Segoe UI Variable Text' : null;
@@ -43,12 +45,12 @@ abstract final class CladeFonts {
           'Microsoft YaHei',
           'Segoe UI Emoji',
         ]
-      : isMacOSDesktop
+      : isApplePlatform
           ? const ['PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', 'sans-serif']
           : const ['PingFang SC', 'Noto Sans SC', 'sans-serif'];
 
   static String get serifFamily =>
-      (isWindowsDesktop || isMacOSDesktop) ? 'Georgia' : 'serif';
+      (isWindowsDesktop || isApplePlatform) ? 'Georgia' : 'serif';
 
   static List<String> get serifFallback => isWindowsDesktop
       ? const [
@@ -64,11 +66,13 @@ abstract final class CladeFonts {
       ? 'Cascadia Mono'
       : isMacOSDesktop
           ? 'SF Mono'
-          : 'monospace';
+          : isIOS
+              ? 'Menlo'
+              : 'monospace';
 
   static List<String> get monoFallback => isWindowsDesktop
       ? const ['JetBrains Mono', 'Consolas', 'Microsoft YaHei UI', 'monospace']
-      : isMacOSDesktop
+      : isApplePlatform
           ? const ['Menlo', 'JetBrains Mono', 'Monaco', 'monospace']
           : const ['JetBrains Mono', 'Roboto Mono', 'monospace'];
 

@@ -1,4 +1,4 @@
-name: Build Windows, macOS & Android
+name: Build Windows, macOS, Android & iOS
 
 on:
   workflow_dispatch:
@@ -247,8 +247,47 @@ jobs:
           path: dist/DearFriend-*-macos-universal.dmg
           retention-days: 1
 
+  build-ios:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build iOS Release (.app, unsigned)
+        env:
+          NUM_VER: ${{ needs.test.outputs.numeric_version }}
+          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
+            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
+          fi
+          flutter build ios --release --no-codesign --build-name="${NUM_VER}" "${DART_DEFINES[@]}"
+          lipo -info build/ios/iphoneos/Runner.app/Runner
+      - name: Package iOS Unsigned IPA
+        env:
+          APP_VER: ${{ needs.test.outputs.version }}
+        run: |
+          APP_PATH="build/ios/iphoneos/Runner.app"
+          IPA_STAGE="build/ipa-stage"
+          IPA_OUT="$(pwd)/dist/DearFriend-${APP_VER}-ios-unsigned.ipa"
+          rm -rf "$IPA_STAGE" dist
+          mkdir -p "$IPA_STAGE/Payload" dist
+          cp -R "$APP_PATH" "$IPA_STAGE/Payload/"
+          (cd "$IPA_STAGE" && zip -qry "$IPA_OUT" Payload)
+          ls -lh "$IPA_OUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-ios
+          path: dist/DearFriend-*-ios-unsigned.ipa
+          retention-days: 1
+
   publish-release:
-    needs: [test, build-android, build-windows, build-macos]
+    needs: [test, build-android, build-windows, build-macos, build-ios]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -265,6 +304,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: staging-macos
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-ios
           path: release-assets
       - name: Generate bilingual release notes
         env:
@@ -319,6 +362,7 @@ jobs:
               f"- **Android (arm64-v8a，推荐大多数现代手机 / Recommended)**：`DearFriend-{ver}-arm64-v8a.apk`",
               f"- **Android (armeabi-v7a，旧款 32 位设备 / Legacy 32-bit)**：`DearFriend-{ver}-armeabi-v7a.apk`",
               f"- **Android (x86_64，模拟器与平板 / Emulator & x86_64)**：`DearFriend-{ver}-x86_64.apk`",
+              f"- **iOS (未签名安装包，需通过 AltStore / SideStore / TrollStore / Xcode 自签安装 / Unsigned IPA)**：`DearFriend-{ver}-ios-unsigned.ipa`",
           ]
           with open("release_body.md", "w", encoding="utf-8") as f:
               f.write("\n".join(parts).strip() + "\n")
@@ -337,6 +381,7 @@ jobs:
             release-assets/DearFriend-${{ needs.test.outputs.version }}-arm64-v8a.apk
             release-assets/DearFriend-${{ needs.test.outputs.version }}-armeabi-v7a.apk
             release-assets/DearFriend-${{ needs.test.outputs.version }}-x86_64.apk
+            release-assets/DearFriend-${{ needs.test.outputs.version }}-ios-unsigned.ipa
       - name: Write download links to summary
         env:
           REL_TAG: ${{ needs.test.outputs.tag }}
@@ -350,3 +395,4 @@ jobs:
           echo "- Android (arm64-v8a)：\`DearFriend-${APP_VER}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Android (armeabi-v7a)：\`DearFriend-${APP_VER}-armeabi-v7a.apk\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Android (x86_64)：\`DearFriend-${APP_VER}-x86_64.apk\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- iOS (Unsigned IPA)：\`DearFriend-${APP_VER}-ios-unsigned.ipa\`" >> "$GITHUB_STEP_SUMMARY"

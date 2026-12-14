@@ -1,7 +1,10 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:provider/provider.dart';
 
+import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/persona.dart';
 
@@ -36,8 +39,8 @@ class PersonaAvatar extends StatelessWidget {
         );
       }
 
-      final file = File(imagePath);
-      if (file.existsSync()) {
+      final file = _resolveAvatarFile(context, imagePath);
+      if (file != null && file.existsSync()) {
         return _buildImageFrame(
           context,
           child: Image.file(
@@ -54,6 +57,18 @@ class PersonaAvatar extends StatelessWidget {
     }
 
     return _buildFallback(context, bg);
+  }
+
+  File? _resolveAvatarFile(BuildContext context, String imagePath) {
+    if (p.isAbsolute(imagePath)) {
+      return File(imagePath);
+    }
+    try {
+      return Provider.of<AppState>(context, listen: false)
+          .resolveChatImageFile(imagePath);
+    } catch (_) {
+      return File(imagePath);
+    }
   }
 
   Widget _buildImageFrame(

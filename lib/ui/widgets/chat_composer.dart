@@ -177,7 +177,13 @@ class _ChatComposerState extends State<ChatComposer> {
     }
 
     try {
-      final picked = await FilePicker.pickFiles(type: FileType.image);
+      final picked = await FilePicker.pickFiles(
+        type: FileType.image,
+        compressionQuality: 0,
+        darwinOptions: const DarwinOptions(
+          assetRepresentationMode: DarwinAssetRepresentationMode.compatible,
+        ),
+      );
       if (picked.isEmpty || !mounted) return;
 
       final candidates = <PendingChatImage>[];

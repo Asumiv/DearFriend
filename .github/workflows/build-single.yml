@@ -1,4 +1,4 @@
-name: Build Single Platform (Windows / macOS / Android v8a)
+name: Build Single Platform (Windows / macOS / Android v8a / iOS)
 
 on:
   workflow_dispatch:
@@ -12,6 +12,7 @@ on:
           - windows
           - macos-universal
           - android-arm64-v8a
+          - ios-unsigned
       version:
         description: '产物版本号标识（例如 1.1.1，留空则自动按 pubspec.yaml + 时间生成）'
         type: string
@@ -335,3 +336,79 @@ jobs:
           echo "- 目标平台：Android arm64-v8a" >> "$GITHUB_STEP_SUMMARY"
           echo "- 产物文件名：\`DearFriend-${APP_VER}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载" >> "$GITHUB_STEP_SUMMARY"
+
+  build-ios-unsigned:
+    if: ${{ inputs.target == 'ios-unsigned' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve build version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          PUB_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          PUB_VER="${PUB_VER:-1.0.0}"
+          RAW_VER="${INPUT_VERSION#"${INPUT_VERSION%%[![:space:]]*}"}"
+          RAW_VER="${RAW_VER%"${RAW_VER##*[![:space:]]}"}"
+          if [ -z "$RAW_VER" ]; then
+            VER="${PUB_VER}-$(date -u +%Y%m%d-%H%M)"
+          else
+            VER="${RAW_VER#v}"
+            VER=$(printf '%s' "$VER" | tr '/\\:"*?<>|' '-')
+          fi
+          if echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            NUM_VER=$(echo "$VER" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
+          else
+            NUM_VER="$PUB_VER"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "numeric_version=$NUM_VER" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Run flutter analyze
+        if: ${{ inputs.run_tests }}
+        run: flutter analyze
+      - name: Run flutter test
+        if: ${{ inputs.run_tests }}
+        run: flutter test
+      - name: Build iOS Release (.app, unsigned)
+        env:
+          NUM_VER: ${{ steps.meta.outputs.numeric_version }}
+          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
+            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
+          fi
+          flutter build ios --release --no-codesign --build-name="${NUM_VER}" "${DART_DEFINES[@]}"
+          lipo -info build/ios/iphoneos/Runner.app/Runner
+      - name: Package iOS Unsigned IPA
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          APP_PATH="build/ios/iphoneos/Runner.app"
+          IPA_STAGE="build/ipa-stage"
+          IPA_OUT="$(pwd)/dist/DearFriend-${APP_VER}-ios-unsigned.ipa"
+          rm -rf "$IPA_STAGE" dist
+          mkdir -p "$IPA_STAGE/Payload" dist
+          cp -R "$APP_PATH" "$IPA_STAGE/Payload/"
+          (cd "$IPA_STAGE" && zip -qry "$IPA_OUT" Payload)
+          ls -lh "$IPA_OUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DearFriend-${{ steps.meta.outputs.version }}-ios-unsigned
+          path: dist/DearFriend-${{ steps.meta.outputs.version }}-ios-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error
+      - name: Write build summary
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          echo "### DearFriend iOS (Unsigned IPA) 构建完成（未发布 Release）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 目标平台：iOS (arm64, iOS 15.0+, Unsigned IPA)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 产物文件名：\`DearFriend-${APP_VER}-ios-unsigned.ipa\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载，使用 AltStore / SideStore / TrollStore / Xcode 自签安装" >> "$GITHUB_STEP_SUMMARY"
