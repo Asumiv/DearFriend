@@ -1,5 +1,15 @@
 # 更新日志 / Changelog
 
+## 1.3.6
+
+### 中文更新日志
+- **修复检查更新遭遇 GitHub API 限流失败**：针对共享代理或公共出口 IP 容易触发 GitHub API 每小时 60 次未认证限流（HTTP 403/429）的问题，新增自动降级机制——当主 API 通道受限或异常时，自动回退至 GitHub 公开 Web 发行页提取最新版本，并在发现新版本时按需从 `releases.atom` 获取整洁的纯文本更新日志，所有响应统一显式 UTF-8 解码避免乱码。
+- **启动自动检查与运行期间定时检查更新**：应用启动初始化完成后自动静默检查一次更新，运行期间（含桌面端最小化到托盘常驻时）默认每 6 小时静默复查一次；发现新版本时主界面自动弹出更新详情弹窗（同一版本在本次运行中仅自动提醒一次，避免重复打扰），关闭后顶部栏继续保留「新版本」快捷入口并与「设置 → 关于」实时同步。
+
+### English Release Notes
+- **Fixed Update Check Failures Under GitHub API Rate Limits**: Added an automatic fallback when the unauthenticated GitHub REST API hits IP rate limits (HTTP 403/429), 5xx errors, or transient connection failures on shared proxy/NAT networks—seamlessly falling back to GitHub's public web `releases/latest` endpoint and fetching clean plain-text release notes from `releases.atom` when an update is available, with explicit UTF-8 decoding throughout.
+- **Automatic Startup & Periodic Update Checks**: DearFriend now performs a silent update check on startup and re-checks every 6 hours while running (including while minimized to the desktop system tray). When a newer release is found, an update modal is shown once per version during the session, while a quick "New version" badge stays accessible in the masthead and stays synced with Settings → About.
+
 ## 1.3.5
 
 ### 中文更新日志
