@@ -16,6 +16,7 @@ class ChatMessage {
     this.isError = false,
     this.source,
     this.imagePaths = const [],
+    this.updatedAt,
   });
 
   final String id;
@@ -23,6 +24,9 @@ class ChatMessage {
   final MessageRole role;
   final String content;
   final DateTime createdAt;
+  final DateTime? updatedAt;
+
+  DateTime get effectiveUpdatedAt => updatedAt ?? createdAt;
 
   /// Bubbles split from the same assistant reply share a groupId so regeneration
   /// or deletion can act cleanly on the whole turn when needed.
@@ -59,6 +63,7 @@ class ChatMessage {
     String? source,
     bool clearSource = false,
     List<String>? imagePaths,
+    DateTime? updatedAt,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -70,6 +75,7 @@ class ChatMessage {
       isError: isError ?? this.isError,
       source: clearSource ? null : (source ?? this.source),
       imagePaths: imagePaths ?? this.imagePaths,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 
@@ -108,11 +114,16 @@ class ChatMessage {
       'is_error': isError ? 1 : 0,
       'source': source,
       'image_paths': imagePaths.isEmpty ? '' : jsonEncode(imagePaths),
+      'updated_at': effectiveUpdatedAt.millisecondsSinceEpoch,
     };
   }
 
   factory ChatMessage.fromDbMap(Map<String, dynamic> map) {
     final rawSource = (map['source'] as String?)?.trim();
+    final createdAt = DateTime.fromMillisecondsSinceEpoch(
+      map['created_at'] as int,
+    );
+    final rawUpdated = (map['updated_at'] as num?)?.toInt();
     return ChatMessage(
       id: map['id'] as String,
       personaId: map['persona_id'] as String,
@@ -120,11 +131,14 @@ class ChatMessage {
           ? MessageRole.user
           : MessageRole.assistant,
       content: map['content'] as String,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(map['created_at'] as int),
+      createdAt: createdAt,
       groupId: map['group_id'] as String?,
       isError: (map['is_error'] as int? ?? 0) == 1,
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
       imagePaths: _decodeImagePaths(map['image_paths']),
+      updatedAt: (rawUpdated != null && rawUpdated > 0)
+          ? DateTime.fromMillisecondsSinceEpoch(rawUpdated)
+          : createdAt,
     );
   }
 
@@ -135,6 +149,7 @@ class ChatMessage {
       'role': role.name,
       'content': content,
       'createdAt': createdAt.toIso8601String(),
+      'updatedAt': effectiveUpdatedAt.toIso8601String(),
       'groupId': groupId,
       'isError': isError,
       if (source != null && source!.isNotEmpty) 'source': source,
@@ -144,6 +159,12 @@ class ChatMessage {
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final rawSource = (json['source'] as String?)?.trim();
+    final createdAt = json['createdAt'] != null
+        ? DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now()
+        : DateTime.now();
+    final updatedAt = json['updatedAt'] != null
+        ? DateTime.tryParse(json['updatedAt'] as String) ?? createdAt
+        : createdAt;
     return ChatMessage(
       id: json['id'] as String,
       personaId: json['personaId'] as String,
@@ -151,13 +172,12 @@ class ChatMessage {
           ? MessageRole.user
           : MessageRole.assistant,
       content: json['content'] as String? ?? '',
-      createdAt: json['createdAt'] != null
-          ? DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now()
-          : DateTime.now(),
+      createdAt: createdAt,
       groupId: json['groupId'] as String?,
       isError: json['isError'] as bool? ?? false,
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
       imagePaths: _decodeImagePaths(json['imagePaths']),
+      updatedAt: updatedAt,
     );
   }
 }

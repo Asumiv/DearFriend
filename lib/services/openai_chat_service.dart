@@ -28,25 +28,52 @@ class ConnectionTestResult {
   final int? latencyMs;
 }
 
-/// Pure chat-completions client strictly using OpenAI-compatible chat messages
-/// (no tool calling, no agentic execution).
+/// Pure chat client supporting OpenAI-compatible, Anthropic native Messages API,
+/// and Google Gemini native GenerateContent API (no tool calling, no agentic
+/// execution).
 class OpenAiChatService {
   OpenAiChatService({http.Client? client}) : _client = client ?? http.Client();
 
+  static const String anthropicVersion = '2023-06-01';
+  static final RegExp _dataUrlPattern = RegExp(
+    r'^data:([^;]+);base64,(.+)$',
+    dotAll: true,
+    caseSensitive: false,
+  );
+
   final http.Client _client;
 
-  Map<String, String> _headers(ApiProviderConfig provider) {
+  Map<String, String> _headers(
+    ApiProviderConfig provider, {
+    bool stream = false,
+  }) {
     final headers = <String, String>{
       'Content-Type': 'application/json',
-      'Accept': 'application/json',
+      'Accept': stream ? 'text/event-stream' : 'application/json',
     };
-    if (provider.apiKey.trim().isNotEmpty) {
-      headers['Authorization'] = 'Bearer ${provider.apiKey.trim()}';
+    final key = provider.apiKey.trim();
+    switch (provider.protocol) {
+      case ApiProtocol.openAi:
+        if (key.isNotEmpty) {
+          headers['Authorization'] = 'Bearer $key';
+        }
+      case ApiProtocol.anthropic:
+        headers['anthropic-version'] = anthropicVersion;
+        if (key.isNotEmpty) {
+          headers['x-api-key'] = key;
+        }
+      case ApiProtocol.gemini:
+        // Always pass Gemini keys via header instead of `?key=` query string
+        // so credentials never leak into URL logs or exception messages.
+        if (key.isNotEmpty) {
+          headers['x-goog-api-key'] = key;
+        }
     }
     return headers;
   }
 
-  /// Streams assistant text chunks via Server-Sent Events (SSE).
+  /// Streams assistant text chunks via Server-Sent Events (SSE) using the
+  /// native wire protocol configured on [provider].
   Stream<String> streamChatCompletion({
     required ApiProviderConfig provider,
     required List<Map<String, dynamic>> messages,
@@ -55,17 +82,18 @@ class OpenAiChatService {
   }) async* {
     _validateProvider(provider);
 
-    final uri = Uri.parse(provider.chatCompletionsUrl);
+    final uri = Uri.parse(provider.streamChatUrl);
     final request = http.Request('POST', uri);
-    request.headers.addAll(_headers(provider));
-    request.headers['Accept'] = 'text/event-stream';
-    request.body = jsonEncode({
-      'model': provider.model.trim(),
-      'messages': messages,
-      'temperature': temperature ?? provider.temperature,
-      'max_tokens': maxTokens ?? provider.maxTokens,
-      'stream': true,
-    });
+    request.headers.addAll(_headers(provider, stream: true));
+    request.body = jsonEncode(
+      _buildRequestBody(
+        provider: provider,
+        messages: messages,
+        temperature: temperature,
+        maxTokens: maxTokens,
+        stream: true,
+      ),
+    );
 
     http.StreamedResponse response;
     try {
@@ -75,13 +103,18 @@ class OpenAiChatService {
     } on TimeoutException {
       throw const OpenAiApiException('请求超时，请检查网络或 API 地址是否可达');
     } catch (e) {
-      throw OpenAiApiException('网络请求失败：$e');
+      throw OpenAiApiException(
+        '网络请求失败：${_redactSecret(e.toString(), provider.apiKey)}',
+      );
     }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final body = await response.stream.bytesToString();
       throw OpenAiApiException(
-        _extractErrorMessage(body, response.statusCode),
+        _redactSecret(
+          _extractErrorMessage(body, response.statusCode),
+          provider.apiKey,
+        ),
         statusCode: response.statusCode,
       );
     }
@@ -91,57 +124,108 @@ class OpenAiChatService {
         .transform(const LineSplitter());
 
     var yieldedAny = false;
+    String? geminiBlockReason;
     final nonSseBuffer = StringBuffer();
 
     await for (final rawLine in lineStream) {
       final line = rawLine.trim();
       if (line.isEmpty || line.startsWith(':')) continue;
 
+      if (line.startsWith('event:')) {
+        // SSE event headers (used by Anthropic); data payloads already carry
+        // the `type` discriminator, so skip event lines from nonSseBuffer.
+        continue;
+      }
+
       if (line.startsWith('data:')) {
         final payload = line.substring(5).trim();
         if (payload == '[DONE]') {
           break;
         }
+        if (payload.isEmpty) continue;
+
+        dynamic decoded;
         try {
-          final json = jsonDecode(payload);
-          if (json is Map<String, dynamic>) {
-            final choices = json['choices'] as List<dynamic>?;
-            if (choices != null && choices.isNotEmpty) {
-              final first = choices.first as Map<String, dynamic>;
-              final delta = first['delta'] as Map<String, dynamic>?;
-              final deltaContent = delta?['content'] as String?;
-              if (deltaContent != null && deltaContent.isNotEmpty) {
-                yieldedAny = true;
-                yield deltaContent;
-              } else {
-                // Fallback if a proxy returns full message even with stream=true.
-                final msg = first['message'] as Map<String, dynamic>?;
-                final msgContent = msg?['content'] as String?;
-                if (msgContent != null && msgContent.isNotEmpty) {
-                  yieldedAny = true;
-                  yield msgContent;
-                }
-              }
-            }
-          }
+          decoded = jsonDecode(payload);
         } catch (_) {
           // Ignore malformed keepalive or partial SSE lines safely.
+          continue;
+        }
+
+        switch (provider.protocol) {
+          case ApiProtocol.openAi:
+            final chunk = _extractOpenAiStreamDelta(decoded);
+            if (chunk != null && chunk.isNotEmpty) {
+              yieldedAny = true;
+              yield chunk;
+            }
+
+          case ApiProtocol.anthropic:
+            if (decoded is Map<String, dynamic>) {
+              final eventType = decoded['type'] as String?;
+              if (eventType == 'message_stop') {
+                return;
+              }
+              if (eventType == 'error') {
+                throw OpenAiApiException(
+                  _redactSecret(
+                    _extractErrorMessage(payload, 500),
+                    provider.apiKey,
+                  ),
+                );
+              }
+              final chunk = _extractAnthropicStreamDelta(decoded);
+              if (chunk != null && chunk.isNotEmpty) {
+                yieldedAny = true;
+                yield chunk;
+              }
+            }
+
+          case ApiProtocol.gemini:
+            if (decoded is Map<String, dynamic> && decoded['error'] != null) {
+              throw OpenAiApiException(
+                _redactSecret(
+                  _extractErrorMessage(payload, 500),
+                  provider.apiKey,
+                ),
+              );
+            }
+            if (decoded is Map<String, dynamic>) {
+              geminiBlockReason ??= _extractGeminiBlockReason(decoded);
+            }
+            final chunk = _extractGeminiTextFromDecoded(decoded);
+            if (chunk != null && chunk.isNotEmpty) {
+              yieldedAny = true;
+              yield chunk;
+            }
         }
       } else {
         nonSseBuffer.writeln(line);
       }
     }
 
-    // Fallback: some proxies ignore `stream: true` and return plain JSON.
+    // Fallback: some proxies ignore SSE and return plain JSON (or a Gemini
+    // JSON array of response chunks).
     if (!yieldedAny && nonSseBuffer.isNotEmpty) {
-      final fallback = _extractContentFromJson(nonSseBuffer.toString());
+      final fallback = _extractContentFromJson(
+        provider.protocol,
+        nonSseBuffer.toString(),
+      );
       if (fallback != null && fallback.isNotEmpty) {
         yield fallback;
+        return;
       }
+    }
+
+    if (!yieldedAny &&
+        provider.protocol == ApiProtocol.gemini &&
+        geminiBlockReason != null) {
+      throw OpenAiApiException('请求被安全策略拦截（$geminiBlockReason）');
     }
   }
 
-  /// Non-streaming chat completion (used for memory extraction & humanized pacing).
+  /// Non-streaming chat completion (used for memory extraction, context
+  /// compression, proactive check-ins, and humanized pacing).
   Future<String> completeChat({
     required ApiProviderConfig provider,
     required List<Map<String, dynamic>> messages,
@@ -157,36 +241,50 @@ class OpenAiChatService {
           .post(
             uri,
             headers: _headers(provider),
-            body: jsonEncode({
-              'model': provider.model.trim(),
-              'messages': messages,
-              'temperature': temperature ?? provider.temperature,
-              'max_tokens': maxTokens ?? provider.maxTokens,
-              'stream': false,
-            }),
+            body: jsonEncode(
+              _buildRequestBody(
+                provider: provider,
+                messages: messages,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                stream: false,
+              ),
+            ),
           )
           .timeout(const Duration(seconds: 75));
     } on TimeoutException {
       throw const OpenAiApiException('请求超时，请稍后再试');
     } catch (e) {
-      throw OpenAiApiException('网络请求失败：$e');
+      throw OpenAiApiException(
+        '网络请求失败：${_redactSecret(e.toString(), provider.apiKey)}',
+      );
     }
 
+    final rawBody = utf8.decode(response.bodyBytes);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw OpenAiApiException(
-        _extractErrorMessage(response.body, response.statusCode),
+        _redactSecret(
+          _extractErrorMessage(rawBody, response.statusCode),
+          provider.apiKey,
+        ),
         statusCode: response.statusCode,
       );
     }
 
-    final content = _extractContentFromJson(utf8.decode(response.bodyBytes));
+    final content = _extractContentFromJson(provider.protocol, rawBody);
     if (content == null) {
+      if (provider.protocol == ApiProtocol.gemini) {
+        final blockReason = _extractGeminiBlockReasonFromRaw(rawBody);
+        if (blockReason != null) {
+          throw OpenAiApiException('请求被安全策略拦截（$blockReason）');
+        }
+      }
       throw const OpenAiApiException('模型返回格式异常，未能读取到回复内容');
     }
     return content;
   }
 
-  /// Fetches available model IDs from `GET /v1/models`.
+  /// Fetches available model IDs from the protocol's models listing endpoint.
   Future<List<String>> fetchModels(ApiProviderConfig provider) async {
     if (provider.normalizedBaseUrl.isEmpty) {
       throw const OpenAiApiException('请先填写有效的 API Base URL');
@@ -201,22 +299,54 @@ class OpenAiChatService {
     } on TimeoutException {
       throw const OpenAiApiException('拉取模型列表超时');
     } catch (e) {
-      throw OpenAiApiException('拉取模型列表失败：$e');
+      throw OpenAiApiException(
+        '拉取模型列表失败：${_redactSecret(e.toString(), provider.apiKey)}',
+      );
     }
 
+    final rawBody = utf8.decode(response.bodyBytes);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw OpenAiApiException(
-        _extractErrorMessage(response.body, response.statusCode),
+        _redactSecret(
+          _extractErrorMessage(rawBody, response.statusCode),
+          provider.apiKey,
+        ),
         statusCode: response.statusCode,
       );
     }
 
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-    if (decoded is Map<String, dynamic> && decoded['data'] is List) {
+    final decoded = jsonDecode(rawBody);
+    if (decoded is! Map<String, dynamic>) {
+      return const [];
+    }
+
+    if (provider.protocol == ApiProtocol.gemini && decoded['models'] is List) {
+      final seen = <String>{};
+      final list = <String>[];
+      for (final entry in (decoded['models'] as List)) {
+        if (entry is! Map<String, dynamic>) continue;
+        final methods = entry['supportedGenerationMethods'];
+        if (methods is List && !methods.contains('generateContent')) {
+          continue;
+        }
+        var name = (entry['name'] ?? entry['id'] ?? '').toString().trim();
+        if (name.startsWith('models/')) {
+          name = name.substring('models/'.length);
+        }
+        if (name.isNotEmpty && seen.add(name)) {
+          list.add(name);
+        }
+      }
+      list.sort();
+      return list;
+    }
+
+    if (decoded['data'] is List) {
       final list = (decoded['data'] as List)
           .whereType<Map<String, dynamic>>()
           .map((e) => e['id']?.toString() ?? '')
           .where((id) => id.isNotEmpty)
+          .toSet()
           .toList()
         ..sort();
       return list;
@@ -234,7 +364,7 @@ class OpenAiChatService {
           {'role': 'user', 'content': 'Hi, reply with OK.'},
         ],
         temperature: 0.1,
-        maxTokens: 16,
+        maxTokens: 64,
       );
       sw.stop();
       final preview = reply.trim();
@@ -249,7 +379,10 @@ class OpenAiChatService {
       return ConnectionTestResult(success: false, message: e.toString());
     } catch (e) {
       sw.stop();
-      return ConnectionTestResult(success: false, message: '连接失败：$e');
+      return ConnectionTestResult(
+        success: false,
+        message: '连接失败：${_redactSecret(e.toString(), provider.apiKey)}',
+      );
     }
   }
 
@@ -257,32 +390,468 @@ class OpenAiChatService {
     if (provider.normalizedBaseUrl.isEmpty) {
       throw const OpenAiApiException('API Base URL 不能为空');
     }
-    if (provider.model.trim().isEmpty) {
+    if (provider.normalizedModelId.isEmpty) {
       throw const OpenAiApiException('请填写或选择一个模型名称');
     }
   }
 
-  String? _extractContentFromJson(String raw) {
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        final choices = decoded['choices'] as List<dynamic>?;
-        if (choices != null && choices.isNotEmpty) {
-          final first = choices.first as Map<String, dynamic>;
-          final message = first['message'] as Map<String, dynamic>?;
-          final content = message?['content'];
-          if (content is String) return content;
+  Map<String, dynamic> _buildRequestBody({
+    required ApiProviderConfig provider,
+    required List<Map<String, dynamic>> messages,
+    double? temperature,
+    int? maxTokens,
+    required bool stream,
+  }) {
+    final effectiveTemp = temperature ?? provider.temperature;
+    final effectiveMaxTokens = (maxTokens ?? provider.maxTokens).clamp(
+      1,
+      1 << 20,
+    );
+
+    switch (provider.protocol) {
+      case ApiProtocol.openAi:
+        return <String, dynamic>{
+          'model': provider.model.trim(),
+          'messages': messages,
+          'temperature': effectiveTemp,
+          'max_tokens': effectiveMaxTokens,
+          'stream': stream,
+        };
+
+      case ApiProtocol.anthropic:
+        return _buildAnthropicRequestBody(
+          model: provider.model.trim(),
+          messages: messages,
+          temperature: effectiveTemp.clamp(0.0, 1.0),
+          maxTokens: effectiveMaxTokens,
+          stream: stream,
+        );
+
+      case ApiProtocol.gemini:
+        return _buildGeminiRequestBody(
+          messages: messages,
+          temperature: effectiveTemp.clamp(0.0, 2.0),
+          maxTokens: effectiveMaxTokens,
+        );
+    }
+  }
+
+  Map<String, dynamic> _buildAnthropicRequestBody({
+    required String model,
+    required List<Map<String, dynamic>> messages,
+    required double temperature,
+    required int maxTokens,
+    required bool stream,
+  }) {
+    final systemParts = <String>[];
+    final turns = <({String role, List<Map<String, dynamic>> blocks})>[];
+
+    for (final msg in messages) {
+      final rawRole = (msg['role'] ?? '').toString().trim().toLowerCase();
+      final content = msg['content'];
+
+      if (rawRole == 'system') {
+        final sysText = _extractPlainText(content);
+        if (sysText.isNotEmpty) {
+          systemParts.add(sysText);
+        }
+        continue;
+      }
+
+      final role = rawRole == 'assistant' ? 'assistant' : 'user';
+      final blocks = _toAnthropicBlocks(content);
+      if (blocks.isEmpty) continue;
+
+      if (turns.isNotEmpty && turns.last.role == role) {
+        turns.last.blocks.addAll(blocks);
+      } else {
+        turns.add((role: role, blocks: blocks));
+      }
+    }
+
+    // Anthropic requires the first turn to use role "user". Personas often
+    // start history with an assistant greeting bubble, so anchor it cleanly.
+    if (turns.isEmpty) {
+      turns.add((
+        role: 'user',
+        blocks: [
+          {'type': 'text', 'text': 'Hello'},
+        ],
+      ));
+    } else if (turns.first.role != 'user') {
+      turns.insert(0, (
+        role: 'user',
+        blocks: [
+          {'type': 'text', 'text': '（对话开始）'},
+        ],
+      ));
+    }
+
+    final wireMessages = <Map<String, dynamic>>[
+      for (final turn in turns)
+        {
+          'role': turn.role,
+          'content': turn.blocks.every((b) => b['type'] == 'text')
+              ? turn.blocks
+                  .map((b) => (b['text'] ?? '').toString())
+                  .where((t) => t.isNotEmpty)
+                  .join('\n\n')
+              : turn.blocks,
+        },
+    ];
+
+    final body = <String, dynamic>{
+      'model': model,
+      'max_tokens': maxTokens,
+      'temperature': temperature,
+      'messages': wireMessages,
+      'stream': stream,
+    };
+    final systemPrompt = systemParts.join('\n\n').trim();
+    if (systemPrompt.isNotEmpty) {
+      body['system'] = systemPrompt;
+    }
+    return body;
+  }
+
+  List<Map<String, dynamic>> _toAnthropicBlocks(dynamic content) {
+    if (content is String) {
+      final text = content.trim();
+      if (text.isEmpty) return const [];
+      return [
+        {'type': 'text', 'text': text},
+      ];
+    }
+    if (content is List) {
+      final blocks = <Map<String, dynamic>>[];
+      for (final item in content) {
+        if (item is! Map) continue;
+        final type = item['type']?.toString();
+        if (type == 'text') {
+          final text = (item['text'] ?? '').toString();
+          if (text.isNotEmpty) {
+            blocks.add({'type': 'text', 'text': text});
+          }
+        } else if (type == 'image_url') {
+          final url = _extractImageUrl(item);
+          if (url == null || url.isEmpty) continue;
+          final dataMatch = _dataUrlPattern.firstMatch(url);
+          if (dataMatch != null) {
+            blocks.add({
+              'type': 'image',
+              'source': {
+                'type': 'base64',
+                'media_type': dataMatch.group(1)!.trim(),
+                'data': dataMatch.group(2)!.trim(),
+              },
+            });
+          } else if (url.startsWith('http://') || url.startsWith('https://')) {
+            blocks.add({
+              'type': 'image',
+              'source': {'type': 'url', 'url': url},
+            });
+          }
         }
       }
+      return blocks;
+    }
+    return const [];
+  }
+
+  Map<String, dynamic> _buildGeminiRequestBody({
+    required List<Map<String, dynamic>> messages,
+    required double temperature,
+    required int maxTokens,
+  }) {
+    final systemParts = <String>[];
+    final contents = <({String role, List<Map<String, dynamic>> parts})>[];
+
+    for (final msg in messages) {
+      final rawRole = (msg['role'] ?? '').toString().trim().toLowerCase();
+      final content = msg['content'];
+
+      if (rawRole == 'system') {
+        final sysText = _extractPlainText(content);
+        if (sysText.isNotEmpty) {
+          systemParts.add(sysText);
+        }
+        continue;
+      }
+
+      final role = rawRole == 'assistant' ? 'model' : 'user';
+      final parts = _toGeminiParts(content);
+      if (parts.isEmpty) continue;
+
+      if (contents.isNotEmpty && contents.last.role == role) {
+        contents.last.parts.addAll(parts);
+      } else {
+        contents.add((role: role, parts: parts));
+      }
+    }
+
+    if (contents.isEmpty) {
+      contents.add((
+        role: 'user',
+        parts: [
+          {'text': 'Hello'},
+        ],
+      ));
+    } else if (contents.first.role != 'user') {
+      contents.insert(0, (
+        role: 'user',
+        parts: [
+          {'text': '（对话开始）'},
+        ],
+      ));
+    }
+
+    final body = <String, dynamic>{
+      'contents': [
+        for (final turn in contents)
+          {
+            'role': turn.role,
+            'parts': turn.parts,
+          },
+      ],
+      'generationConfig': <String, dynamic>{
+        'temperature': temperature,
+        'maxOutputTokens': maxTokens,
+      },
+    };
+    final systemPrompt = systemParts.join('\n\n').trim();
+    if (systemPrompt.isNotEmpty) {
+      body['systemInstruction'] = <String, dynamic>{
+        'parts': [
+          {'text': systemPrompt},
+        ],
+      };
+    }
+    return body;
+  }
+
+  List<Map<String, dynamic>> _toGeminiParts(dynamic content) {
+    if (content is String) {
+      final text = content.trim();
+      if (text.isEmpty) return const [];
+      return [
+        {'text': text},
+      ];
+    }
+    if (content is List) {
+      final parts = <Map<String, dynamic>>[];
+      for (final item in content) {
+        if (item is! Map) continue;
+        final type = item['type']?.toString();
+        if (type == 'text') {
+          final text = (item['text'] ?? '').toString();
+          if (text.isNotEmpty) {
+            parts.add({'text': text});
+          }
+        } else if (type == 'image_url') {
+          final url = _extractImageUrl(item);
+          if (url == null || url.isEmpty) continue;
+          final dataMatch = _dataUrlPattern.firstMatch(url);
+          if (dataMatch != null) {
+            parts.add({
+              'inlineData': {
+                'mimeType': dataMatch.group(1)!.trim(),
+                'data': dataMatch.group(2)!.trim(),
+              },
+            });
+          } else if (url.startsWith('http://') || url.startsWith('https://')) {
+            parts.add({
+              'fileData': {'fileUri': url},
+            });
+          }
+        }
+      }
+      return parts;
+    }
+    return const [];
+  }
+
+  String _extractPlainText(dynamic content) {
+    if (content is String) return content.trim();
+    if (content is List) {
+      final buf = <String>[];
+      for (final item in content) {
+        if (item is Map && item['type'] == 'text') {
+          final t = (item['text'] ?? '').toString().trim();
+          if (t.isNotEmpty) buf.add(t);
+        }
+      }
+      return buf.join('\n');
+    }
+    return '';
+  }
+
+  String? _extractImageUrl(Map item) {
+    final imageUrl = item['image_url'];
+    if (imageUrl is Map) {
+      return imageUrl['url']?.toString().trim();
+    }
+    if (imageUrl is String) {
+      return imageUrl.trim();
+    }
+    return null;
+  }
+
+  String? _extractOpenAiStreamDelta(dynamic decoded) {
+    if (decoded is! Map<String, dynamic>) return null;
+    final choices = decoded['choices'] as List<dynamic>?;
+    if (choices == null || choices.isEmpty) return null;
+    final first = choices.first;
+    if (first is! Map<String, dynamic>) return null;
+    final delta = first['delta'] as Map<String, dynamic>?;
+    final deltaContent = _extractOpenAiContentValue(delta?['content']);
+    if (deltaContent != null && deltaContent.isNotEmpty) {
+      return deltaContent;
+    }
+    // Fallback if a proxy returns full message even with stream=true.
+    final msg = first['message'] as Map<String, dynamic>?;
+    return _extractOpenAiContentValue(msg?['content']);
+  }
+
+  String? _extractAnthropicStreamDelta(Map<String, dynamic> decoded) {
+    final type = decoded['type'] as String?;
+    if (type == 'content_block_delta') {
+      final delta = decoded['delta'];
+      if (delta is Map<String, dynamic> && delta['type'] == 'text_delta') {
+        final text = delta['text'];
+        if (text is String && text.isNotEmpty) return text;
+      }
+      return null;
+    }
+    // Fallback if a proxy emits a full Anthropic message object inside SSE.
+    if (type == 'message') {
+      return _extractAnthropicTextFromDecoded(decoded);
+    }
+    return null;
+  }
+
+  String? _extractContentFromJson(ApiProtocol protocol, String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      return switch (protocol) {
+        ApiProtocol.openAi => _extractOpenAiTextFromDecoded(decoded),
+        ApiProtocol.anthropic => _extractAnthropicTextFromDecoded(decoded),
+        ApiProtocol.gemini => _extractGeminiTextFromDecoded(decoded),
+      };
     } catch (_) {
       return null;
     }
+  }
+
+  String? _extractOpenAiTextFromDecoded(dynamic decoded) {
+    if (decoded is! Map<String, dynamic>) return null;
+    final choices = decoded['choices'] as List<dynamic>?;
+    if (choices == null || choices.isEmpty) return null;
+    final first = choices.first;
+    if (first is! Map<String, dynamic>) return null;
+    final message = first['message'] as Map<String, dynamic>?;
+    return _extractOpenAiContentValue(message?['content']);
+  }
+
+  String? _extractOpenAiContentValue(dynamic content) {
+    if (content is String) return content;
+    if (content is List) {
+      final buf = StringBuffer();
+      var foundText = false;
+      for (final part in content) {
+        if (part is Map && part['type'] == 'text' && part['text'] is String) {
+          buf.write(part['text'] as String);
+          foundText = true;
+        }
+      }
+      if (foundText) return buf.toString();
+    }
+    return null;
+  }
+
+  String? _extractAnthropicTextFromDecoded(dynamic decoded) {
+    if (decoded is! Map<String, dynamic>) return null;
+    final content = decoded['content'];
+    if (content is String) return content;
+    if (content is List) {
+      final buf = StringBuffer();
+      var foundText = false;
+      for (final block in content) {
+        if (block is Map &&
+            block['type'] == 'text' &&
+            block['text'] is String) {
+          buf.write(block['text'] as String);
+          foundText = true;
+        }
+      }
+      if (foundText) return buf.toString();
+    }
+    return null;
+  }
+
+  String? _extractGeminiTextFromDecoded(dynamic decoded) {
+    if (decoded is List) {
+      final buf = StringBuffer();
+      var found = false;
+      for (final item in decoded) {
+        final piece = _extractGeminiTextFromDecoded(item);
+        if (piece != null) {
+          buf.write(piece);
+          found = true;
+        }
+      }
+      return found ? buf.toString() : null;
+    }
+    if (decoded is! Map<String, dynamic>) return null;
+    final candidates = decoded['candidates'] as List<dynamic>?;
+    if (candidates == null || candidates.isEmpty) return null;
+    final first = candidates.first;
+    if (first is! Map<String, dynamic>) return null;
+    final content = first['content'] as Map<String, dynamic>?;
+    final parts = content?['parts'] as List<dynamic>?;
+    if (parts == null || parts.isEmpty) return null;
+
+    final buf = StringBuffer();
+    var foundText = false;
+    for (final part in parts) {
+      if (part is! Map) continue;
+      // Skip Gemini thinking parts (`"thought": true`) so internal reasoning
+      // never leaks into user-visible chat replies.
+      if (part['thought'] == true) continue;
+      final text = part['text'];
+      if (text is String) {
+        buf.write(text);
+        foundText = true;
+      }
+    }
+    return foundText ? buf.toString() : null;
+  }
+
+  String? _extractGeminiBlockReason(Map<String, dynamic> decoded) {
+    final feedback = decoded['promptFeedback'];
+    if (feedback is Map<String, dynamic>) {
+      final reason = feedback['blockReason']?.toString().trim();
+      if (reason != null && reason.isNotEmpty) return reason;
+    }
+    return null;
+  }
+
+  String? _extractGeminiBlockReasonFromRaw(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return _extractGeminiBlockReason(decoded);
+      }
+    } catch (_) {}
     return null;
   }
 
   String _extractErrorMessage(String body, int statusCode) {
     try {
-      final decoded = jsonDecode(body);
+      var decoded = jsonDecode(body);
+      // Gemini streaming errors sometimes arrive wrapped in a JSON array.
+      if (decoded is List && decoded.isNotEmpty) {
+        decoded = decoded.first;
+      }
       if (decoded is Map<String, dynamic>) {
         final err = decoded['error'];
         if (err is Map<String, dynamic> && err['message'] != null) {
@@ -295,9 +864,16 @@ class OpenAiChatService {
       // Fall through to status code summary.
     }
     if (statusCode == 401) return 'API Key 无效或未授权，请检查配置';
+    if (statusCode == 403) return '权限不足或 API Key 被拒绝（403），请检查配置';
     if (statusCode == 404) return '接口地址或模型不存在，请检查 Base URL 与模型名';
     if (statusCode == 429) return '请求频率过高或额度不足（429）';
     return body.trim().isNotEmpty ? body.trim() : '服务器返回错误 ($statusCode)';
+  }
+
+  String _redactSecret(String text, String secret) {
+    final trimmed = secret.trim();
+    if (trimmed.isEmpty) return text;
+    return text.replaceAll(trimmed, '***');
   }
 
   void dispose() {

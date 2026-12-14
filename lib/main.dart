@@ -25,6 +25,7 @@ void main() {
         autoUpdateCheckEnabled: true,
         defaultMessageDebounceEnabled: true,
         proactiveSchedulerEnabled: true,
+        cloudSyncSchedulerEnabled: true,
       )..initialize(),
       child: const DearFriendApp(),
     ),

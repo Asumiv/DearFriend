@@ -11,6 +11,7 @@ class ContextSummaryChunk {
     this.estimatedTokens = 0,
     this.level = 0,
     required this.createdAt,
+    this.updatedAt,
   });
 
   final String id;
@@ -27,6 +28,9 @@ class ContextSummaryChunk {
   /// older chunks.
   final int level;
   final DateTime createdAt;
+  final DateTime? updatedAt;
+
+  DateTime get effectiveUpdatedAt => updatedAt ?? createdAt;
 
   ContextSummaryChunk copyWith({
     String? id,
@@ -40,6 +44,7 @@ class ContextSummaryChunk {
     int? estimatedTokens,
     int? level,
     DateTime? createdAt,
+    DateTime? updatedAt,
   }) {
     return ContextSummaryChunk(
       id: id ?? this.id,
@@ -53,6 +58,7 @@ class ContextSummaryChunk {
       estimatedTokens: estimatedTokens ?? this.estimatedTokens,
       level: level ?? this.level,
       createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 
@@ -69,11 +75,18 @@ class ContextSummaryChunk {
       'estimated_tokens': estimatedTokens,
       'level': level,
       'created_at': createdAt.millisecondsSinceEpoch,
+      'updated_at': effectiveUpdatedAt.millisecondsSinceEpoch,
     };
   }
 
   factory ContextSummaryChunk.fromDbMap(Map<String, dynamic> map) {
     final now = DateTime.now();
+    final createdAt = map['created_at'] != null
+        ? DateTime.fromMillisecondsSinceEpoch(
+            (map['created_at'] as num).toInt(),
+          )
+        : now;
+    final rawUpdated = (map['updated_at'] as num?)?.toInt();
     return ContextSummaryChunk(
       id: map['id'] as String,
       personaId: map['persona_id'] as String,
@@ -93,11 +106,10 @@ class ContextSummaryChunk {
       messageCount: (map['message_count'] as num?)?.toInt() ?? 0,
       estimatedTokens: (map['estimated_tokens'] as num?)?.toInt() ?? 0,
       level: (map['level'] as num?)?.toInt() ?? 0,
-      createdAt: map['created_at'] != null
-          ? DateTime.fromMillisecondsSinceEpoch(
-              (map['created_at'] as num).toInt(),
-            )
-          : now,
+      createdAt: createdAt,
+      updatedAt: (rawUpdated != null && rawUpdated > 0)
+          ? DateTime.fromMillisecondsSinceEpoch(rawUpdated)
+          : createdAt,
     );
   }
 
@@ -114,11 +126,18 @@ class ContextSummaryChunk {
       'estimatedTokens': estimatedTokens,
       'level': level,
       'createdAt': createdAt.toIso8601String(),
+      'updatedAt': effectiveUpdatedAt.toIso8601String(),
     };
   }
 
   factory ContextSummaryChunk.fromJson(Map<String, dynamic> json) {
     final now = DateTime.now();
+    final createdAt = json['createdAt'] != null
+        ? DateTime.tryParse(json['createdAt'] as String) ?? now
+        : now;
+    final updatedAt = json['updatedAt'] != null
+        ? DateTime.tryParse(json['updatedAt'] as String) ?? createdAt
+        : createdAt;
     return ContextSummaryChunk(
       id: json['id'] as String,
       personaId: json['personaId'] as String,
@@ -134,9 +153,8 @@ class ContextSummaryChunk {
       messageCount: (json['messageCount'] as num?)?.toInt() ?? 0,
       estimatedTokens: (json['estimatedTokens'] as num?)?.toInt() ?? 0,
       level: (json['level'] as num?)?.toInt() ?? 0,
-      createdAt: json['createdAt'] != null
-          ? DateTime.tryParse(json['createdAt'] as String) ?? now
-          : now,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
     );
   }
 }

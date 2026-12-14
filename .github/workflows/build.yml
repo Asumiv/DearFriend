@@ -106,7 +106,15 @@ jobs:
             -storepass:env ANDROID_KEYSTORE_PASSWORD)
           printf '%s\n' "$KEYTOOL_OUT" | grep -E 'Alias name:|Owner:|SHA256:|SHA-256:' || true
       - run: flutter pub get
-      - run: flutter build apk --release --split-per-abi
+      - name: Build Android APKs (split-per-abi)
+        env:
+          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
+            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
+          fi
+          flutter build apk --release --split-per-abi "${DART_DEFINES[@]}"
       - name: Prepare per-ABI standalone APKs
         env:
           APP_VER: ${{ needs.test.outputs.version }}
@@ -155,7 +163,16 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter build windows --release
+      - name: Build Windows Release
+        shell: pwsh
+        env:
+          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
+        run: |
+          $dartDefines = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:ONEDRIVE_CLIENT_ID)) {
+            $dartDefines += "--dart-define=ONEDRIVE_CLIENT_ID=$($env:ONEDRIVE_CLIENT_ID.Trim())"
+          }
+          flutter build windows --release @dartDefines
       - name: Build Windows Installer (.exe)
         shell: pwsh
         env:
@@ -183,8 +200,13 @@ jobs:
       - name: Build macOS Universal (.app)
         env:
           NUM_VER: ${{ needs.test.outputs.numeric_version }}
+          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
         run: |
-          flutter build macos --release --build-name="${NUM_VER}"
+          DART_DEFINES=()
+          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
+            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
+          fi
+          flutter build macos --release --build-name="${NUM_VER}" "${DART_DEFINES[@]}"
           lipo -info build/macos/Build/Products/Release/DearFriend.app/Contents/MacOS/DearFriend
       - name: Package macOS Universal DMG
         env:

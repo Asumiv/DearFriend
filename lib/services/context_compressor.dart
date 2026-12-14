@@ -55,6 +55,8 @@ class ContextCompressor {
       'reduce the length of the messages',
       'request too large',
       'tokens exceed',
+      'token count exceeds',
+      'exceeds the context',
       '上下文长度',
       '超出最大上下文',
       'token 超限',

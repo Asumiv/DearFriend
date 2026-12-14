@@ -1,0 +1,472 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+
+import '../../data/models/cloud_sync_models.dart';
+import 'cloud_sync_transport.dart';
+import 'onedrive_auth_service.dart';
+
+/// Microsoft Graph API AppFolder (`OneDrive/Apps/DearFriend`) cloud transport.
+class OneDriveTransport implements CloudSyncTransport {
+  OneDriveTransport({
+    required this.authService,
+    required this.clientId,
+    http.Client? client,
+    this.requestTimeout = const Duration(seconds: 30),
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null;
+
+  static const String _graphBase = 'https://graph.microsoft.com/v1.0';
+  static const int _simpleUploadLimitBytes = 4 * 1024 * 1024; // 4 MiB
+  static const int _uploadChunkSizeBytes = 320 * 1024 * 10; // 3.2 MiB (multiple of 320 KiB)
+
+  final OneDriveAuthService authService;
+  final String clientId;
+  final Duration requestTimeout;
+  final http.Client _client;
+  final bool _ownsClient;
+
+  OneDriveAuthService get _authService => authService;
+
+  @override
+  String get backendDisplayName => 'OneDrive';
+
+  void dispose() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
+
+  static List<String> _splitSegments(String rawPath) {
+    final normalized = rawPath.replaceAll('\\', '/').trim();
+    if (normalized.isEmpty) return const [];
+    final out = <String>[];
+    for (final seg in normalized.split('/')) {
+      final trimmed = seg.trim();
+      if (trimmed.isEmpty || trimmed == '.') continue;
+      if (trimmed == '..') {
+        throw const CloudSyncTransportException('不允许包含上级目录路径（..）');
+      }
+      out.add(trimmed);
+    }
+    return out;
+  }
+
+  static String _encodeItemPath(String relativePath) {
+    final segs = _splitSegments(relativePath);
+    return segs.map(Uri.encodeComponent).join('/');
+  }
+
+  Uri _appRootItemUri(String relativePath, {String suffix = ''}) {
+    final encoded = _encodeItemPath(relativePath);
+    if (encoded.isEmpty) {
+      return Uri.parse('$_graphBase/me/drive/special/approot$suffix');
+    }
+    return Uri.parse('$_graphBase/me/drive/special/approot:/$encoded:$suffix');
+  }
+
+  Future<http.Response> _authorizedRequest(
+    Future<http.Response> Function(String accessToken) fn,
+  ) async {
+    var token = await _authService.getValidAccessToken(clientId: clientId);
+    http.Response resp;
+    try {
+      resp = await fn(token).timeout(requestTimeout);
+    } on TimeoutException {
+      throw const CloudSyncTransportException('OneDrive 请求超时，请检查网络连接');
+    } catch (e) {
+      if (e is CloudSyncTransportException) rethrow;
+      throw CloudSyncTransportException(
+        'OneDrive 网络请求失败：${CloudSyncTransport.redactError(e)}',
+      );
+    }
+
+    if (resp.statusCode == 401) {
+      token = await _authService.getValidAccessToken(
+        clientId: clientId,
+        forceRefresh: true,
+      );
+      try {
+        resp = await fn(token).timeout(requestTimeout);
+      } on TimeoutException {
+        throw const CloudSyncTransportException('OneDrive 请求超时，请检查网络连接');
+      } catch (e) {
+        if (e is CloudSyncTransportException) rethrow;
+        throw CloudSyncTransportException(
+          'OneDrive 网络请求失败：${CloudSyncTransport.redactError(e)}',
+        );
+      }
+    }
+
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      throw CloudSyncTransportException(
+        'OneDrive 权限或登录已失效（HTTP ${resp.statusCode}），请重新登录',
+        statusCode: resp.statusCode,
+        isAuthError: true,
+      );
+    }
+    return resp;
+  }
+
+  @override
+  Future<CloudAccountInfo> testConnection() async {
+    // Touching `/me/drive/special/approot` creates `OneDrive/Apps/<AppName>`
+    // automatically if it does not exist yet.
+    final resp = await _authorizedRequest(
+      (token) => _client.get(
+        Uri.parse('$_graphBase/me/drive/special/approot?\$select=id,name'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+        },
+      ),
+    );
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw CloudSyncTransportException(
+        '无法访问 OneDrive 应用文件夹（HTTP ${resp.statusCode}）',
+        statusCode: resp.statusCode,
+      );
+    }
+
+    final token = await _authService.getValidAccessToken(clientId: clientId);
+    return _authService.fetchAccountProfile(token);
+  }
+
+  @override
+  Future<void> ensureDirectory(String relativeDirPath) async {
+    // Microsoft Graph automatically creates intermediate parent folders on PUT
+    // `/approot:/a/b/file:/content`, so only touch approot when empty.
+    if (_splitSegments(relativeDirPath).isEmpty) {
+      final resp = await _authorizedRequest(
+        (token) => _client.get(
+          Uri.parse('$_graphBase/me/drive/special/approot?\$select=id'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Accept': 'application/json',
+          },
+        ),
+      );
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw CloudSyncTransportException(
+          '初始化 OneDrive 应用目录失败（HTTP ${resp.statusCode}）',
+          statusCode: resp.statusCode,
+        );
+      }
+    }
+  }
+
+  @override
+  Future<RemoteObject?> getFile(String relativePath) async {
+    // 1. Fetch item metadata first so we get an exact eTag & direct downloadUrl.
+    final metaUri = _appRootItemUri(relativePath);
+    final metaResp = await _authorizedRequest(
+      (token) => _client.get(
+        metaUri,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+        },
+      ),
+    );
+
+    if (metaResp.statusCode == 404) {
+      return null;
+    }
+    if (metaResp.statusCode < 200 || metaResp.statusCode >= 300) {
+      throw CloudSyncTransportException(
+        '读取 OneDrive 文件元数据失败（HTTP ${metaResp.statusCode}）',
+        statusCode: metaResp.statusCode,
+      );
+    }
+
+    final meta = _decodeJsonMap(metaResp.bodyBytes);
+    final eTag = (meta['eTag'] as String?)?.trim();
+    final lastModified = meta['lastModifiedDateTime'] != null
+        ? DateTime.tryParse(meta['lastModifiedDateTime'] as String)?.toLocal()
+        : null;
+    final downloadUrl =
+        (meta['@microsoft.graph.downloadUrl'] as String?)?.trim();
+
+    http.Response contentResp;
+    if (downloadUrl != null && downloadUrl.isNotEmpty) {
+      try {
+        contentResp = await _client
+            .get(Uri.parse(downloadUrl))
+            .timeout(requestTimeout);
+      } on TimeoutException {
+        throw const CloudSyncTransportException('下载 OneDrive 文件超时');
+      } catch (e) {
+        throw CloudSyncTransportException(
+          '下载 OneDrive 文件失败：${CloudSyncTransport.redactError(e)}',
+        );
+      }
+    } else {
+      final contentUri = _appRootItemUri(relativePath, suffix: '/content');
+      contentResp = await _authorizedRequest(
+        (token) => _client.get(
+          contentUri,
+          headers: {'Authorization': 'Bearer $token'},
+        ),
+      );
+    }
+
+    if (contentResp.statusCode == 404) {
+      return null;
+    }
+    if (contentResp.statusCode < 200 || contentResp.statusCode >= 300) {
+      throw CloudSyncTransportException(
+        '下载 OneDrive 文件失败（HTTP ${contentResp.statusCode}）',
+        statusCode: contentResp.statusCode,
+      );
+    }
+
+    return RemoteObject(
+      bytes: contentResp.bodyBytes,
+      eTag: eTag ?? contentResp.headers['etag']?.trim(),
+      lastModified: lastModified,
+    );
+  }
+
+  @override
+  Future<String?> putFile(
+    String relativePath,
+    Uint8List bytes, {
+    String? contentType,
+    String? ifMatchETag,
+  }) async {
+    if (bytes.length > _simpleUploadLimitBytes) {
+      return _putLargeFileViaUploadSession(
+        relativePath,
+        bytes,
+        ifMatchETag: ifMatchETag,
+      );
+    }
+
+    final uri = _appRootItemUri(relativePath, suffix: '/content');
+    final resp = await _authorizedRequest(
+      (token) => _client.put(
+        uri,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': contentType ?? 'application/octet-stream',
+          if (ifMatchETag != null && ifMatchETag.trim().isNotEmpty)
+            'If-Match': ifMatchETag.trim(),
+        },
+        body: bytes,
+      ),
+    );
+
+    if (resp.statusCode == 412) {
+      throw const CloudSyncTransportException(
+        '云端数据已被其他设备更新，需要重新合并',
+        statusCode: 412,
+        isConflict: true,
+      );
+    }
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw CloudSyncTransportException(
+        '上传文件到 OneDrive 失败（HTTP ${resp.statusCode}）',
+        statusCode: resp.statusCode,
+      );
+    }
+
+    final decoded = _decodeJsonMap(resp.bodyBytes);
+    return (decoded['eTag'] as String?)?.trim() ?? resp.headers['etag']?.trim();
+  }
+
+  Future<String?> _putLargeFileViaUploadSession(
+    String relativePath,
+    Uint8List bytes, {
+    String? ifMatchETag,
+  }) async {
+    final sessionUri = _appRootItemUri(
+      relativePath,
+      suffix: '/createUploadSession',
+    );
+    final sessionResp = await _authorizedRequest(
+      (token) => _client.post(
+        sessionUri,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          if (ifMatchETag != null && ifMatchETag.trim().isNotEmpty)
+            'If-Match': ifMatchETag.trim(),
+        },
+        body: jsonEncode({
+          'item': {
+            '@microsoft.graph.conflictBehavior': 'replace',
+          },
+        }),
+      ),
+    );
+
+    if (sessionResp.statusCode == 412) {
+      throw const CloudSyncTransportException(
+        '云端数据已被其他设备更新，需要重新合并',
+        statusCode: 412,
+        isConflict: true,
+      );
+    }
+    if (sessionResp.statusCode < 200 || sessionResp.statusCode >= 300) {
+      throw CloudSyncTransportException(
+        '创建 OneDrive 分片上传会话失败（HTTP ${sessionResp.statusCode}）',
+        statusCode: sessionResp.statusCode,
+      );
+    }
+
+    final sessionJson = _decodeJsonMap(sessionResp.bodyBytes);
+    final uploadUrl = (sessionJson['uploadUrl'] as String? ?? '').trim();
+    if (uploadUrl.isEmpty) {
+      throw const CloudSyncTransportException('OneDrive 未返回有效的分片上传地址');
+    }
+
+    final total = bytes.length;
+    var offset = 0;
+    String? finalEtag;
+
+    while (offset < total) {
+      final end = (offset + _uploadChunkSizeBytes > total)
+          ? total
+          : offset + _uploadChunkSizeBytes;
+      final chunk = bytes.sublist(offset, end);
+
+      http.Response chunkResp;
+      try {
+        chunkResp = await _client
+            .put(
+              Uri.parse(uploadUrl),
+              headers: {
+                'Content-Length': '${chunk.length}',
+                'Content-Range': 'bytes $offset-${end - 1}/$total',
+              },
+              body: chunk,
+            )
+            .timeout(requestTimeout);
+      } on TimeoutException {
+        throw const CloudSyncTransportException('OneDrive 分片上传超时');
+      } catch (e) {
+        throw CloudSyncTransportException(
+          'OneDrive 分片上传失败：${CloudSyncTransport.redactError(e)}',
+        );
+      }
+
+      if (chunkResp.statusCode == 412) {
+        throw const CloudSyncTransportException(
+          '云端数据已被其他设备更新，需要重新合并',
+          statusCode: 412,
+          isConflict: true,
+        );
+      }
+      if (chunkResp.statusCode < 200 || chunkResp.statusCode >= 300) {
+        throw CloudSyncTransportException(
+          'OneDrive 分片上传失败（HTTP ${chunkResp.statusCode}）',
+          statusCode: chunkResp.statusCode,
+        );
+      }
+
+      if (chunkResp.statusCode == 200 || chunkResp.statusCode == 201) {
+        final doneJson = _decodeJsonMap(chunkResp.bodyBytes);
+        finalEtag = (doneJson['eTag'] as String?)?.trim();
+      }
+      offset = end;
+    }
+
+    return finalEtag;
+  }
+
+  @override
+  Future<void> deleteFile(String relativePath) async {
+    final uri = _appRootItemUri(relativePath);
+    final resp = await _authorizedRequest(
+      (token) => _client.delete(
+        uri,
+        headers: {'Authorization': 'Bearer $token'},
+      ),
+    );
+    if (resp.statusCode == 404) return;
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw CloudSyncTransportException(
+        '删除 OneDrive 文件失败（HTTP ${resp.statusCode}）',
+        statusCode: resp.statusCode,
+      );
+    }
+  }
+
+  @override
+  Future<List<RemoteFileEntry>> listDirectory(String relativeDirPath) async {
+    final normDir = _splitSegments(relativeDirPath).join('/');
+    Uri? nextUri = _appRootItemUri(
+      normDir,
+      suffix:
+          '/children?\$select=name,size,eTag,lastModifiedDateTime,folder&\$top=200',
+    );
+    final entries = <RemoteFileEntry>[];
+
+    while (nextUri != null) {
+      final currentUri = nextUri;
+      final resp = await _authorizedRequest(
+        (token) => _client.get(
+          currentUri,
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Accept': 'application/json',
+          },
+        ),
+      );
+      if (resp.statusCode == 404) {
+        return const [];
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw CloudSyncTransportException(
+          '读取 OneDrive 目录失败（HTTP ${resp.statusCode}）',
+          statusCode: resp.statusCode,
+        );
+      }
+
+      final decoded = _decodeJsonMap(resp.bodyBytes);
+      final items = (decoded['value'] as List<dynamic>? ?? const []);
+      for (final raw in items) {
+        if (raw is! Map) continue;
+        final item = Map<String, dynamic>.from(raw);
+        final name = (item['name'] as String? ?? '').trim();
+        if (name.isEmpty) continue;
+        final isDir = item['folder'] != null;
+        final sizeBytes = (item['size'] as num?)?.toInt() ?? 0;
+        final eTag = (item['eTag'] as String?)?.trim();
+        final lastModified = item['lastModifiedDateTime'] != null
+            ? DateTime.tryParse(item['lastModifiedDateTime'] as String)
+                ?.toLocal()
+            : null;
+        final relPath = normDir.isEmpty ? name : '$normDir/$name';
+        entries.add(
+          RemoteFileEntry(
+            name: name,
+            relativePath: relPath,
+            isDirectory: isDir,
+            sizeBytes: sizeBytes,
+            eTag: eTag,
+            lastModified: lastModified,
+          ),
+        );
+      }
+
+      final nextLink = (decoded['@odata.nextLink'] as String?)?.trim();
+      nextUri = (nextLink != null && nextLink.isNotEmpty)
+          ? Uri.tryParse(nextLink)
+          : null;
+    }
+
+    return entries;
+  }
+
+  static Map<String, dynamic> _decodeJsonMap(List<int> bytes) {
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return const <String, dynamic>{};
+  }
+}

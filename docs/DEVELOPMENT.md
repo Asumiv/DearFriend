@@ -130,6 +130,13 @@ lib/
 4. 回复落库（`LocalStore`），按 `humanizedPacing` 决定是否拆成多条气泡
 5. 每 N 轮触发一次 `MemoryExtractor` 后台提炼记忆
 
+## 云同步（OneDrive）构建配置
+
+源码仓库中**不内置**明文的 Microsoft Entra ID Client ID。
+
+- **GitHub Actions 官方发版**：在仓库的 `Settings → Secrets and variables → Actions` 新增名为 `ONEDRIVE_CLIENT_ID` 的 Secret，[build.yml](../.github/workflows/build.yml) 与 [build-single.yml](../.github/workflows/build-single.yml) 会在打包 Windows / macOS / Android 时自动通过 `--dart-define=ONEDRIVE_CLIENT_ID=...` 注入，普通用户下载安装包即可一键登录 OneDrive。
+- **本地自编译**：构建或运行时传 `--dart-define=ONEDRIVE_CLIENT_ID=<你的ID>`，或直接在 App 设置页「云端同步 → OneDrive → 自定义 Client ID」中填写（也随时可改用无需任何账号注册的 WebDAV / NAS 同步）。
+
 ## 提交前检查
 
 ```bash

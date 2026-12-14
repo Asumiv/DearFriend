@@ -81,7 +81,16 @@ jobs:
       - name: Run flutter test
         if: ${{ inputs.run_tests }}
         run: flutter test
-      - run: flutter build windows --release
+      - name: Build Windows Release
+        shell: pwsh
+        env:
+          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
+        run: |
+          $dartDefines = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:ONEDRIVE_CLIENT_ID)) {
+            $dartDefines += "--dart-define=ONEDRIVE_CLIENT_ID=$($env:ONEDRIVE_CLIENT_ID.Trim())"
+          }
+          flutter build windows --release @dartDefines
       - name: Build Windows Installer (.exe)
         shell: pwsh
         env:
@@ -150,8 +159,13 @@ jobs:
       - name: Build macOS Universal (.app)
         env:
           NUM_VER: ${{ steps.meta.outputs.numeric_version }}
+          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
         run: |
-          flutter build macos --release --build-name="${NUM_VER}"
+          DART_DEFINES=()
+          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
+            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
+          fi
+          flutter build macos --release --build-name="${NUM_VER}" "${DART_DEFINES[@]}"
           lipo -info build/macos/Build/Products/Release/DearFriend.app/Contents/MacOS/DearFriend
       - name: Package macOS Universal DMG
         env:
@@ -262,7 +276,15 @@ jobs:
       - name: Run flutter test
         if: ${{ inputs.run_tests }}
         run: flutter test
-      - run: flutter build apk --release --split-per-abi --target-platform android-arm64
+      - name: Build Android arm64-v8a APK
+        env:
+          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
+            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
+          fi
+          flutter build apk --release --split-per-abi --target-platform android-arm64 "${DART_DEFINES[@]}"
       - name: Prepare arm64-v8a APK
         env:
           APP_VER: ${{ steps.meta.outputs.version }}

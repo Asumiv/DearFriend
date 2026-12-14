@@ -18,6 +18,7 @@ import '../../services/token_estimator.dart';
 import '../widgets/about_section.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
+import '../widgets/cloud_sync_section.dart';
 import '../widgets/im_channel_widgets.dart';
 
 /// Standalone route wrapper around [SettingsView].
@@ -1108,12 +1109,14 @@ class _SettingsViewState extends State<SettingsView> {
 
                       const SizedBox(height: 32),
 
-                      // 5. Local Backup
+                      // 5. Cloud Sync & Local Backup
                       _SectionHeader(
                         key: _sectionKeys[_SettingsSection.backup],
                         title: l10n.backupTitle,
                         subtitle: l10n.backupSub,
                       ),
+                      const SizedBox(height: 12),
+                      const CloudSyncSection(),
                       const SizedBox(height: 12),
                       CladeSetCard(
                         children: [
@@ -1511,6 +1514,9 @@ class _ProviderBookCardState extends State<_ProviderBookCard> {
                     runSpacing: 6,
                     children: [
                       CladeMonoTag(
+                        label: widget.provider.protocol.displayShortName,
+                      ),
+                      CladeMonoTag(
                         label: widget.provider.model,
                         highlight: widget.isDefault,
                       ),
@@ -1617,6 +1623,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   late final TextEditingController _apiKeyCtrl;
   late final TextEditingController _modelCtrl;
 
+  late ApiProtocol _protocol;
   late double _temperature;
   late int _maxTokens;
   late int _contextLimit;
@@ -1633,28 +1640,80 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   List<String> _fetchedModels = [];
 
   static const _presets = [
-    ('OpenAI', 'https://api.openai.com/v1', 'gpt-4o-mini'),
-    ('DeepSeek', 'https://api.deepseek.com/v1', 'deepseek-flash'),
-    ('OpenRouter', 'https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4'),
-    ('SiliconFlow', 'https://api.siliconflow.cn/v1', 'Qwen/Qwen2.5-72B-Instruct'),
+    (
+      'OpenAI',
+      ApiProtocol.openAi,
+      'https://api.openai.com/v1',
+      'gpt-4o-mini',
+    ),
+    (
+      'Anthropic',
+      ApiProtocol.anthropic,
+      'https://api.anthropic.com/v1',
+      'claude-sonnet-4-5',
+    ),
+    (
+      'Gemini',
+      ApiProtocol.gemini,
+      'https://generativelanguage.googleapis.com/v1beta',
+      'gemini-2.5-flash',
+    ),
+    (
+      'DeepSeek',
+      ApiProtocol.openAi,
+      'https://api.deepseek.com/v1',
+      'deepseek-flash',
+    ),
+    (
+      'OpenRouter',
+      ApiProtocol.openAi,
+      'https://openrouter.ai/api/v1',
+      'anthropic/claude-sonnet-4',
+    ),
+    (
+      'SiliconFlow',
+      ApiProtocol.openAi,
+      'https://api.siliconflow.cn/v1',
+      'Qwen/Qwen2.5-72B-Instruct',
+    ),
   ];
 
   @override
   void initState() {
     super.initState();
     final e = widget.existing;
+    _protocol = e?.protocol ?? ApiProtocol.openAi;
     _nameCtrl = TextEditingController(text: e?.name ?? '');
     _baseUrlCtrl = TextEditingController(
-      text: e?.baseUrl ?? 'https://api.openai.com/v1',
+      text: e?.baseUrl ?? _protocol.defaultBaseUrl,
     );
     _apiKeyCtrl = TextEditingController(text: e?.apiKey ?? '');
     _modelCtrl = TextEditingController(text: e?.model ?? '');
-    _temperature = e?.temperature ?? 0.85;
+    _temperature = (e?.temperature ?? 0.85).clamp(0.0, _protocol.maxTemperature);
     _maxTokens = e?.maxTokens ?? 2048;
     _contextLimit =
         e?.contextMessageLimit ?? ApiProviderConfig.defaultContextMessageLimit;
     _contextTokenLimit =
         e?.contextTokenLimit ?? ApiProviderConfig.defaultContextTokenLimit;
+  }
+
+  void _selectProtocol(ApiProtocol next) {
+    if (_protocol == next) return;
+    final currentUrl = _baseUrlCtrl.text.trim();
+    final isDefaultUrl = currentUrl.isEmpty ||
+        ApiProtocol.values.any((p) => p.defaultBaseUrl == currentUrl);
+    setState(() {
+      _protocol = next;
+      if (isDefaultUrl) {
+        _baseUrlCtrl.text = next.defaultBaseUrl;
+      }
+      if (_temperature > next.maxTemperature) {
+        _temperature = next.maxTemperature;
+      }
+      _fetchedModels = [];
+      _testMessage = null;
+      _testSuccess = null;
+    });
   }
 
   @override
@@ -1673,6 +1732,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
       baseUrl: _baseUrlCtrl.text.trim(),
       apiKey: _apiKeyCtrl.text.trim(),
       model: _modelCtrl.text.trim(),
+      protocol: _protocol,
       temperature: _temperature,
       maxTokens: _maxTokens,
       contextMessageLimit: _contextLimit,
@@ -1757,9 +1817,16 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
                   label: p.$1,
                   onTap: () {
                     setState(() {
+                      _protocol = p.$2;
                       _nameCtrl.text = p.$1;
-                      _baseUrlCtrl.text = p.$2;
-                      _modelCtrl.text = p.$3;
+                      _baseUrlCtrl.text = p.$3;
+                      _modelCtrl.text = p.$4;
+                      if (_temperature > _protocol.maxTemperature) {
+                        _temperature = _protocol.maxTemperature;
+                      }
+                      _fetchedModels = [];
+                      _testMessage = null;
+                      _testSuccess = null;
                     });
                   },
                 );
@@ -1767,6 +1834,22 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
             ),
             const SizedBox(height: 16),
           ],
+          Text(
+            l10n.apiProtocolLabel,
+            style: TextStyle(color: warm.muted, fontSize: 12.5),
+          ),
+          const SizedBox(height: 6),
+          CladeSegmentedControl<ApiProtocol>(
+            expand: true,
+            selected: _protocol,
+            onChanged: _selectProtocol,
+            items: [
+              (ApiProtocol.openAi, l10n.apiProtocolOpenAi, null),
+              (ApiProtocol.anthropic, l10n.apiProtocolAnthropic, null),
+              (ApiProtocol.gemini, l10n.apiProtocolGemini, null),
+            ],
+          ),
+          const SizedBox(height: 14),
           TextFormField(
             controller: _nameCtrl,
             decoration: InputDecoration(
@@ -1780,9 +1863,9 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
           TextFormField(
             controller: _baseUrlCtrl,
             style: CladeFonts.mono(context, size: 13, color: warm.ink),
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'Base URL *',
-              hintText: 'https://api.openai.com/v1',
+              hintText: _protocol.defaultBaseUrl,
             ),
             validator: (v) =>
                 (v == null || v.trim().isEmpty) ? l10n.baseUrlRequired : null,
@@ -1794,7 +1877,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
             style: CladeFonts.mono(context, size: 13, color: warm.ink),
             decoration: InputDecoration(
               labelText: 'API Key',
-              hintText: 'sk-...',
+              hintText: _protocol.apiKeyHint,
               suffixIcon: IconButton(
                 icon: Icon(
                   _obscureKey
@@ -1817,7 +1900,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
                   style: CladeFonts.mono(context, size: 13, color: warm.ink),
                   decoration: InputDecoration(
                     labelText: l10n.modelIdLabel,
-                    hintText: l10n.modelIdHint,
+                    hintText: l10n.modelIdHintFor(_protocol),
                   ),
                   validator: (v) =>
                       (v == null || v.trim().isEmpty) ? l10n.modelIdRequired : null,
@@ -1884,10 +1967,10 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
               CladeMonoTag(label: _temperature.toStringAsFixed(2)),
               Expanded(
                 child: Slider(
-                  value: _temperature,
+                  value: _temperature.clamp(0.0, _protocol.maxTemperature),
                   min: 0.0,
-                  max: 1.5,
-                  divisions: 30,
+                  max: _protocol.maxTemperature,
+                  divisions: (_protocol.maxTemperature * 20).round(),
                   onChanged: (v) => setState(() => _temperature = v),
                 ),
               ),

@@ -5,6 +5,7 @@ import '../db/database_helper.dart';
 import '../models/api_provider.dart';
 import '../models/backup_bundle.dart';
 import '../models/chat_message.dart';
+import '../models/cloud_sync_models.dart';
 import '../models/context_summary_chunk.dart';
 import '../models/im_channel_binding.dart';
 import '../models/memory_item.dart';
@@ -39,6 +40,45 @@ class LocalStore {
   final DatabaseHelper _dbHelper;
   final SecretStore _secretStore;
   final _uuid = const Uuid();
+
+  /// Optional callback fired whenever user-syncable data changes locally.
+  void Function()? onDataMutated;
+
+  SecretStore get secretStore => _secretStore;
+
+  void _notifyMutated() {
+    onDataMutated?.call();
+  }
+
+  Future<void> _recordTombstone(
+    DatabaseExecutor db,
+    String entityType,
+    String entityId, {
+    DateTime? at,
+  }) async {
+    final ts = (at ?? DateTime.now()).millisecondsSinceEpoch;
+    await db.insert(
+      'sync_tombstones',
+      {
+        'entity_type': entityType,
+        'entity_id': entityId,
+        'deleted_at': ts,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> _clearTombstone(
+    DatabaseExecutor db,
+    String entityType,
+    String entityId,
+  ) async {
+    await db.delete(
+      'sync_tombstones',
+      where: 'entity_type = ? AND entity_id = ?',
+      whereArgs: [entityType, entityId],
+    );
+  }
 
   static const String legacyDefaultLinId = 'persona-default-lin';
   static const String defaultDaFeiYuId = 'persona-default-dafeiyu';
@@ -274,6 +314,8 @@ class LocalStore {
     if (updated == 0) {
       await db.insert('personas', map);
     }
+    await _clearTombstone(db, SyncEntityType.persona, persona.id);
+    _notifyMutated();
   }
 
   Future<void> deletePersona(String id) async {
@@ -284,10 +326,15 @@ class LocalStore {
       where: 'persona_id = ?',
       whereArgs: [id],
     );
-    await db.delete('personas', where: 'id = ?', whereArgs: [id]);
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      await txn.delete('personas', where: 'id = ?', whereArgs: [id]);
+      await _recordTombstone(txn, SyncEntityType.persona, id, at: now);
+    });
     for (final row in channelRows) {
       await _secretStore.delete(_imChannelSecretKey(row['id'] as String));
     }
+    _notifyMutated();
   }
 
   // ---------------------------------------------------------------------------
@@ -380,39 +427,86 @@ class LocalStore {
       message.toDbMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    await _clearTombstone(db, SyncEntityType.message, message.id);
+    _notifyMutated();
   }
 
   Future<void> updateMessageContent(String id, String content) async {
     final db = await _db;
     await db.update(
       'messages',
-      {'content': content},
+      {
+        'content': content,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
       where: 'id = ?',
       whereArgs: [id],
     );
+    _notifyMutated();
   }
 
   Future<void> deleteMessage(String id) async {
     final db = await _db;
-    await db.delete('messages', where: 'id = ?', whereArgs: [id]);
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      await txn.delete('messages', where: 'id = ?', whereArgs: [id]);
+      await _recordTombstone(txn, SyncEntityType.message, id, at: now);
+    });
+    _notifyMutated();
   }
 
   Future<void> deleteMessageGroup(String personaId, String groupId) async {
     final db = await _db;
-    await db.delete(
-      'messages',
-      where: 'persona_id = ? AND group_id = ?',
-      whereArgs: [personaId, groupId],
-    );
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'messages',
+        columns: ['id'],
+        where: 'persona_id = ? AND group_id = ?',
+        whereArgs: [personaId, groupId],
+      );
+      await txn.delete(
+        'messages',
+        where: 'persona_id = ? AND group_id = ?',
+        whereArgs: [personaId, groupId],
+      );
+      for (final row in rows) {
+        await _recordTombstone(
+          txn,
+          SyncEntityType.message,
+          row['id'] as String,
+          at: now,
+        );
+      }
+    });
+    _notifyMutated();
   }
 
   Future<void> clearMessages(String personaId) async {
     final db = await _db;
-    await db.delete(
-      'messages',
-      where: 'persona_id = ?',
-      whereArgs: [personaId],
-    );
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'messages',
+        columns: ['id'],
+        where: 'persona_id = ?',
+        whereArgs: [personaId],
+      );
+      await txn.delete(
+        'messages',
+        where: 'persona_id = ?',
+        whereArgs: [personaId],
+      );
+      for (final row in rows) {
+        await _recordTombstone(
+          txn,
+          SyncEntityType.message,
+          row['id'] as String,
+          at: now,
+        );
+      }
+    });
+    _notifyMutated();
   }
 
   // ---------------------------------------------------------------------------
@@ -440,7 +534,10 @@ class LocalStore {
 
   Future<void> upsertMemory(MemoryItem memory) async {
     final db = await _db;
-    final map = memory.toDbMap();
+    final effective = memory.updatedAt == null
+        ? memory.copyWith(updatedAt: DateTime.now())
+        : memory;
+    final map = effective.toDbMap();
     final updated = await db.update(
       'memories',
       map,
@@ -450,11 +547,18 @@ class LocalStore {
     if (updated == 0) {
       await db.insert('memories', map);
     }
+    await _clearTombstone(db, SyncEntityType.memory, memory.id);
+    _notifyMutated();
   }
 
   Future<void> deleteMemory(String id) async {
     final db = await _db;
-    await db.delete('memories', where: 'id = ?', whereArgs: [id]);
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      await txn.delete('memories', where: 'id = ?', whereArgs: [id]);
+      await _recordTombstone(txn, SyncEntityType.memory, id, at: now);
+    });
+    _notifyMutated();
   }
 
   // ---------------------------------------------------------------------------
@@ -484,7 +588,10 @@ class LocalStore {
 
   Future<void> upsertContextSummary(ContextSummaryChunk chunk) async {
     final db = await _db;
-    final map = chunk.toDbMap();
+    final effective = chunk.updatedAt == null
+        ? chunk.copyWith(updatedAt: DateTime.now())
+        : chunk;
+    final map = effective.toDbMap();
     final updated = await db.update(
       'context_summaries',
       map,
@@ -494,20 +601,45 @@ class LocalStore {
     if (updated == 0) {
       await db.insert('context_summaries', map);
     }
+    await _clearTombstone(db, SyncEntityType.contextSummary, chunk.id);
+    _notifyMutated();
   }
 
   Future<void> deleteContextSummary(String id) async {
     final db = await _db;
-    await db.delete('context_summaries', where: 'id = ?', whereArgs: [id]);
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      await txn.delete('context_summaries', where: 'id = ?', whereArgs: [id]);
+      await _recordTombstone(txn, SyncEntityType.contextSummary, id, at: now);
+    });
+    _notifyMutated();
   }
 
   Future<void> clearContextSummaries(String personaId) async {
     final db = await _db;
-    await db.delete(
-      'context_summaries',
-      where: 'persona_id = ?',
-      whereArgs: [personaId],
-    );
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'context_summaries',
+        columns: ['id'],
+        where: 'persona_id = ?',
+        whereArgs: [personaId],
+      );
+      await txn.delete(
+        'context_summaries',
+        where: 'persona_id = ?',
+        whereArgs: [personaId],
+      );
+      for (final row in rows) {
+        await _recordTombstone(
+          txn,
+          SyncEntityType.contextSummary,
+          row['id'] as String,
+          at: now,
+        );
+      }
+    });
+    _notifyMutated();
   }
 
   /// Atomically replaces older summary chunks with a merged archive chunk.
@@ -516,6 +648,7 @@ class LocalStore {
     required ContextSummaryChunk mergedChunk,
   }) async {
     final db = await _db;
+    final now = DateTime.now();
     await db.transaction((txn) async {
       for (final id in deleteIds) {
         await txn.delete(
@@ -523,13 +656,158 @@ class LocalStore {
           where: 'id = ?',
           whereArgs: [id],
         );
+        await _recordTombstone(txn, SyncEntityType.contextSummary, id, at: now);
       }
       await txn.insert(
         'context_summaries',
         mergedChunk.toDbMap(),
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
+      await _clearTombstone(txn, SyncEntityType.contextSummary, mergedChunk.id);
     });
+    _notifyMutated();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Cloud Sync Tombstones & Atomic Snapshot Application
+  // ---------------------------------------------------------------------------
+  Future<List<SyncTombstone>> getTombstones() async {
+    final db = await _db;
+    final rows = await db.query('sync_tombstones', orderBy: 'deleted_at DESC');
+    return rows.map(SyncTombstone.fromDbMap).toList(growable: false);
+  }
+
+  Future<int> pruneTombstonesOlderThan(DateTime cutoff) async {
+    final db = await _db;
+    return db.delete(
+      'sync_tombstones',
+      where: 'deleted_at < ?',
+      whereArgs: [cutoff.millisecondsSinceEpoch],
+    );
+  }
+
+  Future<CloudSyncSnapshotPayload> exportSyncSnapshot({
+    required String deviceId,
+    DateTime? now,
+  }) async {
+    final personas = await getPersonas();
+    final messages = await getAllMessages();
+    final memories = await getAllMemories();
+    final contextSummaries = await getAllContextSummaries();
+    final tombstones = await getTombstones();
+
+    return CloudSyncSnapshotPayload(
+      exportedAt: now ?? DateTime.now(),
+      deviceId: deviceId,
+      personas: personas,
+      messages: messages,
+      memories: memories,
+      contextSummaries: contextSummaries,
+      tombstones: tombstones,
+    );
+  }
+
+  /// Applies a merged cloud snapshot atomically without touching `api_providers`
+  /// or cascading-deleting `im_channels` on surviving personas.
+  Future<void> applySyncSnapshot(CloudSyncSnapshotPayload payload) async {
+    final db = await _db;
+    final incomingPersonaIds = payload.personas.map((p) => p.id).toSet();
+    final channelIdsToClean = <String>[];
+
+    final existingPersonas = await db.query('personas', columns: ['id']);
+    final removedPersonaIds = existingPersonas
+        .map((r) => r['id'] as String)
+        .where((id) => !incomingPersonaIds.contains(id))
+        .toList(growable: false);
+
+    if (removedPersonaIds.isNotEmpty) {
+      for (final personaId in removedPersonaIds) {
+        final channelRows = await db.query(
+          'im_channels',
+          columns: ['id'],
+          where: 'persona_id = ?',
+          whereArgs: [personaId],
+        );
+        for (final row in channelRows) {
+          channelIdsToClean.add(row['id'] as String);
+        }
+      }
+    }
+
+    await db.transaction((txn) async {
+      // 1. Delete only personas that were actually removed, preserving
+      //    local `im_channels` attached to surviving personas.
+      for (final removedId in removedPersonaIds) {
+        await txn.delete('personas', where: 'id = ?', whereArgs: [removedId]);
+      }
+
+      // 2. Upsert surviving/new personas via UPDATE-then-INSERT so SQLite
+      //    never triggers ON DELETE CASCADE on `im_channels`.
+      for (final persona in payload.personas) {
+        final map = persona.toDbMap();
+        final updated = await txn.update(
+          'personas',
+          map,
+          where: 'id = ?',
+          whereArgs: [persona.id],
+        );
+        if (updated == 0) {
+          await txn.insert('personas', map);
+        }
+      }
+
+      final validPersonaRows = await txn.query('personas', columns: ['id']);
+      final validPersonaIds =
+          validPersonaRows.map((e) => e['id'] as String).toSet();
+
+      // 3. Replace messages, memories, and context summaries cleanly.
+      await txn.delete('messages');
+      for (final msg in payload.messages) {
+        if (!validPersonaIds.contains(msg.personaId)) continue;
+        await txn.insert(
+          'messages',
+          msg.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+
+      await txn.delete('memories');
+      for (final mem in payload.memories) {
+        if (!validPersonaIds.contains(mem.personaId)) continue;
+        await txn.insert(
+          'memories',
+          mem.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+
+      await txn.delete('context_summaries');
+      for (final chunk in payload.contextSummaries) {
+        if (!validPersonaIds.contains(chunk.personaId)) continue;
+        await txn.insert(
+          'context_summaries',
+          chunk.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+
+      // 4. Replace tombstones with the merged set.
+      await txn.delete('sync_tombstones');
+      for (final t in payload.tombstones) {
+        if (!SyncEntityType.all.contains(t.entityType) || t.entityId.isEmpty) {
+          continue;
+        }
+        await txn.insert(
+          'sync_tombstones',
+          t.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+
+    for (final channelId in channelIdsToClean) {
+      await _secretStore.delete(_imChannelSecretKey(channelId));
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -665,6 +943,8 @@ class LocalStore {
     for (final channelId in channelIdsToClean) {
       await _secretStore.delete(_imChannelSecretKey(channelId));
     }
+
+    _notifyMutated();
 
     return ImportResult(
       personasCount: bundle.personas.length,

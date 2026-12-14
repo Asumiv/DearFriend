@@ -2,6 +2,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../data/models/api_provider.dart';
 import 'app_state.dart';
 
 enum AppLanguage {
@@ -158,9 +159,9 @@ class AppL10n {
       _pick('API 与全局设置', 'API 與全域設定', 'API & global settings');
   String get clearChatHistory => _pick('清空聊天记录', '清空聊天紀錄', 'Clear chat history');
   String apiBannerMessage(String personaName) => _pick(
-        '接入你自己的 OpenAI 兼容 API 后，就可以和 $personaName 开始聊天了。',
-        '接入你自己的 OpenAI 相容 API 後，就可以和 $personaName 開始聊天了。',
-        'Add your OpenAI-compatible API key in Settings to start chatting with $personaName.',
+        '接入你自己的 OpenAI、Anthropic 或 Gemini API 后，就可以和 $personaName 开始聊天了。',
+        '接入你自己的 OpenAI、Anthropic 或 Gemini API 後，就可以和 $personaName 開始聊天了。',
+        'Add your OpenAI, Anthropic, or Gemini API key in Settings to start chatting with $personaName.',
       );
   String get goConfigure => _pick('去配置', '去設定', 'Configure');
 
@@ -473,16 +474,16 @@ class AppL10n {
 
   String get settingsHeadline => _pick('设置', '設定', 'Settings');
   String get settingsSubtitle => _pick(
-        '配置自带 OpenAI 兼容接口、视觉风格、界面语言、自动记忆整理与纯本地数据迁移。',
-        '設定自帶 OpenAI 相容介面、視覺風格、介面語言、自動記憶整理與純本機資料遷移。',
-        'Configure BYOK OpenAI-compatible APIs, theme, language, auto memory, and local backups.',
+        '配置自带 API 接口（OpenAI / Anthropic / Gemini）、视觉风格、界面语言、自动记忆整理与纯本地数据迁移。',
+        '設定自帶 API 介面（OpenAI / Anthropic / Gemini）、視覺風格、介面語言、自動記憶整理與純本機資料遷移。',
+        'Configure BYOK APIs (OpenAI, Anthropic, Gemini), theme, language, auto memory, and local backups.',
       );
 
   String get apiSectionTitle => _pick('API 接口配置', 'API 介面設定', 'API Providers');
   String get apiSectionSub => _pick(
-        '支持 OpenAI、DeepSeek、OpenRouter、硅基流动及任意兼容中转站',
-        '支援 OpenAI、DeepSeek、OpenRouter、SiliconFlow 及任意相容中轉站',
-        'Supports OpenAI, DeepSeek, OpenRouter, SiliconFlow, and any OpenAI-compatible endpoint',
+        '支持 OpenAI 兼容、Anthropic 原生与 Gemini 原生协议，以及任意中转站',
+        '支援 OpenAI 相容、Anthropic 原生與 Gemini 原生協議，以及任意中轉站',
+        'Supports OpenAI-compatible, native Anthropic, native Gemini, and custom relay endpoints',
       );
   String get addProvider => _pick('添加接口', '新增介面', 'Add provider');
   String get noProvidersTitle => _pick('尚未添加任何 API 接口', '尚未新增任何 API 介面', 'No API providers yet');
@@ -493,7 +494,11 @@ class AppL10n {
       );
   String get addFirstProvider => _pick('添加第一个接口', '新增第一個介面', 'Add first provider');
   String get addProviderCardTitle => _pick('新增接口', '新增介面', 'Add provider');
-  String get addProviderCardSub => _pick('OpenAI 兼容协议', 'OpenAI 相容協議', 'OpenAI-compatible');
+  String get addProviderCardSub => _pick(
+        'OpenAI / Anthropic / Gemini',
+        'OpenAI / Anthropic / Gemini',
+        'OpenAI / Anthropic / Gemini',
+      );
 
   String get generalSectionTitle => _pick('通用设置', '一般設定', 'General');
   String get generalSectionSub => _pick(
@@ -690,7 +695,7 @@ class AppL10n {
 
   // Provider Editor Dialog
   String get addProviderModalTitle =>
-      _pick('添加 OpenAI 兼容 API', '新增 OpenAI 相容 API', 'Add OpenAI-Compatible API');
+      _pick('添加 API 接口', '新增 API 介面', 'Add API Provider');
   String get editProviderModalTitle =>
       _pick('编辑 API 配置', '編輯 API 設定', 'Edit API Provider');
   String get providerModalSub => _pick(
@@ -698,11 +703,20 @@ class AppL10n {
         '所有金鑰僅安全儲存於本機系統憑證庫',
         'Keys are stored securely in your OS credential vault',
       );
+  String get apiProtocolLabel => _pick('接口协议', '介面協議', 'API protocol');
+  String get apiProtocolOpenAi =>
+      _pick('OpenAI 兼容', 'OpenAI 相容', 'OpenAI');
+  String get apiProtocolAnthropic =>
+      _pick('Anthropic', 'Anthropic', 'Anthropic');
+  String get apiProtocolGemini => _pick('Gemini', 'Gemini', 'Gemini');
   String get presetsHint =>
       _pick('常用预设（点击快速填充）', '常用預設（點擊快速填入）', 'Quick presets (tap to fill)');
   String get providerNameLabel => _pick('配置名称 *', '設定名稱 *', 'Provider name *');
-  String get providerNameHint =>
-      _pick('例如：DeepSeek / 我的中转站', '例如：DeepSeek / 我的中轉站', 'e.g. DeepSeek / My Relay');
+  String get providerNameHint => _pick(
+        '例如：Claude / Gemini / DeepSeek / 我的中转站',
+        '例如：Claude / Gemini / DeepSeek / 我的中轉站',
+        'e.g. Claude / Gemini / DeepSeek / My Relay',
+      );
   String get providerNameRequired => _pick('请输入配置名称', '請輸入設定名稱', 'Enter a provider name');
   String get baseUrlRequired => _pick('请输入 Base URL', '請輸入 Base URL', 'Enter a Base URL');
   String get modelIdLabel => _pick('模型名称 (Model ID) *', '模型名稱 (Model ID) *', 'Model ID *');
@@ -711,6 +725,19 @@ class AppL10n {
         '例如：deepseek-flash / gpt-4o-mini',
         'e.g. deepseek-flash / gpt-4o-mini',
       );
+  String modelIdHintFor(ApiProtocol protocol) => switch (protocol) {
+        ApiProtocol.openAi => modelIdHint,
+        ApiProtocol.anthropic => _pick(
+            '例如：claude-sonnet-4-5 / claude-haiku-4-5',
+            '例如：claude-sonnet-4-5 / claude-haiku-4-5',
+            'e.g. claude-sonnet-4-5 / claude-haiku-4-5',
+          ),
+        ApiProtocol.gemini => _pick(
+            '例如：gemini-2.5-flash / gemini-2.5-pro',
+            '例如：gemini-2.5-flash / gemini-2.5-pro',
+            'e.g. gemini-2.5-flash / gemini-2.5-pro',
+          ),
+      };
   String get modelIdRequired => _pick('请输入模型名称', '請輸入模型名稱', 'Enter a model ID');
   String get fetchModels => _pick('拉取模型', '拉取模型', 'Fetch');
   String fetchedModelsToast(int count) =>
@@ -840,9 +867,9 @@ class AppL10n {
 
   // AppState runtime errors
   String get noApiRuntimeError => _pick(
-        '还没有配置 API 接口，请先前往「设置」添加你的 OpenAI 兼容 API。',
-        '還沒有設定 API 介面，請先前往「設定」新增你的 OpenAI 相容 API。',
-        'No API provider configured yet. Please add an OpenAI-compatible API in Settings.',
+        '还没有配置 API 接口，请先前往「设置」添加你的 API 配置。',
+        '還沒有設定 API 介面，請先前往「設定」新增你的 API 設定。',
+        'No API provider configured yet. Please add an API provider in Settings.',
       );
   String replyFailedPrefix(Object err) =>
       _pick('回复失败：$err', '回覆失敗：$err', 'Reply failed: $err');
@@ -1257,6 +1284,250 @@ class AppL10n {
         'Could not send check-in: $err',
       );
   String get proactiveBadgeLabel => _pick('主动问候', '主動問候', 'Check-in');
+
+  // ---------------------------------------------------------------------------
+  // Cloud Sync (OneDrive & WebDAV + E2EE)
+  // ---------------------------------------------------------------------------
+  String get cloudSyncCardTitle =>
+      _pick('云端同步', '雲端同步', 'Cloud Sync');
+  String get cloudSyncCardSub => _pick(
+        '直连 OneDrive 或自建 WebDAV（NAS），跨设备同步角色、对话、记忆与聊天图片，支持端到端加密与历史回滚',
+        '直連 OneDrive 或自建 WebDAV（NAS），跨裝置同步角色、對話、記憶與聊天圖片，支援端到端加密與歷史回滾',
+        'Sync friends, chats, memories, and images across devices via OneDrive or WebDAV (NAS), with optional E2EE and rollback.',
+      );
+  String get cloudSyncBackendLabel =>
+      _pick('同步服务', '同步服務', 'Sync backend');
+  String get cloudSyncBackendNone => _pick('关闭', '關閉', 'Off');
+  String get cloudSyncBackendOneDrive => 'OneDrive';
+  String get cloudSyncBackendWebDav =>
+      _pick('WebDAV / NAS', 'WebDAV / NAS', 'WebDAV / NAS');
+
+  String get cloudSyncStatusIdle =>
+      _pick('已同步', '已同步', 'Up to date');
+  String get cloudSyncStatusPending =>
+      _pick('有本地改动待同步', '有本地改動待同步', 'Local changes pending');
+  String get cloudSyncStatusSyncing =>
+      _pick('正在同步…', '正在同步…', 'Syncing…');
+  String get cloudSyncStatusNotConfigured =>
+      _pick('尚未完成登录或配置', '尚未完成登入或設定', 'Not signed in or configured');
+  String cloudSyncLastSyncedText(String timeStr, int rev) => _pick(
+        '上次同步：$timeStr（版本 r$rev）',
+        '上次同步：$timeStr（版本 r$rev）',
+        'Last synced: $timeStr (rev $rev)',
+      );
+  String get cloudSyncNeverSynced =>
+      _pick('尚未执行过云端同步', '尚未執行過雲端同步', 'Never synced yet');
+
+  String get cloudSyncNowButton =>
+      _pick('立即同步', '立即同步', 'Sync now');
+  String get cloudSyncHistoryButton =>
+      _pick('云端历史快照', '雲端歷史快照', 'Cloud history');
+  String get cloudSyncTestButton =>
+      _pick('测试连接', '測試連線', 'Test connection');
+
+  // OneDrive
+  String get oneDriveAccountTitle =>
+      _pick('Microsoft OneDrive 账号', 'Microsoft OneDrive 帳號', 'Microsoft OneDrive account');
+  String get oneDriveNotSignedInSub => _pick(
+        '仅请求应用专属文件夹权限（OneDrive/应用/DearFriend），不会读取你的其他网盘文件',
+        '僅請求應用程式專屬資料夾權限（OneDrive/應用程式/DearFriend），不會讀取你的其他雲端硬碟檔案',
+        'Requests isolated AppFolder access only (OneDrive/Apps/DearFriend) and cannot see your other files.',
+      );
+  String get oneDriveSignInBrowserButton =>
+      _pick('浏览器登录 OneDrive', '瀏覽器登入 OneDrive', 'Sign in via browser');
+  String get oneDriveSignInDeviceCodeButton =>
+      _pick('设备码登录', '裝置碼登入', 'Device code sign-in');
+  String get oneDriveSignOutButton =>
+      _pick('退出登录', '登出', 'Sign out');
+  String get oneDriveSigningInLabel =>
+      _pick('正在等待微软授权…', '正在等待微軟授權…', 'Waiting for Microsoft sign-in…');
+  String get oneDriveCancelSignInButton =>
+      _pick('取消登录', '取消登入', 'Cancel');
+  String get oneDriveClientIdTitle =>
+      _pick('自定义 Client ID', '自訂 Client ID', 'Custom Client ID');
+  String get oneDriveClientIdBuiltInHint => _pick(
+        '留空则使用官方安装包内置的 Client ID',
+        '留空則使用官方安裝包內建的 Client ID',
+        'Leave blank to use the built-in release Client ID',
+      );
+  String get oneDriveClientIdHint => _pick(
+        '粘贴 Microsoft Entra ID 公共客户端的 Application (client) ID',
+        '貼上 Microsoft Entra ID 公共用戶端的 Application (client) ID',
+        'Paste your Microsoft Entra ID public client Application (client) ID',
+      );
+  String get oneDriveClientIdGuide => _pick(
+        '首次自建使用需在 Azure Portal（免费微软账号即可）注册一个公共客户端应用：重定向 URI 填 http://localhost，并开启「允许公共客户端流」。',
+        '首次自建使用需在 Azure Portal（免費微軟帳號即可）註冊一個公共用戶端應用：重新導向 URI 填 http://localhost，並開啟「允許公共用戶端流程」。',
+        'Register a free public-client app in Azure Portal: add http://localhost as a Mobile/Desktop redirect URI and enable "Allow public client flows".',
+      );
+  String get oneDriveSaveClientIdButton =>
+      _pick('保存 Client ID', '儲存 Client ID', 'Save Client ID');
+  String get oneDriveClientIdSavedToast =>
+      _pick('已保存 Azure Client ID', '已儲存 Azure Client ID', 'Saved Azure Client ID');
+  String get oneDriveSignedOutToast =>
+      _pick('已退出 OneDrive 账号', '已登出 OneDrive 帳號', 'Signed out of OneDrive');
+  String oneDriveSignedInToast(String name) => _pick(
+        '已登录 OneDrive：$name',
+        '已登入 OneDrive：$name',
+        'Signed in to OneDrive as $name',
+      );
+  String get oneDriveDeviceCodeModalTitle =>
+      _pick('OneDrive 设备码登录', 'OneDrive 裝置碼登入', 'OneDrive Device Code Sign-in');
+  String get oneDriveDeviceCodeModalSub => _pick(
+        '复制下方验证码，在微软验证页面输入并确认授权；手机端可扫码或直接点击打开。',
+        '複製下方驗證碼，在微軟驗證頁面輸入並確認授權；手機端可掃碼或直接點擊開啟。',
+        'Copy the code below, open the Microsoft verification page, and approve sign-in.',
+      );
+  String get oneDriveCopyCodeButton =>
+      _pick('复制验证码', '複製驗證碼', 'Copy code');
+  String get oneDriveOpenVerifyPageButton =>
+      _pick('打开微软登录页', '開啟微軟登入頁', 'Open sign-in page');
+  String get oneDriveCodeCopiedToast =>
+      _pick('验证码已复制', '驗證碼已複製', 'Verification code copied');
+
+  // WebDAV
+  String get webDavConfigTitle =>
+      _pick('WebDAV / 自建 NAS 配置', 'WebDAV / 自建 NAS 設定', 'WebDAV / NAS settings');
+  String get webDavPresetLabel => _pick('服务器预设', '伺服器預設', 'Server preset');
+  String get webDavPresetCustom => _pick('自定义', '自訂', 'Custom');
+  String get webDavPresetJianguoyun => _pick('坚果云', '堅果雲', 'Jianguoyun');
+  String get webDavPresetNextcloud => 'Nextcloud';
+  String get webDavPresetSynology => _pick('群晖 NAS', '群暉 NAS', 'Synology NAS');
+  String get webDavPresetAlist => 'Alist / OpenList';
+  String get webDavUrlLabel => _pick('服务器地址', '伺服器位址', 'Server URL');
+  String get webDavRemoteDirLabel =>
+      _pick('远端同步目录', '遠端同步目錄', 'Remote directory');
+  String get webDavUsernameLabel => _pick('用户名', '使用者名稱', 'Username');
+  String get webDavPasswordLabel =>
+      _pick('密码 / 应用专用密码', '密碼 / 應用程式專用密碼', 'Password / App password');
+  String get webDavPasswordSavedHint =>
+      _pick('已安全保存在系统密钥库（留空保持不变）', '已安全保存在系統金鑰庫（留空保持不變）', 'Saved in system keychain (leave blank to keep)');
+  String get webDavHttpWarning => _pick(
+        '当前为 http:// 非加密连接，仅建议在可信局域网内使用，并强烈建议开启下方端到端加密。',
+        '目前為 http:// 非加密連線，僅建議在可信區域網路內使用，並強烈建議開啟下方端到端加密。',
+        'Plain http:// is unencrypted. Use only on a trusted LAN and consider enabling E2EE below.',
+      );
+  String get webDavSaveConfigButton =>
+      _pick('保存 WebDAV 配置', '儲存 WebDAV 設定', 'Save WebDAV settings');
+  String get webDavSavedToast =>
+      _pick('已保存 WebDAV 配置', '已儲存 WebDAV 設定', 'Saved WebDAV settings');
+
+  // E2EE & Sync Options
+  String get cloudSyncE2eeTitle =>
+      _pick('端到端加密（AES-256-GCM）', '端到端加密（AES-256-GCM）', 'End-to-end encryption (AES-256-GCM)');
+  String get cloudSyncE2eeSub => _pick(
+        '上传前在本机用你的专属口令加密快照与图片；口令只存系统密钥库，忘记将无法解密云端数据',
+        '上傳前在本機用你的專屬口令加密快照與圖片；口令只存系統金鑰庫，忘記將無法解密雲端資料',
+        'Encrypt snapshots and images locally before upload. Passphrase stays in your OS keychain; if lost, cloud data cannot be recovered.',
+      );
+  String get cloudSyncE2eeSetPassphraseButton =>
+      _pick('设置 / 修改加密口令', '設定 / 修改加密口令', 'Set / change passphrase');
+  String get cloudSyncE2eePassphraseSetBadge =>
+      _pick('已设口令', '已設口令', 'Passphrase set');
+  String get cloudSyncE2eeModalTitle =>
+      _pick('端到端加密口令', '端到端加密口令', 'Encryption Passphrase');
+  String get cloudSyncE2eeModalSub => _pick(
+        '所有同步设备必须填写相同口令。修改后下次同步会使用新口令重新加密上传。',
+        '所有同步裝置必須填寫相同口令。修改後下次同步會使用新口令重新加密上傳。',
+        'All synced devices must use the same passphrase. Next sync will re-encrypt with the updated passphrase.',
+      );
+  String get cloudSyncE2eePassphraseLabel =>
+      _pick('加密口令', '加密口令', 'Passphrase');
+  String get cloudSyncE2eeConfirmLabel =>
+      _pick('确认口令', '確認口令', 'Confirm passphrase');
+  String get cloudSyncE2eeMismatchError =>
+      _pick('两次输入的口令不一致', '兩次輸入的口令不一致', 'Passphrases do not match');
+  String get cloudSyncE2eeEmptyError =>
+      _pick('口令不能为空（建议至少 6 位）', '口令不可為空（建議至少 6 位）', 'Passphrase cannot be empty');
+  String get cloudSyncE2eeSavedToast =>
+      _pick('端到端加密口令已保存到密钥库', '端到端加密口令已儲存到金鑰庫', 'Encryption passphrase saved securely');
+  String get cloudSyncE2eeDisabledToast =>
+      _pick('已关闭端到端加密（下次同步将按明文压缩包上传）', '已關閉端到端加密（下次同步將按明文壓縮包上傳）', 'End-to-end encryption disabled');
+
+  String get cloudSyncAutoStartupTitle =>
+      _pick('启动时自动检查拉取', '啟動時自動檢查拉取', 'Auto-sync on startup');
+  String get cloudSyncAutoStartupSub => _pick(
+        '打开软件后在后台静默检查云端是否有更新并合并',
+        '開啟軟體後在背景靜默檢查雲端是否有更新並合併',
+        'Silently pull and merge remote updates when the app launches.',
+      );
+  String get cloudSyncAutoAfterReplyTitle =>
+      _pick('对话结束后自动同步', '對話結束後自動同步', 'Auto-sync after replies');
+  String get cloudSyncAutoAfterReplySub => _pick(
+        '每轮对话结束且空闲 25 秒后静默推送，不打断连续聊天',
+        '每輪對話結束且閒置 25 秒後靜默推送，不打斷連續聊天',
+        'Quietly push changes 25 seconds after a reply finishes without interrupting chat.',
+      );
+  String get cloudSyncImagesTitle =>
+      _pick('增量同步聊天图片', '增量同步聊天圖片', 'Sync chat images incrementally');
+  String get cloudSyncImagesSub => _pick(
+        '只上传/下载缺失的图片文件，绝不重复传输（不包含 API Key 与 IM 密钥）',
+        '只上傳/下載缺失的圖片檔案，絕不重複傳輸（不包含 API Key 與 IM 金鑰）',
+        'Transfer only missing image files (API keys and IM secrets are never synced).',
+      );
+
+  // Results & History Modal
+  String cloudSyncTestSuccessToast(String account) => _pick(
+        '连接成功：$account',
+        '連線成功：$account',
+        'Connected: $account',
+      );
+  String cloudSyncFailedToast(Object err) => _pick(
+        '云同步失败：$err',
+        '雲同步失敗：$err',
+        'Cloud sync failed: $err',
+      );
+  String cloudSyncSuccessToast(
+    String actionLabel,
+    int rev,
+    int uploadedImgs,
+    int downloadedImgs,
+  ) {
+    final imgNote = (uploadedImgs > 0 || downloadedImgs > 0)
+        ? _pick(
+            '，图片 ↑$uploadedImgs ↓$downloadedImgs',
+            '，圖片 ↑$uploadedImgs ↓$downloadedImgs',
+            ', images ↑$uploadedImgs ↓$downloadedImgs',
+          )
+        : '';
+    return _pick(
+      '$actionLabel（版本 r$rev$imgNote）',
+      '$actionLabel（版本 r$rev$imgNote）',
+      '$actionLabel (rev $rev$imgNote)',
+    );
+  }
+
+  String get cloudSyncActionUpToDate =>
+      _pick('云端已是最新', '雲端已是最新', 'Already up to date');
+  String get cloudSyncActionPushed =>
+      _pick('已推送到云端', '已推送到雲端', 'Pushed to cloud');
+  String get cloudSyncActionPulled =>
+      _pick('已从云端拉取更新', '已從雲端拉取更新', 'Pulled updates from cloud');
+  String get cloudSyncActionMerged =>
+      _pick('已完成多端合并并同步', '已完成多端合併並同步', 'Merged and synced');
+  String get cloudSyncActionRestored =>
+      _pick('已恢复历史快照并同步', '已還原歷史快照並同步', 'Restored history snapshot');
+
+  String get cloudHistoryModalTitle =>
+      _pick('云端历史快照', '雲端歷史快照', 'Cloud History Snapshots');
+  String get cloudHistoryModalSub => _pick(
+        '每次同步都会保留最近 5 个版本，可随时一键回滚（恢复后会推送为最新云端版本）',
+        '每次同步都會保留最近 5 個版本，可隨時一鍵回滾（還原後會推送為最新雲端版本）',
+        'The 5 most recent snapshots are retained for one-click rollback.',
+      );
+  String get cloudHistoryEmpty =>
+      _pick('云端暂无历史快照', '雲端暫無歷史快照', 'No cloud snapshots found yet');
+  String get cloudHistoryRestoreButton =>
+      _pick('恢复此版本', '還原此版本', 'Restore');
+  String get cloudHistoryEncryptedBadge =>
+      _pick('已加密', '已加密', 'Encrypted');
+  String get cloudHistoryConfirmTitle =>
+      _pick('确认回滚到此快照？', '確認回滾到此快照？', 'Restore this snapshot?');
+  String cloudHistoryConfirmBody(String name) => _pick(
+        '本地对话、角色、记忆与摘要将被替换为快照「$name」中的内容，并同步更新云端最新版本。',
+        '本地對話、角色、記憶與摘要將被替換為快照「$name」中的內容，並同步更新雲端最新版本。',
+        'Local friends, messages, memories, and summaries will be replaced with "$name" and pushed as the new cloud revision.',
+      );
 }
 
 /// InheritedWidget providing [AppL10n] down the widget tree.

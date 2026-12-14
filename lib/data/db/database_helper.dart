@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 5;
+  static const _dbVersion = 7;
 
   Database? _database;
 
@@ -64,6 +64,7 @@ class DatabaseHelper {
         base_url TEXT NOT NULL,
         api_key TEXT NOT NULL DEFAULT '',
         model TEXT NOT NULL,
+        protocol TEXT NOT NULL DEFAULT 'openai',
         temperature REAL NOT NULL DEFAULT 0.85,
         max_tokens INTEGER NOT NULL DEFAULT 2048,
         context_message_limit INTEGER NOT NULL DEFAULT 60,
@@ -108,6 +109,7 @@ class DatabaseHelper {
         is_error INTEGER NOT NULL DEFAULT 0,
         source TEXT,
         image_paths TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
       )
     ''');
@@ -125,6 +127,7 @@ class DatabaseHelper {
         category TEXT NOT NULL DEFAULT '其他',
         enabled INTEGER NOT NULL DEFAULT 1,
         created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
       )
     ''');
@@ -136,6 +139,7 @@ class DatabaseHelper {
 
     await _createContextSummariesTable(db);
     await _createImChannelsTable(db);
+    await _createSyncTombstonesTable(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -204,6 +208,44 @@ class DatabaseHelper {
         "TEXT NOT NULL DEFAULT ''",
       );
     }
+    if (oldVersion < 6) {
+      await _addColumnIfMissing(
+        db,
+        'api_providers',
+        'protocol',
+        "TEXT NOT NULL DEFAULT 'openai'",
+      );
+    }
+    if (oldVersion < 7) {
+      await _addColumnIfMissing(
+        db,
+        'messages',
+        'updated_at',
+        'INTEGER NOT NULL DEFAULT 0',
+      );
+      await db.execute(
+        'UPDATE messages SET updated_at = created_at WHERE updated_at = 0',
+      );
+      await _addColumnIfMissing(
+        db,
+        'memories',
+        'updated_at',
+        'INTEGER NOT NULL DEFAULT 0',
+      );
+      await db.execute(
+        'UPDATE memories SET updated_at = created_at WHERE updated_at = 0',
+      );
+      await _addColumnIfMissing(
+        db,
+        'context_summaries',
+        'updated_at',
+        'INTEGER NOT NULL DEFAULT 0',
+      );
+      await db.execute(
+        'UPDATE context_summaries SET updated_at = created_at WHERE updated_at = 0',
+      );
+      await _createSyncTombstonesTable(db);
+    }
   }
 
   Future<void> _createImChannelsTable(Database db) async {
@@ -249,6 +291,7 @@ class DatabaseHelper {
         estimated_tokens INTEGER NOT NULL DEFAULT 0,
         level INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
       )
     ''');
@@ -256,6 +299,22 @@ class DatabaseHelper {
     await db.execute('''
       CREATE INDEX IF NOT EXISTS idx_context_summaries_persona_time
       ON context_summaries(persona_id, to_created_at, created_at)
+    ''');
+  }
+
+  Future<void> _createSyncTombstonesTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_tombstones (
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        deleted_at INTEGER NOT NULL,
+        PRIMARY KEY (entity_type, entity_id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_sync_tombstones_time
+      ON sync_tombstones(deleted_at)
     ''');
   }
 

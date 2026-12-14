@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 import '../data/models/api_provider.dart';
 import '../data/models/backup_bundle.dart';
 import '../data/models/chat_message.dart';
+import '../data/models/cloud_sync_models.dart';
 import '../data/models/context_summary_chunk.dart';
 import '../data/models/im_channel_binding.dart';
 import '../data/models/memory_item.dart';
@@ -28,6 +29,8 @@ import '../services/openai_chat_service.dart';
 import '../services/pacing_engine.dart';
 import '../services/proactive_checkin_service.dart';
 import '../services/prompt_builder.dart';
+import '../services/sync/cloud_sync_coordinator.dart';
+import '../services/sync/onedrive_auth_service.dart';
 import '../services/token_estimator.dart';
 import 'app_info.dart';
 import 'app_l10n.dart';
@@ -75,6 +78,8 @@ class AppState extends ChangeNotifier {
     this.debounceDelayOverride,
     this.proactiveSchedulerEnabled = false,
     this.proactiveCheckInterval = defaultProactiveCheckInterval,
+    this.cloudSyncSchedulerEnabled = false,
+    CloudSyncCoordinator? cloudSyncCoordinator,
     this.clock = DateTime.now,
   })  : _memoryExtractor = MemoryExtractor(_chatService),
         _contextCompressor = ContextCompressor(_chatService),
@@ -84,6 +89,17 @@ class AppState extends ChangeNotifier {
         _imageStore = imageStore ?? ChatImageStore(),
         _versionLoader = versionLoader ?? AppInfo.loadVersion,
         _messageDebounceEnabled = defaultMessageDebounceEnabled {
+    _cloudSync = cloudSyncCoordinator ??
+        CloudSyncCoordinator(
+          store: _store,
+          imageStore: _imageStore,
+          onStateChanged: _safeNotifyListeners,
+          onLocalDataUpdated: _handleCloudSyncAppliedLocally,
+          isBusyGenerating: () => _isGenerating || _isPacingBubbles,
+          clock: clock,
+        );
+    _ownsCloudSync = cloudSyncCoordinator == null;
+    _store.onDataMutated = _cloudSync.markLocalDirty;
     _imManager.onInboundMessage = _handleIncomingImMessage;
     _imManager.onStatusChanged = _safeNotifyListeners;
     _imManager.onChannelAutoDisabled = _handleImChannelAutoDisabled;
@@ -105,8 +121,11 @@ class AppState extends ChangeNotifier {
   final Duration? debounceDelayOverride;
   final bool proactiveSchedulerEnabled;
   final Duration proactiveCheckInterval;
+  final bool cloudSyncSchedulerEnabled;
   final DateTime Function() clock;
   final _uuid = const Uuid();
+  late final CloudSyncCoordinator _cloudSync;
+  late final bool _ownsCloudSync;
 
   static const _prefThemeMode = 'theme_mode';
   static const _prefLanguage = 'app_language';
@@ -291,6 +310,17 @@ class AppState extends ChangeNotifier {
   String get streamingContent => _streamingContent;
   ChatImageStore get imageStore => _imageStore;
 
+  // Cloud sync getters
+  CloudSyncConfig get cloudSyncConfig => _cloudSync.config;
+  bool get isCloudSyncing => _cloudSync.isSyncing;
+  bool get isCloudSyncReady => _cloudSync.isReadyToSync;
+  bool get hasWebDavPassword => _cloudSync.hasWebDavPassword;
+  bool get hasCloudE2eePassphrase => _cloudSync.hasE2eePassphrase;
+  bool get isAuthenticatingOneDrive => _cloudSync.isAuthenticatingOneDrive;
+  String? get cloudSyncLastError => _cloudSync.lastError;
+  CloudSyncOutcome? get cloudSyncLastOutcome => _cloudSync.lastOutcome;
+  String get effectiveOneDriveClientId => _cloudSync.effectiveOneDriveClientId;
+
   File? resolveChatImageFile(String storedPath) =>
       _imageStore.resolveFileSync(storedPath);
   bool get isExtractingMemory =>
@@ -419,6 +449,7 @@ class AppState extends ChangeNotifier {
     unawaited(_syncDesktopTray());
 
     await _reloadAll();
+    await _cloudSync.initialize();
     _initialized = true;
     _safeNotifyListeners();
 
@@ -429,6 +460,9 @@ class AppState extends ChangeNotifier {
     }
     if (proactiveSchedulerEnabled) {
       _startProactiveScheduler();
+    }
+    if (cloudSyncSchedulerEnabled) {
+      _cloudSync.triggerStartupAutoSync();
     }
   }
 
@@ -859,6 +893,9 @@ class AppState extends ChangeNotifier {
     await _store.upsertPersona(updated);
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) {
+      _cloudSync.scheduleAutoSyncAfterTurn();
+    }
   }
 
   Future<void> deletePersona(String personaId) async {
@@ -936,6 +973,9 @@ class AppState extends ChangeNotifier {
     await _store.upsertPersona(touchedPersona);
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) {
+      _cloudSync.scheduleAutoSyncAfterTurn();
+    }
 
     if (_messageDebounceEnabled) {
       _scheduleInAppDebounce(touchedPersona.id);
@@ -1438,6 +1478,9 @@ class AppState extends ChangeNotifier {
     await _store.upsertPersona(updated);
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) {
+      _cloudSync.scheduleAutoSyncAfterTurn();
+    }
   }
 
   Future<int> extractMemoriesNow({bool silent = false}) async {
@@ -1841,6 +1884,9 @@ class AppState extends ChangeNotifier {
     await _store.upsertPersona(updated);
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) {
+      _cloudSync.scheduleAutoSyncAfterTurn();
+    }
 
     if (await _shouldAutoCompress(updated, provider)) {
       unawaited(compressContextForPersona(personaId, silent: true));
@@ -2012,6 +2058,9 @@ class AppState extends ChangeNotifier {
     await _store.upsertPersona(touchedPersona);
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) {
+      _cloudSync.scheduleAutoSyncAfterTurn();
+    }
 
     // Persist the latest private chat sender & context token so proactive
     // outreach can deliver to this IM conversation even after app restarts.
@@ -2496,6 +2545,131 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // Cloud Sync (OneDrive & WebDAV)
+  // ---------------------------------------------------------------------------
+  Future<void> _handleCloudSyncAppliedLocally() async {
+    if (_disposed) return;
+    await _reloadAll();
+    _safeNotifyListeners();
+  }
+
+  Future<void> setCloudSyncBackend(CloudSyncBackend backend) {
+    return _cloudSync.updateBackend(backend);
+  }
+
+  Future<void> setCloudSyncOptions({
+    bool? autoSyncOnStartup,
+    bool? autoSyncAfterReply,
+    bool? syncImages,
+  }) {
+    return _cloudSync.updateSyncOptions(
+      autoSyncOnStartup: autoSyncOnStartup,
+      autoSyncAfterReply: autoSyncAfterReply,
+      syncImages: syncImages,
+    );
+  }
+
+  Future<void> saveWebDavSyncConfig({
+    required WebDavPreset preset,
+    required String url,
+    required String remoteDir,
+    required String username,
+    String? password,
+    bool clearPassword = false,
+  }) {
+    return _cloudSync.saveWebDavSettings(
+      preset: preset,
+      url: url,
+      remoteDir: remoteDir,
+      username: username,
+      password: password,
+      clearPassword: clearPassword,
+    );
+  }
+
+  Future<void> saveOneDriveCustomClientId(String clientId) {
+    return _cloudSync.saveOneDriveCustomClientId(clientId);
+  }
+
+  Future<void> saveCloudE2eeSettings({
+    required bool enabled,
+    String? passphrase,
+    bool clearPassphrase = false,
+  }) {
+    return _cloudSync.saveE2eeSettings(
+      enabled: enabled,
+      passphrase: passphrase,
+      clearPassphrase: clearPassphrase,
+    );
+  }
+
+  Future<CloudAccountInfo> signInOneDriveWithBrowser({
+    String? customClientId,
+  }) {
+    return _cloudSync.signInOneDriveWithBrowser(
+      customClientId: customClientId,
+    );
+  }
+
+  Future<OneDriveDeviceCodeSession> startOneDriveDeviceCodeSignIn({
+    String? customClientId,
+  }) {
+    return _cloudSync.startOneDriveDeviceCodeSignIn(
+      customClientId: customClientId,
+    );
+  }
+
+  Future<CloudAccountInfo> completeOneDriveDeviceCodeSignIn(
+    OneDriveDeviceCodeSession session,
+  ) {
+    return _cloudSync.completeOneDriveDeviceCodeSignIn(session);
+  }
+
+  void cancelOneDriveSignIn() {
+    _cloudSync.cancelOneDriveSignIn();
+  }
+
+  Future<void> signOutOneDrive() {
+    return _cloudSync.signOutOneDrive();
+  }
+
+  Future<CloudAccountInfo> testCloudSyncConnection({
+    WebDavPreset? webDavPreset,
+    String? webDavUrl,
+    String? webDavRemoteDir,
+    String? webDavUsername,
+    String? webDavPassword,
+  }) {
+    return _cloudSync.testConnection(
+      webDavPreset: webDavPreset,
+      webDavUrl: webDavUrl,
+      webDavRemoteDir: webDavRemoteDir,
+      webDavUsername: webDavUsername,
+      webDavPassword: webDavPassword,
+    );
+  }
+
+  Future<CloudSyncOutcome> syncCloudNow({
+    bool silent = false,
+    bool forcePush = false,
+  }) {
+    return _cloudSync.syncNow(silent: silent, forcePush: forcePush);
+  }
+
+  Future<List<CloudHistoryEntry>> listCloudSyncHistory() {
+    return _cloudSync.listHistory();
+  }
+
+  Future<CloudSyncOutcome> restoreCloudHistorySnapshot(
+    String historyRelativePath,
+  ) async {
+    _cancelInAppDebounce();
+    _cancelImDebouncesWhere((_) => true);
+    await _flushAndStopGeneration(savePartial: false, recordTurn: false);
+    return _cloudSync.restoreHistorySnapshot(historyRelativePath);
+  }
+
+  // ---------------------------------------------------------------------------
   // Backup Import / Export
   // ---------------------------------------------------------------------------
   Future<BackupBundle> buildBackup({bool includeProviders = false}) {
@@ -2533,6 +2707,10 @@ class AppState extends ChangeNotifier {
     if (_ownsUpdateService) {
       _updateService.dispose();
     }
+    if (_ownsCloudSync) {
+      _cloudSync.dispose();
+    }
+    _store.onDataMutated = null;
     _generationToken++;
     _streamSub?.cancel();
     _streamSub = null;
