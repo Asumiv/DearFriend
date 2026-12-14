@@ -101,7 +101,10 @@ class _SettingsViewState extends State<SettingsView> {
     _SettingsSection.about: GlobalKey(),
   };
 
-  _SettingsSection _activeSection = _SettingsSection.providers;
+  final ValueNotifier<_SettingsSection> _activeSection =
+      ValueNotifier<_SettingsSection>(_SettingsSection.providers);
+  bool _isWideLayout = false;
+  double _lastScrollSamplePx = -1000;
   int _programmaticScrollSeq = 0;
   bool _isProgrammaticScroll = false;
 
@@ -115,27 +118,36 @@ class _SettingsViewState extends State<SettingsView> {
   void dispose() {
     _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
+    _activeSection.dispose();
     super.dispose();
   }
 
   void _handleScroll() {
-    if (_isProgrammaticScroll || !_scrollController.hasClients) return;
+    if (_isProgrammaticScroll || !_isWideLayout || !_scrollController.hasClients) {
+      return;
+    }
     final position = _scrollController.position;
+    final pixels = position.pixels;
 
-    if (position.pixels <= 8) {
-      if (_activeSection != _SettingsSection.providers) {
-        setState(() => _activeSection = _SettingsSection.providers);
+    if (pixels <= 8) {
+      _lastScrollSamplePx = pixels;
+      if (_activeSection.value != _SettingsSection.providers) {
+        _activeSection.value = _SettingsSection.providers;
       }
       return;
     }
 
-    if (position.maxScrollExtent > 0 &&
-        position.pixels >= position.maxScrollExtent - 8) {
-      if (_activeSection != _SettingsSection.about) {
-        setState(() => _activeSection = _SettingsSection.about);
+    if (position.maxScrollExtent > 0 && pixels >= position.maxScrollExtent - 8) {
+      _lastScrollSamplePx = pixels;
+      if (_activeSection.value != _SettingsSection.about) {
+        _activeSection.value = _SettingsSection.about;
       }
       return;
     }
+
+    // Throttle expensive RenderBox.localToGlobal lookups while scrolling smoothly.
+    if ((pixels - _lastScrollSamplePx).abs() < 18) return;
+    _lastScrollSamplePx = pixels;
 
     final viewportBox =
         _viewportKey.currentContext?.findRenderObject() as RenderBox?;
@@ -155,17 +167,15 @@ class _SettingsViewState extends State<SettingsView> {
       }
     }
 
-    if (current != _activeSection) {
-      setState(() => _activeSection = current);
+    if (current != _activeSection.value) {
+      _activeSection.value = current;
     }
   }
 
   Future<void> _jumpToSection(_SettingsSection section) async {
     final seq = ++_programmaticScrollSeq;
-    setState(() {
-      _activeSection = section;
-      _isProgrammaticScroll = true;
-    });
+    _activeSection.value = section;
+    _isProgrammaticScroll = true;
 
     try {
       if (section == _SettingsSection.providers &&
@@ -189,6 +199,8 @@ class _SettingsViewState extends State<SettingsView> {
     } finally {
       if (mounted && seq == _programmaticScrollSeq) {
         _isProgrammaticScroll = false;
+        _lastScrollSamplePx =
+            _scrollController.hasClients ? _scrollController.position.pixels : 0;
       }
     }
   }
@@ -402,6 +414,22 @@ class _SettingsViewState extends State<SettingsView> {
     }
   }
 
+  Widget _buildSectionBlock({
+    required List<Widget> children,
+    double bottomSpacing = 32,
+  }) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomSpacing),
+      child: RepaintBoundary(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: children,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
@@ -409,6 +437,7 @@ class _SettingsViewState extends State<SettingsView> {
     final state = context.watch<AppState>();
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWide = screenWidth >= 860;
+    _isWideLayout = isWide;
     final isCompact = screenWidth < 600;
     final showDesktopWindowSection = DesktopWindowService.isSystemTraySupported;
 
@@ -420,118 +449,145 @@ class _SettingsViewState extends State<SettingsView> {
         Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Clade left .settings-nav sidebar on wide screens
+            // Clade left .settings-nav sidebar on wide screens (isolated from
+            // scroll body rebuilds via ValueListenableBuilder + RepaintBoundary)
             if (isWide)
-              Container(
-                width: 224,
-                padding: const EdgeInsets.fromLTRB(20, 28, 16, 24),
-                decoration: BoxDecoration(
-                  border: Border(right: BorderSide(color: warm.hairlineSoft)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 10, bottom: 12),
-                      child: Text(
-                        l10n.settingsDirectory,
-                        style: CladeFonts.mono(
-                          context,
-                          size: 11,
-                          color: warm.mutedSoft,
-                          letterSpacing: 0.6,
-                        ),
-                      ),
-                    ),
-                    _SettingsNavItem(
-                      icon: Icons.key_outlined,
-                      label: l10n.settingsNavProviders,
-                      badge: '${state.providers.length}',
-                      active: _activeSection == _SettingsSection.providers,
-                      onTap: () => _jumpToSection(_SettingsSection.providers),
-                    ),
-                    _SettingsNavItem(
-                      icon: Icons.hub_outlined,
-                      label: l10n.settingsNavImChannels,
-                      badge: state.imChannels.isEmpty
-                          ? '0'
-                          : '${state.onlineImChannelsCount}/${state.imChannels.length}',
-                      active: _activeSection == _SettingsSection.imChannels,
-                      onTap: () => _jumpToSection(_SettingsSection.imChannels),
-                    ),
-                    _SettingsNavItem(
-                      icon: Icons.tune_rounded,
-                      label: l10n.settingsNavGeneral,
-                      active: _activeSection == _SettingsSection.general,
-                      onTap: () => _jumpToSection(_SettingsSection.general),
-                    ),
-                    _SettingsNavItem(
-                      icon: Icons.forum_outlined,
-                      label: l10n.settingsNavChatMemory,
-                      active: _activeSection == _SettingsSection.chatMemory,
-                      onTap: () => _jumpToSection(_SettingsSection.chatMemory),
-                    ),
-                    _SettingsNavItem(
-                      icon: Icons.inventory_2_outlined,
-                      label: l10n.settingsNavBackup,
-                      active: _activeSection == _SettingsSection.backup,
-                      onTap: () => _jumpToSection(_SettingsSection.backup),
-                    ),
-                    _SettingsNavItem(
-                      icon: Icons.info_outline_rounded,
-                      label: l10n.settingsNavAbout,
-                      active: _activeSection == _SettingsSection.about,
-                      onTap: () => _jumpToSection(_SettingsSection.about),
-                    ),
-                  ],
+              RepaintBoundary(
+                child: Container(
+                  width: 224,
+                  padding: const EdgeInsets.fromLTRB(20, 28, 16, 24),
+                  decoration: BoxDecoration(
+                    border: Border(right: BorderSide(color: warm.hairlineSoft)),
+                  ),
+                  child: ValueListenableBuilder<_SettingsSection>(
+                    valueListenable: _activeSection,
+                    builder: (context, activeSection, _) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(left: 10, bottom: 12),
+                            child: Text(
+                              l10n.settingsDirectory,
+                              style: CladeFonts.mono(
+                                context,
+                                size: 11,
+                                color: warm.mutedSoft,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                          ),
+                          _SettingsNavItem(
+                            icon: Icons.key_outlined,
+                            label: l10n.settingsNavProviders,
+                            badge: '${state.providers.length}',
+                            active: activeSection == _SettingsSection.providers,
+                            onTap: () =>
+                                _jumpToSection(_SettingsSection.providers),
+                          ),
+                          _SettingsNavItem(
+                            icon: Icons.hub_outlined,
+                            label: l10n.settingsNavImChannels,
+                            badge: state.imChannels.isEmpty
+                                ? '0'
+                                : '${state.onlineImChannelsCount}/${state.imChannels.length}',
+                            active:
+                                activeSection == _SettingsSection.imChannels,
+                            onTap: () =>
+                                _jumpToSection(_SettingsSection.imChannels),
+                          ),
+                          _SettingsNavItem(
+                            icon: Icons.tune_rounded,
+                            label: l10n.settingsNavGeneral,
+                            active: activeSection == _SettingsSection.general,
+                            onTap: () =>
+                                _jumpToSection(_SettingsSection.general),
+                          ),
+                          _SettingsNavItem(
+                            icon: Icons.forum_outlined,
+                            label: l10n.settingsNavChatMemory,
+                            active:
+                                activeSection == _SettingsSection.chatMemory,
+                            onTap: () =>
+                                _jumpToSection(_SettingsSection.chatMemory),
+                          ),
+                          _SettingsNavItem(
+                            icon: Icons.inventory_2_outlined,
+                            label: l10n.settingsNavBackup,
+                            active: activeSection == _SettingsSection.backup,
+                            onTap: () =>
+                                _jumpToSection(_SettingsSection.backup),
+                          ),
+                          _SettingsNavItem(
+                            icon: Icons.info_outline_rounded,
+                            label: l10n.settingsNavAbout,
+                            active: activeSection == _SettingsSection.about,
+                            onTap: () => _jumpToSection(_SettingsSection.about),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
 
-            // Right .settings-main scrolling canvas
+            // Right .settings-main scrolling canvas isolated in its own GPU layer
+            // with per-section RepaintBoundary texture caching so scrolling
+            // translates cached layers instead of rasterizing cards each frame.
             Expanded(
               key: _viewportKey,
-              child: SingleChildScrollView(
-                controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(
-                  isCompact ? 16 : 28,
-                  isCompact ? 20 : 28,
-                  isCompact ? 16 : 28,
-                  isCompact ? 48 : 72,
-                ),
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 760),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                      Text(
-                        l10n.settingsHeadline,
-                        style: CladeFonts.serif(
-                          context,
-                          size: 30,
-                          letterSpacing: -0.35,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        l10n.settingsSubtitle,
-                        style: TextStyle(color: warm.muted, fontSize: 13.5),
-                      ),
-                      const SizedBox(height: 28),
+              child: RepaintBoundary(
+                child: SingleChildScrollView(
+                  controller: _scrollController,
+                  padding: EdgeInsets.fromLTRB(
+                    isCompact ? 16 : 28,
+                    isCompact ? 20 : 28,
+                    isCompact ? 16 : 28,
+                    isCompact ? 48 : 72,
+                  ),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 760),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildSectionBlock(
+                            bottomSpacing: 28,
+                            children: [
+                              Text(
+                                l10n.settingsHeadline,
+                                style: CladeFonts.serif(
+                                  context,
+                                  size: 30,
+                                  letterSpacing: -0.35,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                l10n.settingsSubtitle,
+                                style: TextStyle(
+                                  color: warm.muted,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ],
+                          ),
 
-                      // 1. API Providers (.book-grid / selectable tiles)
-                      _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.providers],
-                        title: l10n.apiSectionTitle,
-                        subtitle: l10n.apiSectionSub,
-                        trailing: FilledButton.icon(
-                          onPressed: () => _openProviderEditor(),
-                          icon: const Icon(Icons.add_rounded, size: 17),
-                          label: Text(l10n.addProvider),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
+                          // 1. API Providers (.book-grid / selectable tiles)
+                          _buildSectionBlock(
+                            children: [
+                              _SectionHeader(
+                                key: _sectionKeys[_SettingsSection.providers],
+                                title: l10n.apiSectionTitle,
+                                subtitle: l10n.apiSectionSub,
+                                trailing: FilledButton.icon(
+                                  onPressed: () => _openProviderEditor(),
+                                  icon: const Icon(Icons.add_rounded, size: 17),
+                                  label: Text(l10n.addProvider),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
                       if (state.providers.isEmpty)
                         CladeEmptyState(
                           icon: Icons.key_outlined,
@@ -586,11 +642,14 @@ class _SettingsViewState extends State<SettingsView> {
                           },
                         ),
 
-                      const SizedBox(height: 32),
+                      ],
+                    ),
 
-                      // 1.5 External IM Channels (QQ Official / OneBot v11)
-                      _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.imChannels],
+                    // 1.5 External IM Channels (QQ Official / OneBot v11)
+                    _buildSectionBlock(
+                      children: [
+                        _SectionHeader(
+                          key: _sectionKeys[_SettingsSection.imChannels],
                         title: l10n.imChannelsSectionTitle,
                         subtitle: l10n.imChannelsSectionSub,
                         trailing: FilledButton.icon(
@@ -667,11 +726,14 @@ class _SettingsViewState extends State<SettingsView> {
                           },
                         ),
 
-                      const SizedBox(height: 32),
+                      ],
+                    ),
 
-                      // 3. General (Appearance + Language + Desktop Window)
-                      _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.general],
+                    // 3. General (Appearance + Language + Desktop Window)
+                    _buildSectionBlock(
+                      children: [
+                        _SectionHeader(
+                          key: _sectionKeys[_SettingsSection.general],
                         title: l10n.generalSectionTitle,
                         subtitle: l10n.generalSectionSub,
                       ),
@@ -732,11 +794,14 @@ class _SettingsViewState extends State<SettingsView> {
                         ],
                       ),
 
-                      const SizedBox(height: 32),
+                      ],
+                    ),
 
-                      // 4. Chat & Memory (Debounce + Proactive + Auto Memory)
-                      _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.chatMemory],
+                    // 4. Chat & Memory (Debounce + Proactive + Auto Memory)
+                    _buildSectionBlock(
+                      children: [
+                        _SectionHeader(
+                          key: _sectionKeys[_SettingsSection.chatMemory],
                         title: l10n.chatMemorySectionTitle,
                         subtitle: l10n.chatMemorySectionSub,
                       ),
@@ -1107,11 +1172,14 @@ class _SettingsViewState extends State<SettingsView> {
                         ],
                       ),
 
-                      const SizedBox(height: 32),
+                      ],
+                    ),
 
-                      // 5. Cloud Sync & Local Backup
-                      _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.backup],
+                    // 5. Cloud Sync & Local Backup
+                    _buildSectionBlock(
+                      children: [
+                        _SectionHeader(
+                          key: _sectionKeys[_SettingsSection.backup],
                         title: l10n.backupTitle,
                         subtitle: l10n.backupSub,
                       ),
@@ -1153,21 +1221,28 @@ class _SettingsViewState extends State<SettingsView> {
                         ],
                       ),
 
-                      const SizedBox(height: 32),
+                      ],
+                    ),
 
-                      // 6. About
-                      _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.about],
-                        title: l10n.aboutTitle,
-                        subtitle: l10n.aboutSub,
+                    // 6. About
+                    _buildSectionBlock(
+                      bottomSpacing: 0,
+                      children: [
+                        _SectionHeader(
+                          key: _sectionKeys[_SettingsSection.about],
+                          title: l10n.aboutTitle,
+                          subtitle: l10n.aboutSub,
+                        ),
+                        const SizedBox(height: 12),
+                        AboutSection(isCompact: isCompact),
+                      ],
+                    ),
+                        ],
                       ),
-                      const SizedBox(height: 12),
-                      AboutSection(isCompact: isCompact),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
             ),
           ],
         ),

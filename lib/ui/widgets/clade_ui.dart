@@ -366,18 +366,20 @@ class CladeSetCard extends StatelessWidget {
       }
     }
 
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: backgroundColor ?? warm.canvas,
-        borderRadius: BorderRadius.circular(CladeRadius.card),
-        border: Border.all(color: warm.hairline),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: items,
+    return RepaintBoundary(
+      child: Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          color: backgroundColor ?? warm.canvas,
+          borderRadius: BorderRadius.circular(CladeRadius.card),
+          border: Border.all(color: warm.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: items,
+        ),
       ),
     );
   }
@@ -414,61 +416,74 @@ class _CladeSetRowState extends State<CladeSetRow> {
     final warm = context.warm;
     final interactive = widget.onTap != null;
 
+    final rowContent = Padding(
+      padding: widget.padding,
+      child: Row(
+        children: [
+          if (widget.leading != null) ...[
+            widget.leading!,
+            const SizedBox(width: 12),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  widget.title,
+                  style: TextStyle(
+                    color: warm.ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                if (widget.subtitle != null &&
+                    widget.subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    widget.subtitle!,
+                    style: TextStyle(
+                      color: warm.muted,
+                      fontSize: 12.5,
+                      height: 1.45,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (widget.trailing != null) ...[
+            const SizedBox(width: 14),
+            widget.trailing!,
+          ],
+        ],
+      ),
+    );
+
+    if (!interactive) {
+      return rowContent;
+    }
+
     return MouseRegion(
-      onEnter: (_) {
-        if (interactive) setState(() => _hovered = true);
-      },
-      onExit: (_) {
-        if (interactive) setState(() => _hovered = false);
-      },
-      cursor: interactive ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: widget.onTap,
         behavior: HitTestBehavior.opaque,
-        child: AnimatedContainer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
           duration: CladeMotion.fast,
-          color: _hovered ? warm.surfaceSoft.withValues(alpha: 0.7) : Colors.transparent,
-          padding: widget.padding,
-          child: Row(
-            children: [
-              if (widget.leading != null) ...[
-                widget.leading!,
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.title,
-                      style: TextStyle(
-                        color: warm.ink,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    if (widget.subtitle != null &&
-                        widget.subtitle!.isNotEmpty) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        widget.subtitle!,
-                        style: TextStyle(
-                          color: warm.muted,
-                          fontSize: 12.5,
-                          height: 1.45,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              if (widget.trailing != null) ...[
-                const SizedBox(width: 14),
-                widget.trailing!,
-              ],
-            ],
-          ),
+          curve: CladeMotion.editorial,
+          child: rowContent,
+          builder: (context, hoverT, child) {
+            return ColoredBox(
+              color: hoverT > 0.001
+                  ? warm.surfaceSoft.withValues(alpha: 0.7 * hoverT)
+                  : Colors.transparent,
+              child: child,
+            );
+          },
         ),
       ),
     );

@@ -89,6 +89,52 @@ class _CladeBackdropState extends State<CladeBackdrop>
       CladeBackdropKind.gears => 0.15,
     };
 
+    if (widget.kind == CladeBackdropKind.gears) {
+      // Confine the 60fps gear RepaintBoundary to the bottom-right corner
+      // instead of rasterizing a full-screen layer on every frame.
+      return IgnorePointer(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final unit = math
+                .min(constraints.maxWidth, constraints.maxHeight)
+                .clamp(240.0, 500.0);
+            final boxW = math.min(constraints.maxWidth, unit * 0.95);
+            final boxH = math.min(constraints.maxHeight, unit * 0.95);
+            return Align(
+              alignment: Alignment.bottomRight,
+              child: SizedBox(
+                width: boxW,
+                height: boxH,
+                child: RepaintBoundary(
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge([_enterCtrl, _ambientCtrl]),
+                    builder: (context, _) {
+                      final enter = reduced
+                          ? 1.0
+                          : CladeMotion.editorial.transform(_enterCtrl.value);
+                      final ambient = reduced ? 0.0 : _ambientCtrl.value;
+                      return CustomPaint(
+                        painter: _BackdropPainter(
+                          kind: widget.kind,
+                          color: warm.backdropAccent
+                              .withValues(alpha: opacity * enter),
+                          canvasColor: warm.canvas,
+                          enter: enter,
+                          ambient: ambient,
+                          gearUnitOverride: unit,
+                        ),
+                        size: Size(boxW, boxH),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
+
     return IgnorePointer(
       child: RepaintBoundary(
         child: AnimatedBuilder(
@@ -123,6 +169,7 @@ class _BackdropPainter extends CustomPainter {
     required this.canvasColor,
     required this.enter,
     required this.ambient,
+    this.gearUnitOverride,
   });
 
   final CladeBackdropKind kind;
@@ -130,6 +177,47 @@ class _BackdropPainter extends CustomPainter {
   final Color canvasColor;
   final double enter;
   final double ambient;
+  final double? gearUnitOverride;
+
+  /// Unit-radius cached gear tooth paths (built once per tooth count) so
+  /// 60fps rotation uses pure GPU matrix transform instead of trig loops.
+  static final Map<int, Path> _unitGearPaths = <int, Path>{};
+
+  static Path _unitGearPath(int teeth) {
+    return _unitGearPaths.putIfAbsent(teeth, () {
+      const outerR = 1.0;
+      const innerR = 0.84;
+      final path = Path();
+      final step = (2 * math.pi) / teeth;
+
+      for (var i = 0; i < teeth; i++) {
+        final a0 = i * step;
+        final a1 = a0 + step * 0.20;
+        final a2 = a0 + step * 0.32;
+        final a3 = a0 + step * 0.62;
+        final a4 = a0 + step * 0.74;
+
+        final p0 = Offset(math.cos(a0) * innerR, math.sin(a0) * innerR);
+        final p1 = Offset(math.cos(a1) * innerR, math.sin(a1) * innerR);
+        final p2 = Offset(math.cos(a2) * outerR, math.sin(a2) * outerR);
+        final p3 = Offset(math.cos(a3) * outerR, math.sin(a3) * outerR);
+        final p4 = Offset(math.cos(a4) * innerR, math.sin(a4) * innerR);
+
+        if (i == 0) {
+          path.moveTo(p0.dx, p0.dy);
+        } else {
+          path.lineTo(p0.dx, p0.dy);
+        }
+        path
+          ..lineTo(p1.dx, p1.dy)
+          ..lineTo(p2.dx, p2.dy)
+          ..lineTo(p3.dx, p3.dy)
+          ..lineTo(p4.dx, p4.dy);
+      }
+      path.close();
+      return path;
+    });
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -307,7 +395,8 @@ class _BackdropPainter extends CustomPainter {
   }
 
   void _paintGears(Canvas canvas, Size size) {
-    final unit = math.min(size.width, size.height).clamp(240.0, 500.0);
+    final unit = gearUnitOverride ??
+        math.min(size.width, size.height).clamp(240.0, 500.0);
     final bigR = unit * 0.25 * enter;
     final smallR = unit * 0.145 * enter;
     final bigCenter = Offset(size.width - bigR * 0.52, size.height - bigR * 0.45);
@@ -334,58 +423,17 @@ class _BackdropPainter extends CustomPainter {
     final stroke = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5
+      ..strokeWidth = 1.5 / outerR
       ..strokeJoin = StrokeJoin.round;
 
-    final innerR = outerR * 0.84;
-    final hubR = outerR * 0.34;
-    final path = Path();
-    final step = (2 * math.pi) / teeth;
-
-    for (var i = 0; i < teeth; i++) {
-      final a0 = rotation + i * step;
-      final a1 = a0 + step * 0.20;
-      final a2 = a0 + step * 0.32;
-      final a3 = a0 + step * 0.62;
-      final a4 = a0 + step * 0.74;
-
-      final p0 = Offset(
-        center.dx + math.cos(a0) * innerR,
-        center.dy + math.sin(a0) * innerR,
-      );
-      final p1 = Offset(
-        center.dx + math.cos(a1) * innerR,
-        center.dy + math.sin(a1) * innerR,
-      );
-      final p2 = Offset(
-        center.dx + math.cos(a2) * outerR,
-        center.dy + math.sin(a2) * outerR,
-      );
-      final p3 = Offset(
-        center.dx + math.cos(a3) * outerR,
-        center.dy + math.sin(a3) * outerR,
-      );
-      final p4 = Offset(
-        center.dx + math.cos(a4) * innerR,
-        center.dy + math.sin(a4) * innerR,
-      );
-
-      if (i == 0) {
-        path.moveTo(p0.dx, p0.dy);
-      } else {
-        path.lineTo(p0.dx, p0.dy);
-      }
-      path
-        ..lineTo(p1.dx, p1.dy)
-        ..lineTo(p2.dx, p2.dy)
-        ..lineTo(p3.dx, p3.dy)
-        ..lineTo(p4.dx, p4.dy);
-    }
-    path.close();
-
-    canvas.drawPath(path, stroke);
-    canvas.drawCircle(center, hubR, stroke);
-    canvas.drawCircle(center, hubR * 0.36, stroke);
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(rotation);
+    canvas.scale(outerR, outerR);
+    canvas.drawPath(_unitGearPath(teeth), stroke);
+    canvas.drawCircle(Offset.zero, 0.34, stroke);
+    canvas.drawCircle(Offset.zero, 0.34 * 0.36, stroke);
+    canvas.restore();
   }
 
   @override
@@ -393,6 +441,7 @@ class _BackdropPainter extends CustomPainter {
     return oldDelegate.kind != kind ||
         oldDelegate.color != color ||
         oldDelegate.enter != enter ||
-        oldDelegate.ambient != ambient;
+        oldDelegate.ambient != ambient ||
+        oldDelegate.gearUnitOverride != gearUnitOverride;
   }
 }
