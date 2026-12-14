@@ -1362,7 +1362,7 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
 /// Renders a crisp scannable QR code for WeChat ClawBot authorization.
 /// Intentionally uses a fixed high-contrast white backing and dark modules in
 /// both light and dark themes so phone cameras reliably scan the matrix.
-class _WechatQrView extends StatelessWidget {
+class _WechatQrView extends StatefulWidget {
   const _WechatQrView({
     required this.content,
     this.expired = false,
@@ -1372,30 +1372,68 @@ class _WechatQrView extends StatelessWidget {
   final bool expired;
 
   @override
-  Widget build(BuildContext context) {
-    final warm = context.warm;
-    Widget visual;
+  State<_WechatQrView> createState() => _WechatQrViewState();
+}
+
+class _WechatQrViewState extends State<_WechatQrView> {
+  Uint8List? _decodedImageBytes;
+  QrImage? _qrImage;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepareQr(widget.content);
+  }
+
+  @override
+  void didUpdateWidget(covariant _WechatQrView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.content != widget.content) {
+      _prepareQr(widget.content);
+    }
+  }
+
+  void _prepareQr(String content) {
+    _decodedImageBytes = null;
+    _qrImage = null;
 
     if (content.startsWith('data:image/')) {
       final commaIdx = content.indexOf(',');
       if (commaIdx > 0) {
         try {
-          final bytes = base64Decode(content.substring(commaIdx + 1));
-          visual = Image.memory(
-            bytes,
+          _decodedImageBytes = base64Decode(content.substring(commaIdx + 1));
+          return;
+        } catch (_) {
+          // Fall back to vector QR rendering below.
+        }
+      }
+    }
+
+    final qrCode = QrCode.fromData(
+      data: content,
+      errorCorrectLevel: QrErrorCorrectLevel.M,
+    );
+    _qrImage = QrImage(qrCode);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    final visual = _decodedImageBytes != null
+        ? Image.memory(
+            _decodedImageBytes!,
             width: 184,
             height: 184,
             fit: BoxFit.contain,
+            gaplessPlayback: true,
+          )
+        : SizedBox(
+            width: 184,
+            height: 184,
+            child: CustomPaint(
+              painter: _QrMatrixPainter(_qrImage!),
+            ),
           );
-        } catch (_) {
-          visual = _buildVectorQr();
-        }
-      } else {
-        visual = _buildVectorQr();
-      }
-    } else {
-      visual = _buildVectorQr();
-    }
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1406,23 +1444,8 @@ class _WechatQrView extends StatelessWidget {
         border: Border.all(color: warm.hairline),
       ),
       child: Opacity(
-        opacity: expired ? 0.32 : 1.0,
+        opacity: widget.expired ? 0.32 : 1.0,
         child: visual,
-      ),
-    );
-  }
-
-  Widget _buildVectorQr() {
-    final qrCode = QrCode.fromData(
-      data: content,
-      errorCorrectLevel: QrErrorCorrectLevel.M,
-    );
-    final qrImage = QrImage(qrCode);
-    return SizedBox(
-      width: 184,
-      height: 184,
-      child: CustomPaint(
-        painter: _QrMatrixPainter(qrImage),
       ),
     );
   }

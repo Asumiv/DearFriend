@@ -31,7 +31,18 @@ class _TypingIndicatorState extends State<TypingIndicator>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
-    )..repeat();
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    if (reduced) {
+      if (_controller.isAnimating) _controller.stop();
+    } else {
+      if (!_controller.isAnimating) _controller.repeat();
+    }
   }
 
   @override
@@ -58,31 +69,36 @@ class _TypingIndicatorState extends State<TypingIndicator>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                AnimatedBuilder(
-                  animation: _controller,
-                  builder: (context, _) {
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: List.generate(3, (i) {
-                        final phase = (_controller.value * 2 * pi) - (i * 0.85);
-                        final wave = (sin(phase) + 1) / 2;
-                        final opacity = 0.30 + 0.70 * wave;
-                        final offsetY = -1.8 * wave;
-                        return Transform.translate(
-                          offset: Offset(0, offsetY),
-                          child: Container(
-                            width: 5.5,
-                            height: 5.5,
-                            margin: EdgeInsets.only(right: i < 2 ? 4.5 : 0),
-                            decoration: BoxDecoration(
-                              color: warm.primary.withValues(alpha: opacity),
-                              shape: BoxShape.circle,
+                RepaintBoundary(
+                  child: AnimatedBuilder(
+                    animation: _controller,
+                    builder: (context, _) {
+                      final reduced = MediaQuery.disableAnimationsOf(context);
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: List.generate(3, (i) {
+                          final phase = reduced
+                              ? 0.0
+                              : (_controller.value * 2 * pi) - (i * 0.85);
+                          final wave = reduced ? 0.5 : (sin(phase) + 1) / 2;
+                          final opacity = 0.30 + 0.70 * wave;
+                          final offsetY = reduced ? 0.0 : -1.8 * wave;
+                          return Transform.translate(
+                            offset: Offset(0, offsetY),
+                            child: Container(
+                              width: 5.5,
+                              height: 5.5,
+                              margin: EdgeInsets.only(right: i < 2 ? 4.5 : 0),
+                              decoration: BoxDecoration(
+                                color: warm.primary.withValues(alpha: opacity),
+                                shape: BoxShape.circle,
+                              ),
                             ),
-                          ),
-                        );
-                      }),
-                    );
-                  },
+                          );
+                        }),
+                      );
+                    },
+                  ),
                 ),
                 const SizedBox(width: 9),
                 Text(

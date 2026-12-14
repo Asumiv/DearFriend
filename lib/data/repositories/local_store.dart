@@ -217,13 +217,22 @@ class LocalStore {
   Future<List<ApiProviderConfig>> getProviders() async {
     final db = await _db;
     final rows = await db.query('api_providers', orderBy: 'created_at ASC');
+    if (rows.isEmpty) return <ApiProviderConfig>[];
+
+    final secretKeys = [
+      for (final row in rows) _providerSecretKey(row['id'] as String),
+    ];
+    final secrets = await Future.wait(
+      secretKeys.map(_secretStore.read),
+    );
     final result = <ApiProviderConfig>[];
 
-    for (final row in rows) {
+    for (var i = 0; i < rows.length; i++) {
+      final row = rows[i];
       final id = row['id'] as String;
-      final secretKey = _providerSecretKey(id);
+      final secretKey = secretKeys[i];
       final legacyKey = ApiProviderConfig.extractLegacyDbApiKey(row);
-      var apiKey = await _secretStore.read(secretKey);
+      var apiKey = secrets[i];
 
       // One-time transparent migration from pre-hardening plaintext SQLite rows.
       if (legacyKey.isNotEmpty) {
@@ -343,13 +352,14 @@ class LocalStore {
   Future<List<ImChannelBinding>> getImChannels() async {
     final db = await _db;
     final rows = await db.query('im_channels', orderBy: 'created_at ASC');
-    final result = <ImChannelBinding>[];
-    for (final row in rows) {
-      final id = row['id'] as String;
-      final secret = await _secretStore.read(_imChannelSecretKey(id)) ?? '';
-      result.add(ImChannelBinding.fromDbMap(row, secret: secret));
-    }
-    return result;
+    if (rows.isEmpty) return <ImChannelBinding>[];
+    final secrets = await Future.wait(
+      rows.map((row) => _secretStore.read(_imChannelSecretKey(row['id'] as String))),
+    );
+    return [
+      for (var i = 0; i < rows.length; i++)
+        ImChannelBinding.fromDbMap(rows[i], secret: secrets[i] ?? ''),
+    ];
   }
 
   Future<List<ImChannelBinding>> getImChannelsForPersona(
@@ -362,13 +372,14 @@ class LocalStore {
       whereArgs: [personaId],
       orderBy: 'created_at ASC',
     );
-    final result = <ImChannelBinding>[];
-    for (final row in rows) {
-      final id = row['id'] as String;
-      final secret = await _secretStore.read(_imChannelSecretKey(id)) ?? '';
-      result.add(ImChannelBinding.fromDbMap(row, secret: secret));
-    }
-    return result;
+    if (rows.isEmpty) return <ImChannelBinding>[];
+    final secrets = await Future.wait(
+      rows.map((row) => _secretStore.read(_imChannelSecretKey(row['id'] as String))),
+    );
+    return [
+      for (var i = 0; i < rows.length; i++)
+        ImChannelBinding.fromDbMap(rows[i], secret: secrets[i] ?? ''),
+    ];
   }
 
   Future<void> upsertImChannel(ImChannelBinding binding) async {
@@ -418,6 +429,59 @@ class LocalStore {
       orderBy: 'created_at ASC, rowid ASC',
     );
     return rows.map(ChatMessage.fromDbMap).toList();
+  }
+
+  /// Lightweight indexed query returning only the fields needed to evaluate
+  /// proactive check-in eligibility without loading full chat history.
+  Future<({
+    bool hasUserMessage,
+    DateTime? lastValidMessageAt,
+    bool lastValidMessageIsProactive,
+  })> getProactiveMessageStats(String personaId) async {
+    final db = await _db;
+    final latestRows = await db.rawQuery(
+      '''
+      SELECT created_at, source
+      FROM messages
+      WHERE persona_id = ?
+        AND is_error = 0
+        AND (TRIM(content) != '' OR TRIM(image_paths) != '')
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 1
+      ''',
+      [personaId],
+    );
+    if (latestRows.isEmpty) {
+      return (
+        hasUserMessage: false,
+        lastValidMessageAt: null,
+        lastValidMessageIsProactive: false,
+      );
+    }
+
+    final userRows = await db.rawQuery(
+      '''
+      SELECT 1
+      FROM messages
+      WHERE persona_id = ?
+        AND role = 'user'
+        AND is_error = 0
+        AND (TRIM(content) != '' OR TRIM(image_paths) != '')
+      LIMIT 1
+      ''',
+      [personaId],
+    );
+
+    final latest = latestRows.first;
+    final createdAtMs = (latest['created_at'] as num?)?.toInt();
+    final source = latest['source'] as String?;
+    return (
+      hasUserMessage: userRows.isNotEmpty,
+      lastValidMessageAt: createdAtMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(createdAtMs)
+          : null,
+      lastValidMessageIsProactive: source == 'proactive',
+    );
   }
 
   Future<void> insertMessage(ChatMessage message) async {
@@ -470,13 +534,21 @@ class LocalStore {
         where: 'persona_id = ? AND group_id = ?',
         whereArgs: [personaId, groupId],
       );
-      for (final row in rows) {
-        await _recordTombstone(
-          txn,
-          SyncEntityType.message,
-          row['id'] as String,
-          at: now,
-        );
+      if (rows.isNotEmpty) {
+        final ts = now.millisecondsSinceEpoch;
+        final batch = txn.batch();
+        for (final row in rows) {
+          batch.insert(
+            'sync_tombstones',
+            {
+              'entity_type': SyncEntityType.message,
+              'entity_id': row['id'] as String,
+              'deleted_at': ts,
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await batch.commit(noResult: true);
       }
     });
     _notifyMutated();
@@ -497,13 +569,21 @@ class LocalStore {
         where: 'persona_id = ?',
         whereArgs: [personaId],
       );
-      for (final row in rows) {
-        await _recordTombstone(
-          txn,
-          SyncEntityType.message,
-          row['id'] as String,
-          at: now,
-        );
+      if (rows.isNotEmpty) {
+        final ts = now.millisecondsSinceEpoch;
+        final batch = txn.batch();
+        for (final row in rows) {
+          batch.insert(
+            'sync_tombstones',
+            {
+              'entity_type': SyncEntityType.message,
+              'entity_id': row['id'] as String,
+              'deleted_at': ts,
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await batch.commit(noResult: true);
       }
     });
     _notifyMutated();
@@ -630,13 +710,21 @@ class LocalStore {
         where: 'persona_id = ?',
         whereArgs: [personaId],
       );
-      for (final row in rows) {
-        await _recordTombstone(
-          txn,
-          SyncEntityType.contextSummary,
-          row['id'] as String,
-          at: now,
-        );
+      if (rows.isNotEmpty) {
+        final ts = now.millisecondsSinceEpoch;
+        final batch = txn.batch();
+        for (final row in rows) {
+          batch.insert(
+            'sync_tombstones',
+            {
+              'entity_type': SyncEntityType.contextSummary,
+              'entity_id': row['id'] as String,
+              'deleted_at': ts,
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await batch.commit(noResult: true);
       }
     });
     _notifyMutated();
@@ -721,24 +809,34 @@ class LocalStore {
         .toList(growable: false);
 
     if (removedPersonaIds.isNotEmpty) {
-      for (final personaId in removedPersonaIds) {
-        final channelRows = await db.query(
-          'im_channels',
-          columns: ['id'],
-          where: 'persona_id = ?',
-          whereArgs: [personaId],
-        );
-        for (final row in channelRows) {
-          channelIdsToClean.add(row['id'] as String);
-        }
+      final placeholders = List<String>.filled(
+        removedPersonaIds.length,
+        '?',
+      ).join(', ');
+      final channelRows = await db.query(
+        'im_channels',
+        columns: ['id'],
+        where: 'persona_id IN ($placeholders)',
+        whereArgs: removedPersonaIds,
+      );
+      for (final row in channelRows) {
+        channelIdsToClean.add(row['id'] as String);
       }
     }
 
     await db.transaction((txn) async {
       // 1. Delete only personas that were actually removed, preserving
       //    local `im_channels` attached to surviving personas.
-      for (final removedId in removedPersonaIds) {
-        await txn.delete('personas', where: 'id = ?', whereArgs: [removedId]);
+      if (removedPersonaIds.isNotEmpty) {
+        final deleteBatch = txn.batch();
+        for (final removedId in removedPersonaIds) {
+          deleteBatch.delete(
+            'personas',
+            where: 'id = ?',
+            whereArgs: [removedId],
+          );
+        }
+        await deleteBatch.commit(noResult: true);
       }
 
       // 2. Upsert surviving/new personas via UPDATE-then-INSERT so SQLite
@@ -760,49 +858,51 @@ class LocalStore {
       final validPersonaIds =
           validPersonaRows.map((e) => e['id'] as String).toSet();
 
-      // 3. Replace messages, memories, and context summaries cleanly.
-      await txn.delete('messages');
+      // 3. Replace messages, memories, context summaries, and tombstones using
+      //    a single batched commit to avoid per-row IPC round-trips.
+      final batch = txn.batch();
+      batch.delete('messages');
       for (final msg in payload.messages) {
         if (!validPersonaIds.contains(msg.personaId)) continue;
-        await txn.insert(
+        batch.insert(
           'messages',
           msg.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
 
-      await txn.delete('memories');
+      batch.delete('memories');
       for (final mem in payload.memories) {
         if (!validPersonaIds.contains(mem.personaId)) continue;
-        await txn.insert(
+        batch.insert(
           'memories',
           mem.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
 
-      await txn.delete('context_summaries');
+      batch.delete('context_summaries');
       for (final chunk in payload.contextSummaries) {
         if (!validPersonaIds.contains(chunk.personaId)) continue;
-        await txn.insert(
+        batch.insert(
           'context_summaries',
           chunk.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
 
-      // 4. Replace tombstones with the merged set.
-      await txn.delete('sync_tombstones');
+      batch.delete('sync_tombstones');
       for (final t in payload.tombstones) {
         if (!SyncEntityType.all.contains(t.entityType) || t.entityId.isEmpty) {
           continue;
         }
-        await txn.insert(
+        batch.insert(
           'sync_tombstones',
           t.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
+      await batch.commit(noResult: true);
     });
 
     for (final channelId in channelIdsToClean) {
@@ -895,9 +995,10 @@ class LocalStore {
       final validPersonaIds =
           existingPersonaRows.map((e) => e['id'] as String).toSet();
 
+      final batch = txn.batch();
       for (final msg in bundle.messages) {
         if (!validPersonaIds.contains(msg.personaId)) continue;
-        await txn.insert(
+        batch.insert(
           'messages',
           msg.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
@@ -906,7 +1007,7 @@ class LocalStore {
 
       for (final mem in bundle.memories) {
         if (!validPersonaIds.contains(mem.personaId)) continue;
-        await txn.insert(
+        batch.insert(
           'memories',
           mem.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
@@ -915,12 +1016,13 @@ class LocalStore {
 
       for (final chunk in bundle.contextSummaries) {
         if (!validPersonaIds.contains(chunk.personaId)) continue;
-        await txn.insert(
+        batch.insert(
           'context_summaries',
           chunk.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
+      await batch.commit(noResult: true);
     });
 
     if (importProviders) {

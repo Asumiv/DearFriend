@@ -24,6 +24,8 @@ class PersonaAvatar extends StatelessWidget {
     final imagePath = persona.avatarImagePath;
 
     if (imagePath != null && imagePath.isNotEmpty) {
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final cachePx = (size * dpr).round().clamp(24, 512);
       if (imagePath.startsWith('assets/')) {
         return _buildImageFrame(
           context,
@@ -31,6 +33,8 @@ class PersonaAvatar extends StatelessWidget {
             imagePath,
             width: size,
             height: size,
+            cacheWidth: cachePx,
+            cacheHeight: cachePx,
             fit: BoxFit.cover,
             filterQuality: FilterQuality.high,
             errorBuilder: (context, error, stack) =>
@@ -40,13 +44,15 @@ class PersonaAvatar extends StatelessWidget {
       }
 
       final file = _resolveAvatarFile(context, imagePath);
-      if (file != null && file.existsSync()) {
+      if (file != null) {
         return _buildImageFrame(
           context,
           child: Image.file(
             file,
             width: size,
             height: size,
+            cacheWidth: cachePx,
+            cacheHeight: cachePx,
             fit: BoxFit.cover,
             filterQuality: FilterQuality.high,
             errorBuilder: (context, error, stack) =>

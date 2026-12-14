@@ -84,7 +84,15 @@ class MessageBubble extends StatefulWidget {
 }
 
 class _MessageBubbleState extends State<MessageBubble> {
-  bool _hovered = false;
+  static final DateFormat _hmFormat = DateFormat('HH:mm');
+
+  final ValueNotifier<bool> _hoveredNotifier = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _hoveredNotifier.dispose();
+    super.dispose();
+  }
 
   void _copyContent() {
     Clipboard.setData(ClipboardData(text: widget.message.content));
@@ -172,8 +180,8 @@ class _MessageBubbleState extends State<MessageBubble> {
   Widget build(BuildContext context) {
     final isUser = widget.message.role == MessageRole.user;
     return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
+      onEnter: (_) => _hoveredNotifier.value = true,
+      onExit: (_) => _hoveredNotifier.value = false,
       child: GestureDetector(
         onLongPress: _showMobileActions,
         child: isUser ? _buildUserBubble(context) : _buildAssistantBubble(context),
@@ -371,60 +379,66 @@ class _MessageBubbleState extends State<MessageBubble> {
 
   Widget _buildHoverActions(BuildContext context, {required bool alignEnd}) {
     final warm = context.warm;
-    return AnimatedOpacity(
-      duration: CladeMotion.fast,
-      curve: CladeMotion.editorial,
-      opacity: _hovered ? 1 : 0,
-      child: IgnorePointer(
-        ignoring: !_hovered,
-        child: Padding(
-          padding: const EdgeInsets.only(top: 5),
-          child: Row(
-            mainAxisAlignment:
-                alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
-            children: [
-              if (widget.message.isProactive) ...[
-                _MessageSourceChip(
-                  label: context.l10n.proactiveBadgeLabel,
-                  accent: true,
-                ),
-                const SizedBox(width: 6),
-              ] else if (widget.message.isFromExternalIm) ...[
-                _MessageSourceChip(
-                  label: _resolveSourceLabel(context, widget.message.source),
-                ),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                DateFormat('HH:mm').format(widget.message.createdAt),
-                style: CladeFonts.mono(
-                  context,
-                  size: 10.5,
-                  color: warm.mutedSoft,
-                ),
+    return ValueListenableBuilder<bool>(
+      valueListenable: _hoveredNotifier,
+      builder: (context, hovered, child) {
+        return AnimatedOpacity(
+          duration: CladeMotion.fast,
+          curve: CladeMotion.editorial,
+          opacity: hovered ? 1 : 0,
+          child: IgnorePointer(
+            ignoring: !hovered,
+            child: child,
+          ),
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.only(top: 5),
+        child: Row(
+          mainAxisAlignment:
+              alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
+          children: [
+            if (widget.message.isProactive) ...[
+              _MessageSourceChip(
+                label: context.l10n.proactiveBadgeLabel,
+                accent: true,
               ),
               const SizedBox(width: 6),
-              if (widget.message.content.trim().isNotEmpty)
-                _TinyActionButton(
-                  icon: Icons.copy_rounded,
-                  tooltip: context.l10n.copy,
-                  onTap: _copyContent,
-                ),
-              if (widget.isLastAssistant && widget.onRegenerate != null)
-                _TinyActionButton(
-                  icon: Icons.refresh_rounded,
-                  tooltip: context.l10n.regenerate,
-                  onTap: widget.onRegenerate!,
-                ),
-              if (widget.onDelete != null)
-                _TinyActionButton(
-                  icon: Icons.delete_outline_rounded,
-                  tooltip: context.l10n.delete,
-                  color: warm.danger,
-                  onTap: widget.onDelete!,
-                ),
+            ] else if (widget.message.isFromExternalIm) ...[
+              _MessageSourceChip(
+                label: _resolveSourceLabel(context, widget.message.source),
+              ),
+              const SizedBox(width: 6),
             ],
-          ),
+            Text(
+              _hmFormat.format(widget.message.createdAt),
+              style: CladeFonts.mono(
+                context,
+                size: 10.5,
+                color: warm.mutedSoft,
+              ),
+            ),
+            const SizedBox(width: 6),
+            if (widget.message.content.trim().isNotEmpty)
+              _TinyActionButton(
+                icon: Icons.copy_rounded,
+                tooltip: context.l10n.copy,
+                onTap: _copyContent,
+              ),
+            if (widget.isLastAssistant && widget.onRegenerate != null)
+              _TinyActionButton(
+                icon: Icons.refresh_rounded,
+                tooltip: context.l10n.regenerate,
+                onTap: widget.onRegenerate!,
+              ),
+            if (widget.onDelete != null)
+              _TinyActionButton(
+                icon: Icons.delete_outline_rounded,
+                tooltip: context.l10n.delete,
+                color: warm.danger,
+                onTap: widget.onDelete!,
+              ),
+          ],
         ),
       ),
     );
@@ -546,8 +560,8 @@ class _BubbleImageGrid extends StatelessWidget {
 
   File? _resolve(String path) {
     if (imageFileResolver != null) return imageFileResolver!(path);
-    final file = File(path);
-    return file.existsSync() ? file : null;
+    if (path.trim().isEmpty) return null;
+    return File(path);
   }
 
   void _openLightbox(BuildContext context, File file) {
@@ -621,36 +635,42 @@ class _BubbleImageGrid extends StatelessWidget {
     final warm = context.warm;
     final l10n = context.l10n;
     final isSingle = imagePaths.length == 1;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final thumbCacheWidth =
+        ((isSingle ? 260 : 120) * dpr).round().clamp(120, 1024);
+
+    Widget buildUnavailable() {
+      return Container(
+        width: isSingle ? 180 : 116,
+        height: isSingle ? 110 : 116,
+        decoration: BoxDecoration(
+          color: warm.surfaceSoft,
+          borderRadius: BorderRadius.circular(CladeRadius.tile),
+          border: Border.all(color: warm.hairline),
+        ),
+        alignment: Alignment.center,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.broken_image_outlined,
+              size: 20,
+              color: warm.mutedSoft,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              l10n.imageUnavailableLabel,
+              style: TextStyle(color: warm.mutedSoft, fontSize: 11),
+            ),
+          ],
+        ),
+      );
+    }
 
     Widget buildTile(String path) {
       final file = _resolve(path);
-      final exists = file != null && file.existsSync();
-      if (!exists) {
-        return Container(
-          width: isSingle ? 180 : 116,
-          height: isSingle ? 110 : 116,
-          decoration: BoxDecoration(
-            color: warm.surfaceSoft,
-            borderRadius: BorderRadius.circular(CladeRadius.tile),
-            border: Border.all(color: warm.hairline),
-          ),
-          alignment: Alignment.center,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.broken_image_outlined,
-                size: 20,
-                color: warm.mutedSoft,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                l10n.imageUnavailableLabel,
-                style: TextStyle(color: warm.mutedSoft, fontSize: 11),
-              ),
-            ],
-          ),
-        );
+      if (file == null) {
+        return buildUnavailable();
       }
 
       return MouseRegion(
@@ -674,17 +694,9 @@ class _BubbleImageGrid extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             child: Image.file(
               file,
+              cacheWidth: thumbCacheWidth,
               fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => Container(
-                width: 120,
-                height: 100,
-                alignment: Alignment.center,
-                child: Icon(
-                  Icons.broken_image_outlined,
-                  size: 20,
-                  color: warm.mutedSoft,
-                ),
-              ),
+              errorBuilder: (_, _, _) => buildUnavailable(),
             ),
           ),
         ),

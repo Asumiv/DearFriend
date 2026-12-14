@@ -192,11 +192,24 @@ class AppState extends ChangeNotifier {
   List<ImChannelBinding> _imChannels = [];
 
   // Active reply state
+  static const Duration _streamingUiThrottle = Duration(milliseconds: 32);
   bool _isGenerating = false;
   bool _isPacingBubbles = false;
   String _streamingContent = '';
+  final ValueNotifier<String> streamingContentNotifier = ValueNotifier<String>('');
+  Timer? _streamingFlushTimer;
+  DateTime? _lastStreamingUiPushAt;
   final Set<String> _extractingPersonaIds = <String>{};
   final Set<String> _compressingPersonaIds = <String>{};
+
+  // Memoized context usage snapshot to avoid rescanning history on every rebuild.
+  ContextUsageSnapshot? _cachedContextUsage;
+  Persona? _cachedContextPersona;
+  List<ChatMessage>? _cachedContextMessages;
+  List<MemoryItem>? _cachedContextMemories;
+  List<ContextSummaryChunk>? _cachedContextSummaries;
+  ApiProviderConfig? _cachedContextProvider;
+  int? _cachedContextMinuteKey;
 
   int _personaLoadSeq = 0;
   int _generationToken = 0;
@@ -355,12 +368,70 @@ class AppState extends ChangeNotifier {
   bool isCompressingContextFor(String personaId) =>
       _compressingPersonaIds.contains(personaId);
 
+  void _pushStreamingContent(String nextContent) {
+    final wasEmpty = _streamingContent.isEmpty;
+    _streamingContent = nextContent;
+    if (_disposed) return;
+
+    final now = DateTime.now();
+    if (wasEmpty) {
+      _streamingFlushTimer?.cancel();
+      _streamingFlushTimer = null;
+      _lastStreamingUiPushAt = now;
+      streamingContentNotifier.value = nextContent;
+      // Notify global listeners once on first token so typing headers & tests
+      // react promptly without rebuilding the full page on every subsequent chunk.
+      _safeNotifyListeners();
+      return;
+    }
+
+    final elapsed = _lastStreamingUiPushAt == null
+        ? _streamingUiThrottle
+        : now.difference(_lastStreamingUiPushAt!);
+    if (elapsed >= _streamingUiThrottle) {
+      _streamingFlushTimer?.cancel();
+      _streamingFlushTimer = null;
+      _lastStreamingUiPushAt = now;
+      streamingContentNotifier.value = nextContent;
+    } else {
+      _streamingFlushTimer ??= Timer(_streamingUiThrottle - elapsed, () {
+        _streamingFlushTimer = null;
+        if (_disposed) return;
+        _lastStreamingUiPushAt = DateTime.now();
+        streamingContentNotifier.value = _streamingContent;
+      });
+    }
+  }
+
+  void _resetStreamingContent() {
+    _streamingFlushTimer?.cancel();
+    _streamingFlushTimer = null;
+    _lastStreamingUiPushAt = null;
+    _streamingContent = '';
+    if (!_disposed && streamingContentNotifier.value.isNotEmpty) {
+      streamingContentNotifier.value = '';
+    }
+  }
+
   /// Live token/turn usage diagnostics for the currently active chat.
   ContextUsageSnapshot? get activeContextUsage {
     final persona = activePersona;
     if (persona == null) return null;
     final provider = resolveProviderFor(persona);
-    return PromptBuilder.inspectContextUsage(
+    final now = clock();
+    final minuteKey = now.millisecondsSinceEpoch ~/ 60000;
+
+    if (_cachedContextUsage != null &&
+        identical(_cachedContextPersona, persona) &&
+        identical(_cachedContextMessages, _messages) &&
+        identical(_cachedContextMemories, _memories) &&
+        identical(_cachedContextSummaries, _contextSummaries) &&
+        identical(_cachedContextProvider, provider) &&
+        _cachedContextMinuteKey == minuteKey) {
+      return _cachedContextUsage;
+    }
+
+    final computed = PromptBuilder.inspectContextUsage(
       persona: persona,
       memories: _memories,
       history: _messages,
@@ -372,7 +443,16 @@ class AppState extends ChangeNotifier {
           provider?.contextTokenLimit ??
           ApiProviderConfig.defaultContextTokenLimit,
       maxOutputTokens: provider?.maxTokens,
+      now: now,
     );
+    _cachedContextUsage = computed;
+    _cachedContextPersona = persona;
+    _cachedContextMessages = _messages;
+    _cachedContextMemories = _memories;
+    _cachedContextSummaries = _contextSummaries;
+    _cachedContextProvider = provider;
+    _cachedContextMinuteKey = minuteKey;
+    return computed;
   }
 
   void _safeNotifyListeners() {
@@ -1202,7 +1282,7 @@ class AppState extends ChangeNotifier {
     _pendingPacingSegments = <String>[];
     _isGenerating = false;
     _isPacingBubbles = false;
-    _streamingContent = '';
+    _resetStreamingContent();
     if (notify) {
       _safeNotifyListeners();
     }
@@ -1287,7 +1367,7 @@ class AppState extends ChangeNotifier {
     _pendingPacingSegments = <String>[];
     _isGenerating = true;
     _isPacingBubbles = false;
-    _streamingContent = '';
+    _resetStreamingContent();
     _safeNotifyListeners();
 
     // Always read the freshest persona summary, memories, compressed chunks,
@@ -1302,7 +1382,7 @@ class AppState extends ChangeNotifier {
         _memories = freshMemories;
         _contextSummaries = freshSummaries;
       }
-      return PromptBuilder.buildRequestMessages(
+      return PromptBuilder.buildRequestMessagesAsync(
         persona: freshPersona,
         memories: freshMemories,
         history: freshHistory,
@@ -1310,7 +1390,7 @@ class AppState extends ChangeNotifier {
         contextSummaries: freshSummaries,
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
-        imageDataUrlResolver: _imageStore.encodeAsDataUrlSync,
+        imageDataUrlResolver: _imageStore.encodeAsDataUrl,
       );
     }
 
@@ -1387,8 +1467,7 @@ class AppState extends ChangeNotifier {
           (chunk) {
             if (token != _generationToken || _disposed) return;
             buffer.write(chunk);
-            _streamingContent = buffer.toString();
-            _safeNotifyListeners();
+            _pushStreamingContent(buffer.toString());
           },
           onError: (Object err) {
             if (!streamDone.isCompleted) streamDone.completeError(err);
@@ -1490,7 +1569,7 @@ class AppState extends ChangeNotifier {
     _pendingPacingSegments = <String>[];
     _isGenerating = false;
     _isPacingBubbles = false;
-    _streamingContent = '';
+    _resetStreamingContent();
     _safeNotifyListeners();
   }
 
@@ -2230,7 +2309,7 @@ class AppState extends ChangeNotifier {
         _memories = freshMemories;
         _contextSummaries = freshSummaries;
       }
-      return PromptBuilder.buildRequestMessages(
+      return PromptBuilder.buildRequestMessagesAsync(
         persona: freshPersona,
         memories: freshMemories,
         history: freshHistory,
@@ -2238,7 +2317,7 @@ class AppState extends ChangeNotifier {
         contextSummaries: freshSummaries,
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
-        imageDataUrlResolver: _imageStore.encodeAsDataUrlSync,
+        imageDataUrlResolver: _imageStore.encodeAsDataUrl,
       );
     }
 
@@ -2419,7 +2498,9 @@ class AppState extends ChangeNotifier {
     );
     await _store.upsertImChannel(updated);
     if (_disposed) return;
-    _imChannels = await _store.getImChannels();
+    _imChannels = [
+      for (final c in _imChannels) c.id == channelId ? updated : c,
+    ];
   }
 
   // ---------------------------------------------------------------------------
@@ -2469,10 +2550,12 @@ class AppState extends ChangeNotifier {
         continue;
       }
 
-      final history = await _store.getMessages(persona.id);
-      if (!ProactiveCheckinService.shouldTriggerAutoCheckin(
+      final stats = await _store.getProactiveMessageStats(persona.id);
+      if (!ProactiveCheckinService.shouldTriggerAutoCheckinFromStats(
         persona: persona,
-        history: history,
+        hasUserMessage: stats.hasUserMessage,
+        lastValidMessageAt: stats.lastValidMessageAt,
+        lastValidMessageIsProactive: stats.lastValidMessageIsProactive,
         now: current,
       )) {
         continue;
@@ -2798,6 +2881,9 @@ class AppState extends ChangeNotifier {
       _skipPacingCompleter!.complete();
     }
     _skipPacingCompleter = null;
+    _streamingFlushTimer?.cancel();
+    _streamingFlushTimer = null;
+    streamingContentNotifier.dispose();
     _chatService.dispose();
     unawaited(_imManager.dispose());
     super.dispose();

@@ -702,8 +702,6 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
   ) {
     final warm = context.warm;
     final l10n = context.l10n;
-    final urlText = _webDavUrlController.text.trim().toLowerCase();
-    final isPlainHttp = urlText.startsWith('http://');
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
@@ -741,42 +739,58 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
           const SizedBox(height: 12),
           TextField(
             controller: _webDavUrlController,
-            onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               labelText: l10n.webDavUrlLabel,
               hintText: _selectedPreset.sampleUrl,
               isDense: true,
             ),
           ),
-          if (isPlainHttp) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: warm.warningWash,
-                borderRadius: BorderRadius.circular(CladeRadius.control),
-                border: Border.all(
-                  color: warm.warning.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.info_outline_rounded, size: 15, color: warm.warning),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      l10n.webDavHttpWarning,
-                      style: TextStyle(
-                        color: warm.body,
-                        fontSize: 11.8,
-                        height: 1.4,
-                      ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _webDavUrlController,
+            builder: (context, value, _) {
+              final plainHttp = value.text
+                  .trim()
+                  .toLowerCase()
+                  .startsWith('http://');
+              if (!plainHttp) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: warm.warningWash,
+                    borderRadius: BorderRadius.circular(CladeRadius.control),
+                    border: Border.all(
+                      color: warm.warning.withValues(alpha: 0.35),
                     ),
                   ),
-                ],
-              ),
-            ),
-          ],
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 15,
+                        color: warm.warning,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          l10n.webDavHttpWarning,
+                          style: TextStyle(
+                            color: warm.body,
+                            fontSize: 11.8,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -1052,12 +1066,19 @@ class _OneDriveDeviceCodeModalBody extends StatefulWidget {
 class _OneDriveDeviceCodeModalBodyState
     extends State<_OneDriveDeviceCodeModalBody> {
   late final AppState _appState;
+  late final QrImage _qrImage;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     _appState = context.read<AppState>();
+    _qrImage = QrImage(
+      QrCode.fromData(
+        data: widget.session.verificationUri,
+        errorCorrectLevel: QrErrorCorrectLevel.M,
+      ),
+    );
     unawaited(_beginPolling());
   }
 
@@ -1083,11 +1104,7 @@ class _OneDriveDeviceCodeModalBodyState
   Widget build(BuildContext context) {
     final warm = context.warm;
     final l10n = context.l10n;
-    final qrCode = QrCode.fromData(
-      data: widget.session.verificationUri,
-      errorCorrectLevel: QrErrorCorrectLevel.M,
-    );
-    final qrImage = QrImage(qrCode);
+    final qrImage = _qrImage;
 
     return Column(
       mainAxisSize: MainAxisSize.min,

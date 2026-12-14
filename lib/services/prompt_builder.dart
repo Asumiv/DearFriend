@@ -280,7 +280,7 @@ class PromptBuilder {
     String? Function(String storedPath)? imageDataUrlResolver,
     int maxVisionImages = defaultMaxVisionImages,
   }) {
-    return _assemblePayload(
+    final plan = _planPayload(
       persona: persona,
       memories: memories,
       history: history,
@@ -289,9 +289,79 @@ class PromptBuilder {
       contextTokenLimit: contextTokenLimit,
       maxOutputTokens: maxOutputTokens,
       now: now,
-      imageDataUrlResolver: imageDataUrlResolver,
+      includeImages: imageDataUrlResolver != null,
       maxVisionImages: maxVisionImages,
-    ).messages;
+    );
+
+    final turnPayloads = <Map<String, dynamic>>[
+      for (var i = 0; i < plan.keptTurns.length; i++)
+        plan.keptTurns[i].toApiMessage(
+          resolvedImageDataUrls: imageDataUrlResolver == null
+              ? const <String>[]
+              : [
+                  for (final path in plan.selectedImagePathsPerTurn[i])
+                    if (imageDataUrlResolver(path) case final url?
+                        when url.isNotEmpty)
+                      url,
+                ],
+        ),
+    ];
+
+    return <Map<String, dynamic>>[
+      plan.systemMessage,
+      ...turnPayloads,
+    ];
+  }
+
+  /// Asynchronous counterpart to [buildRequestMessages] that trims turns
+  /// against [contextTokenLimit] first and only then resolves kept image paths
+  /// via [imageDataUrlResolver] (allowing non-blocking disk I/O & Isolate
+  /// base64 encoding).
+  static Future<List<Map<String, dynamic>>> buildRequestMessagesAsync({
+    required Persona persona,
+    required List<MemoryItem> memories,
+    required List<ChatMessage> history,
+    required int contextLimit,
+    List<ContextSummaryChunk> contextSummaries = const [],
+    int? contextTokenLimit,
+    int? maxOutputTokens,
+    DateTime? now,
+    Future<String?> Function(String storedPath)? imageDataUrlResolver,
+    int maxVisionImages = defaultMaxVisionImages,
+  }) async {
+    final plan = _planPayload(
+      persona: persona,
+      memories: memories,
+      history: history,
+      contextLimit: contextLimit,
+      contextSummaries: contextSummaries,
+      contextTokenLimit: contextTokenLimit,
+      maxOutputTokens: maxOutputTokens,
+      now: now,
+      includeImages: imageDataUrlResolver != null,
+      maxVisionImages: maxVisionImages,
+    );
+
+    final turnPayloads = <Map<String, dynamic>>[];
+    for (var i = 0; i < plan.keptTurns.length; i++) {
+      final urls = <String>[];
+      if (imageDataUrlResolver != null) {
+        for (final path in plan.selectedImagePathsPerTurn[i]) {
+          final url = await imageDataUrlResolver(path);
+          if (url != null && url.isNotEmpty) {
+            urls.add(url);
+          }
+        }
+      }
+      turnPayloads.add(
+        plan.keptTurns[i].toApiMessage(resolvedImageDataUrls: urls),
+      );
+    }
+
+    return <Map<String, dynamic>>[
+      plan.systemMessage,
+      ...turnPayloads,
+    ];
   }
 
   /// Computes a full diagnostic snapshot of the context payload without
@@ -307,7 +377,7 @@ class PromptBuilder {
     DateTime? now,
     int maxVisionImages = defaultMaxVisionImages,
   }) {
-    final assembled = _assemblePayload(
+    final plan = _planPayload(
       persona: persona,
       memories: memories,
       history: history,
@@ -316,9 +386,7 @@ class PromptBuilder {
       contextTokenLimit: contextTokenLimit,
       maxOutputTokens: maxOutputTokens,
       now: now,
-      // Use lightweight synthetic placeholder URLs for token estimation so
-      // diagnostics stay fast without reading base64 image files from disk.
-      imageDataUrlResolver: (_) => 'image://estimate',
+      includeImages: true,
       maxVisionImages: maxVisionImages,
     );
 
@@ -326,28 +394,24 @@ class PromptBuilder {
       0,
       (sum, chunk) => sum + TokenEstimator.estimateText(chunk.summary),
     );
-    final totalValid = history
-        .where((m) => !m.isError && m.hasRenderableBody)
-        .length;
-    final uncompressedMsgCount = assembled.uncompressedMessages.length;
+    final uncompressedMsgCount = plan.uncompressedMessages.length;
 
     return ContextUsageSnapshot(
-      estimatedTokens: TokenEstimator.estimateMessages(assembled.messages),
+      estimatedTokens: plan.estimatedTokens,
       tokenLimit: contextTokenLimit ?? 0,
-      rawTurnCount: assembled.allRawTurnsCount,
-      includedTurnCount: assembled.includedTurnsCount,
+      rawTurnCount: plan.allRawTurnsCount,
+      includedTurnCount: plan.keptTurns.length,
       droppedTurnCount:
-          (assembled.allRawTurnsCount - assembled.includedTurnsCount)
-              .clamp(0, 1 << 30),
+          (plan.allRawTurnsCount - plan.keptTurns.length).clamp(0, 1 << 30),
       summaryChunkCount: contextSummaries.length,
       summaryTokens: summaryTokens,
-      totalValidMessages: totalValid,
-      compressedMessageCount:
-          (totalValid - uncompressedMsgCount).clamp(0, totalValid),
+      totalValidMessages: plan.totalValidMessages,
+      compressedMessageCount: (plan.totalValidMessages - uncompressedMsgCount)
+          .clamp(0, plan.totalValidMessages),
     );
   }
 
-  static _AssembledPayload _assemblePayload({
+  static _PlannedPayload _planPayload({
     required Persona persona,
     required List<MemoryItem> memories,
     required List<ChatMessage> history,
@@ -356,7 +420,7 @@ class PromptBuilder {
     int? contextTokenLimit,
     int? maxOutputTokens,
     DateTime? now,
-    String? Function(String storedPath)? imageDataUrlResolver,
+    required bool includeImages,
     int maxVisionImages = defaultMaxVisionImages,
   }) {
     final systemMessage = <String, dynamic>{
@@ -369,6 +433,13 @@ class PromptBuilder {
       ),
     };
 
+    var totalValidMessages = 0;
+    for (final m in history) {
+      if (!m.isError && m.hasRenderableBody) {
+        totalValidMessages++;
+      }
+    }
+
     final uncompressedMessages = sliceUncompressedHistory(history, persona);
     final mergedTurns = mergeIntoLogicalTurns(
       uncompressedMessages,
@@ -380,56 +451,52 @@ class PromptBuilder {
         ? mergedTurns.sublist(mergedTurns.length - limit)
         : List<LogicalTurn>.from(mergedTurns);
 
-    // Resolve up to [maxVisionImages] most recent images (scanning newest to
-    // oldest) so older photo turns stay concise as `[图片]` placeholders.
-    List<Map<String, dynamic>> buildTurnPayloads(List<LogicalTurn> turns) {
-      final resolvedPerTurn = List<List<String>>.generate(
-        turns.length,
-        (_) => const <String>[],
-      );
-      if (imageDataUrlResolver != null && maxVisionImages > 0) {
-        var remaining = maxVisionImages;
-        for (var i = turns.length - 1; i >= 0 && remaining > 0; i--) {
-          final paths = turns[i].imagePaths;
-          if (paths.isEmpty) continue;
-          final urls = <String>[];
-          // Prefer latest images inside the turn if the turn alone exceeds cap.
-          final startIdx =
-              paths.length > remaining ? paths.length - remaining : 0;
-          for (var j = startIdx; j < paths.length; j++) {
-            final url = imageDataUrlResolver(paths[j]);
-            if (url != null && url.isNotEmpty) {
-              urls.add(url);
-            }
-          }
-          if (urls.isNotEmpty) {
-            resolvedPerTurn[i] = urls;
-            remaining -= urls.length;
-          }
+    // Choose up to [maxVisionImages] most recent image paths (scanning newest
+    // to oldest) without performing any disk I/O yet.
+    var selectedImagePaths = List<List<String>>.generate(
+      sliced.length,
+      (_) => const <String>[],
+    );
+    if (includeImages && maxVisionImages > 0) {
+      var remaining = maxVisionImages;
+      for (var i = sliced.length - 1; i >= 0 && remaining > 0; i--) {
+        final paths = sliced[i].imagePaths;
+        if (paths.isEmpty) continue;
+        final startIdx =
+            paths.length > remaining ? paths.length - remaining : 0;
+        final chosen = paths.sublist(startIdx);
+        if (chosen.isNotEmpty) {
+          selectedImagePaths[i] = chosen;
+          remaining -= chosen.length;
         }
       }
-      return [
-        for (var i = 0; i < turns.length; i++)
-          turns[i].toApiMessage(resolvedImageDataUrls: resolvedPerTurn[i]),
-      ];
     }
 
-    var turnPayloads = buildTurnPayloads(sliced);
+    final systemTokens = TokenEstimator.estimateMessage(systemMessage) + 3;
+    final turnTokens = <int>[
+      for (var i = 0; i < sliced.length; i++)
+        TokenEstimator.estimateMessage(
+          sliced[i].toApiMessage(
+            resolvedImageDataUrls: selectedImagePaths[i].isEmpty
+                ? const <String>[]
+                : List<String>.filled(
+                    selectedImagePaths[i].length,
+                    'image://estimate',
+                  ),
+          ),
+        ),
+    ];
+
+    var totalTokens = systemTokens;
+    for (final t in turnTokens) {
+      totalTokens += t;
+    }
 
     // Enforce estimated token budget while always preserving at least the most
     // recent 2 turns (so the active user message is never dropped).
     if (contextTokenLimit != null && contextTokenLimit > 0 && sliced.length > 2) {
       final reserve = (maxOutputTokens ?? 2048).clamp(512, contextTokenLimit ~/ 3);
       final inputBudget = (contextTokenLimit - reserve).clamp(1024, contextTokenLimit);
-
-      final systemTokens = TokenEstimator.estimateMessage(systemMessage) + 3;
-      final turnTokens = [
-        for (final msg in turnPayloads) TokenEstimator.estimateMessage(msg),
-      ];
-      var totalTokens = systemTokens;
-      for (final t in turnTokens) {
-        totalTokens += t;
-      }
 
       var dropCount = 0;
       while (totalTokens > inputBudget && sliced.length - dropCount > 2) {
@@ -438,34 +505,38 @@ class PromptBuilder {
       }
       if (dropCount > 0) {
         sliced = sliced.sublist(dropCount);
-        turnPayloads = turnPayloads.sublist(dropCount);
+        selectedImagePaths = selectedImagePaths.sublist(dropCount);
       }
     }
 
-    final payload = <Map<String, dynamic>>[
-      systemMessage,
-      ...turnPayloads,
-    ];
-
-    return _AssembledPayload(
-      messages: payload,
+    return _PlannedPayload(
+      systemMessage: systemMessage,
+      keptTurns: sliced,
+      selectedImagePathsPerTurn: selectedImagePaths,
       uncompressedMessages: uncompressedMessages,
       allRawTurnsCount: mergedTurns.length,
-      includedTurnsCount: sliced.length,
+      totalValidMessages: totalValidMessages,
+      estimatedTokens: totalTokens,
     );
   }
 }
 
-class _AssembledPayload {
-  const _AssembledPayload({
-    required this.messages,
+class _PlannedPayload {
+  const _PlannedPayload({
+    required this.systemMessage,
+    required this.keptTurns,
+    required this.selectedImagePathsPerTurn,
     required this.uncompressedMessages,
     required this.allRawTurnsCount,
-    required this.includedTurnsCount,
+    required this.totalValidMessages,
+    required this.estimatedTokens,
   });
 
-  final List<Map<String, dynamic>> messages;
+  final Map<String, dynamic> systemMessage;
+  final List<LogicalTurn> keptTurns;
+  final List<List<String>> selectedImagePathsPerTurn;
   final List<ChatMessage> uncompressedMessages;
   final int allRawTurnsCount;
-  final int includedTurnsCount;
+  final int totalValidMessages;
+  final int estimatedTokens;
 }

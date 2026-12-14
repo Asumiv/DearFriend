@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 
 /// Exception thrown when cloud sync encryption/decryption fails (e.g. wrong
 /// passphrase or corrupted ciphertext).
@@ -43,6 +45,15 @@ class SyncCrypto {
   /// Strong default PBKDF2-HMAC-SHA256 iterations (fast enough on mobile &
   /// desktop while raising offline brute-force cost substantially).
   static const int defaultPbkdf2Iterations = 120000;
+
+  /// Hard upper bound on PBKDF2 iterations accepted from remote envelopes to
+  /// prevent CPU DoS via tampered headers.
+  static const int maxPbkdf2Iterations = 600000;
+
+  /// Hard upper bound on decompressed payload size to prevent gzip bombs.
+  static const int maxDecompressedBytes = 64 * 1024 * 1024; // 64 MiB
+
+  static const int _isolateGzipThresholdBytes = 32 * 1024;
 
   static final AesGcm _aesGcm = AesGcm.with256bits();
   static final Sha256 _sha256 = Sha256();
@@ -93,6 +104,9 @@ class SyncCrypto {
 
   /// Compresses [plainBytes] with gzip (when [gzipCompress] is true) and
   /// encrypts using PBKDF2-HMAC-SHA256 + AES-256-GCM.
+  ///
+  /// Runs in a background isolate on native platforms so heavy PBKDF2 + gzip
+  /// work never blocks the UI thread.
   static Future<Uint8List> encryptBytes({
     required List<int> plainBytes,
     required String passphrase,
@@ -103,12 +117,49 @@ class SyncCrypto {
     if (trimmed.isEmpty) {
       throw const SyncCryptoException('端到端加密口令不能为空');
     }
+    if (iterations < 1000 || iterations > maxPbkdf2Iterations) {
+      throw const SyncCryptoException('加密迭代参数超出允许范围');
+    }
 
-    final payload = gzipCompress ? gzip.encode(plainBytes) : plainBytes;
+    final input = plainBytes is Uint8List
+        ? plainBytes
+        : Uint8List.fromList(plainBytes);
     final salt = randomBytes(_saltLength);
     final nonce = randomBytes(_nonceLength);
+
+    if (kIsWeb) {
+      return _encryptCore(
+        plainBytes: input,
+        passphrase: trimmed,
+        gzipCompress: gzipCompress,
+        iterations: iterations,
+        salt: salt,
+        nonce: nonce,
+      );
+    }
+    return Isolate.run(
+      () => _encryptCore(
+        plainBytes: input,
+        passphrase: trimmed,
+        gzipCompress: gzipCompress,
+        iterations: iterations,
+        salt: salt,
+        nonce: nonce,
+      ),
+    );
+  }
+
+  static Future<Uint8List> _encryptCore({
+    required Uint8List plainBytes,
+    required String passphrase,
+    required bool gzipCompress,
+    required int iterations,
+    required Uint8List salt,
+    required Uint8List nonce,
+  }) async {
+    final payload = gzipCompress ? gzip.encode(plainBytes) : plainBytes;
     final secretKey = await _deriveKey(
-      passphrase: trimmed,
+      passphrase: passphrase,
       salt: salt,
       iterations: iterations,
     );
@@ -138,6 +189,9 @@ class SyncCrypto {
   }
 
   /// Decrypts a `DFENC1` envelope using [passphrase].
+  ///
+  /// Runs in a background isolate on native platforms and enforces strict
+  /// iteration and decompressed size caps against tampered envelopes.
   static Future<Uint8List> decryptBytes({
     required List<int> encryptedBytes,
     required String passphrase,
@@ -160,17 +214,45 @@ class SyncCrypto {
     final flags = encryptedBytes[7];
     final iterBytes = Uint8List.fromList(encryptedBytes.sublist(8, 12));
     final iterations = ByteData.sublistView(iterBytes).getUint32(0, Endian.big);
-    if (iterations < 1000 || iterations > 5000000) {
+    if (iterations < 1000 || iterations > maxPbkdf2Iterations) {
       throw const SyncCryptoException('加密参数异常，无法解密');
     }
 
+    final input = encryptedBytes is Uint8List
+        ? encryptedBytes
+        : Uint8List.fromList(encryptedBytes);
+
+    if (kIsWeb) {
+      return _decryptCore(
+        encryptedBytes: input,
+        passphrase: trimmed,
+        flags: flags,
+        iterations: iterations,
+      );
+    }
+    return Isolate.run(
+      () => _decryptCore(
+        encryptedBytes: input,
+        passphrase: trimmed,
+        flags: flags,
+        iterations: iterations,
+      ),
+    );
+  }
+
+  static Future<Uint8List> _decryptCore({
+    required Uint8List encryptedBytes,
+    required String passphrase,
+    required int flags,
+    required int iterations,
+  }) async {
     final salt = encryptedBytes.sublist(12, 28);
     final nonce = encryptedBytes.sublist(28, 40);
     final macBytes = encryptedBytes.sublist(40, 56);
     final cipherText = encryptedBytes.sublist(56);
 
     final secretKey = await _deriveKey(
-      passphrase: trimmed,
+      passphrase: passphrase,
       salt: salt,
       iterations: iterations,
     );
@@ -193,7 +275,9 @@ class SyncCrypto {
 
     if ((flags & _flagGzipped) != 0) {
       try {
-        return Uint8List.fromList(gzip.decode(decrypted));
+        return gunzipBounded(decrypted);
+      } on SyncCryptoException {
+        rethrow;
       } catch (e) {
         throw SyncCryptoException('解压解密后的数据失败：$e');
       }
@@ -216,7 +300,13 @@ class SyncCrypto {
         iterations: iterations,
       );
     }
-    return Uint8List.fromList(gzip.encode(utf8Bytes));
+    final input = utf8Bytes is Uint8List
+        ? utf8Bytes
+        : Uint8List.fromList(utf8Bytes);
+    if (!kIsWeb && input.length >= _isolateGzipThresholdBytes) {
+      return Isolate.run(() => Uint8List.fromList(gzip.encode(input)));
+    }
+    return Uint8List.fromList(gzip.encode(input));
   }
 
   /// Decodes a downloaded payload (either `DFENC1` encrypted or plain gzip/JSON).
@@ -232,9 +322,28 @@ class SyncCrypto {
     }
     // Plain gzip magic: 0x1F 0x8B
     if (wireBytes.length >= 2 && wireBytes[0] == 0x1F && wireBytes[1] == 0x8B) {
-      return Uint8List.fromList(gzip.decode(wireBytes));
+      final input = wireBytes is Uint8List
+          ? wireBytes
+          : Uint8List.fromList(wireBytes);
+      if (!kIsWeb && input.length >= _isolateGzipThresholdBytes) {
+        return Isolate.run(() => gunzipBounded(input));
+      }
+      return gunzipBounded(input);
     }
     return Uint8List.fromList(wireBytes);
+  }
+
+  /// Decompresses gzip bytes while enforcing [maxBytes] to guard against
+  /// malformed or malicious gzip bombs.
+  static Uint8List gunzipBounded(
+    List<int> compressed, {
+    int maxBytes = maxDecompressedBytes,
+  }) {
+    final sink = _BoundedBytesSink(maxBytes);
+    final conversion = ZLibDecoder().startChunkedConversion(sink);
+    conversion.add(compressed);
+    conversion.close();
+    return sink.takeBytes();
   }
 
   static Future<SecretKey> _deriveKey({
@@ -267,4 +376,26 @@ class SyncCrypto {
       ...salt,
     ];
   }
+}
+
+class _BoundedBytesSink implements Sink<List<int>> {
+  _BoundedBytesSink(this.maxBytes);
+
+  final int maxBytes;
+  final BytesBuilder _builder = BytesBuilder(copy: false);
+  int _total = 0;
+
+  @override
+  void add(List<int> data) {
+    _total += data.length;
+    if (_total > maxBytes) {
+      throw const SyncCryptoException('云端数据解压后超过大小限制，已中止读取');
+    }
+    _builder.add(data);
+  }
+
+  @override
+  void close() {}
+
+  Uint8List takeBytes() => _builder.takeBytes();
 }

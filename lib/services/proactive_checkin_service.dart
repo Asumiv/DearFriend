@@ -34,6 +34,36 @@ class ProactiveCheckinService {
   }
 
   /// Evaluates whether [persona] is eligible for an automatic proactive
+  /// check-in at [now] using pre-aggregated DB stats (avoids loading full
+  /// chat history on every periodic check).
+  static bool shouldTriggerAutoCheckinFromStats({
+    required Persona persona,
+    required bool hasUserMessage,
+    required DateTime? lastValidMessageAt,
+    required bool lastValidMessageIsProactive,
+    required DateTime now,
+  }) {
+    if (!persona.proactiveEnabled) return false;
+    if (!hasUserMessage || lastValidMessageAt == null) return false;
+
+    // Never send a second unprompted check-in until the user responds.
+    if (lastValidMessageIsProactive) return false;
+
+    final idleThreshold =
+        Duration(hours: persona.proactiveIdleHours.clamp(1, 168));
+    if (now.difference(lastValidMessageAt) < idleThreshold) {
+      return false;
+    }
+
+    final lastProactive = persona.lastProactiveAt;
+    if (lastProactive != null && now.difference(lastProactive) < idleThreshold) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /// Evaluates whether [persona] is eligible for an automatic proactive
   /// check-in at [now].
   ///
   /// Anti-spam guarantees:
@@ -51,29 +81,23 @@ class ProactiveCheckinService {
   }) {
     if (!persona.proactiveEnabled) return false;
 
-    final valid = history
-        .where((m) => !m.isError && m.hasRenderableBody)
-        .toList(growable: false);
-    if (valid.isEmpty) return false;
-
-    final hasUserTurn = valid.any((m) => m.role == MessageRole.user);
-    if (!hasUserTurn) return false;
-
-    // Never send a second unprompted check-in until the user responds.
-    if (valid.last.isProactive) return false;
-
-    final idleThreshold = Duration(hours: persona.proactiveIdleHours.clamp(1, 168));
-    final lastMsgTime = valid.last.createdAt;
-    if (now.difference(lastMsgTime) < idleThreshold) {
-      return false;
+    var hasUserTurn = false;
+    ChatMessage? lastValid;
+    for (final m in history) {
+      if (m.isError || !m.hasRenderableBody) continue;
+      if (m.role == MessageRole.user) {
+        hasUserTurn = true;
+      }
+      lastValid = m;
     }
 
-    final lastProactive = persona.lastProactiveAt;
-    if (lastProactive != null && now.difference(lastProactive) < idleThreshold) {
-      return false;
-    }
-
-    return true;
+    return shouldTriggerAutoCheckinFromStats(
+      persona: persona,
+      hasUserMessage: hasUserTurn,
+      lastValidMessageAt: lastValid?.createdAt,
+      lastValidMessageIsProactive: lastValid?.isProactive ?? false,
+      now: now,
+    );
   }
 
   /// Formats a human-friendly description of how long it has been since the
@@ -111,12 +135,17 @@ class ProactiveCheckinService {
       maxVisionImages: 0,
     );
 
-    final valid = history
-        .where((m) => !m.isError && m.hasRenderableBody)
-        .toList(growable: false);
-    final silenceText = valid.isEmpty
+    DateTime? lastValidAt;
+    for (var i = history.length - 1; i >= 0; i--) {
+      final m = history[i];
+      if (!m.isError && m.hasRenderableBody) {
+        lastValidAt = m.createdAt;
+        break;
+      }
+    }
+    final silenceText = lastValidAt == null
         ? '有一阵子'
-        : describeSilence(current.difference(valid.last.createdAt));
+        : describeSilence(current.difference(lastValidAt));
 
     final commitments = memories
         .where((m) => m.enabled && m.category == '约定')

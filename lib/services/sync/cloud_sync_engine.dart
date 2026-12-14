@@ -374,39 +374,65 @@ class CloudSyncEngine {
     var uploadedImages = 0;
 
     if (config.syncImages) {
+      final pendingUploads = <({String relPath, String remoteMediaPath})>[];
       for (final relPath in referencedImages) {
         final remoteMediaPath = _remoteMediaPath(
           relPath,
           encrypted: config.e2eeEnabled,
         );
-        if (updatedMediaSet.contains(remoteMediaPath)) {
-          continue;
-        }
-        final file = await _imageStore.resolveFile(relPath);
-        if (file == null || !await file.exists()) continue;
-        try {
-          final rawBytes = await file.readAsBytes();
-          if (rawBytes.isEmpty) continue;
-          final wireBytes = config.e2eeEnabled
-              ? await SyncCrypto.encryptBytes(
-                  plainBytes: rawBytes,
-                  passphrase: e2eePassphrase ?? '',
-                  gzipCompress: false,
-                  iterations: e2eeIterations,
-                )
-              : rawBytes;
-          await transport.putFile(
-            remoteMediaPath,
-            wireBytes,
-            contentType: config.e2eeEnabled
-                ? 'application/octet-stream'
-                : (ChatImageStore.detectMimeType(rawBytes, fileName: relPath) ??
-                    'application/octet-stream'),
+        if (!updatedMediaSet.contains(remoteMediaPath)) {
+          pendingUploads.add(
+            (relPath: relPath, remoteMediaPath: remoteMediaPath),
           );
-          updatedMediaSet.add(remoteMediaPath);
-          uploadedImages++;
-        } catch (_) {
-          // Keep syncing text and remaining images even if one media upload fails.
+        }
+      }
+
+      const maxMediaConcurrency = 3;
+      for (var i = 0; i < pendingUploads.length; i += maxMediaConcurrency) {
+        final batch = pendingUploads.sublist(
+          i,
+          i + maxMediaConcurrency > pendingUploads.length
+              ? pendingUploads.length
+              : i + maxMediaConcurrency,
+        );
+        final results = await Future.wait(
+          batch.map((item) async {
+            final file = await _imageStore.resolveFile(item.relPath);
+            if (file == null || !await file.exists()) return null;
+            try {
+              final rawBytes = await file.readAsBytes();
+              if (rawBytes.isEmpty) return null;
+              final wireBytes = config.e2eeEnabled
+                  ? await SyncCrypto.encryptBytes(
+                      plainBytes: rawBytes,
+                      passphrase: e2eePassphrase ?? '',
+                      gzipCompress: false,
+                      iterations: e2eeIterations,
+                    )
+                  : rawBytes;
+              await transport.putFile(
+                item.remoteMediaPath,
+                wireBytes,
+                contentType: config.e2eeEnabled
+                    ? 'application/octet-stream'
+                    : (ChatImageStore.detectMimeType(
+                          rawBytes,
+                          fileName: item.relPath,
+                        ) ??
+                        'application/octet-stream'),
+              );
+              return item.remoteMediaPath;
+            } catch (_) {
+              // Keep syncing text and remaining images even if one media upload fails.
+              return null;
+            }
+          }),
+        );
+        for (final uploadedPath in results) {
+          if (uploadedPath != null) {
+            updatedMediaSet.add(uploadedPath);
+            uploadedImages++;
+          }
         }
       }
     }

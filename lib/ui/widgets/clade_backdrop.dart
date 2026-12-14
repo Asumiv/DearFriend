@@ -49,10 +49,23 @@ class _CladeBackdropState extends State<CladeBackdrop>
       vsync: this,
       duration: const Duration(seconds: 36),
     );
-    if (widget.kind == CladeBackdropKind.gears ||
-        widget.kind == CladeBackdropKind.shanshui) {
-      _ambientCtrl.repeat();
+  }
+
+  void _syncAmbientAnimation({required bool reduced}) {
+    final wantsAmbient = !reduced &&
+        (widget.kind == CladeBackdropKind.gears ||
+            widget.kind == CladeBackdropKind.shanshui);
+    if (wantsAmbient) {
+      if (!_ambientCtrl.isAnimating) _ambientCtrl.repeat();
+    } else {
+      if (_ambientCtrl.isAnimating) _ambientCtrl.stop();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAmbientAnimation(reduced: MediaQuery.disableAnimationsOf(context));
   }
 
   @override
@@ -62,12 +75,7 @@ class _CladeBackdropState extends State<CladeBackdrop>
       _enterCtrl
         ..reset()
         ..forward();
-      if (widget.kind == CladeBackdropKind.gears ||
-          widget.kind == CladeBackdropKind.shanshui) {
-        if (!_ambientCtrl.isAnimating) _ambientCtrl.repeat();
-      } else {
-        _ambientCtrl.stop();
-      }
+      _syncAmbientAnimation(reduced: MediaQuery.disableAnimationsOf(context));
     }
   }
 
@@ -92,7 +100,50 @@ class _CladeBackdropState extends State<CladeBackdrop>
     if (widget.kind == CladeBackdropKind.gears) {
       // Confine the 60fps gear RepaintBoundary to the bottom-right corner
       // instead of rasterizing a full-screen layer on every frame.
+      if (widget.kind == CladeBackdropKind.shanshui) {
+      // Confine the animated contour ridges to the bottom band instead of
+      // rasterizing a full-screen 60fps layer on every frame.
       return IgnorePointer(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final fullH = constraints.maxHeight;
+            final bandH = math.min(fullH, fullH * 0.22 + 56.0);
+            return Align(
+              alignment: Alignment.bottomCenter,
+              child: SizedBox(
+                width: constraints.maxWidth,
+                height: bandH,
+                child: RepaintBoundary(
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge([_enterCtrl, _ambientCtrl]),
+                    builder: (context, _) {
+                      final enter = reduced
+                          ? 1.0
+                          : CladeMotion.editorial.transform(_enterCtrl.value);
+                      final ambient = reduced ? 0.0 : _ambientCtrl.value;
+                      return CustomPaint(
+                        painter: _BackdropPainter(
+                          kind: widget.kind,
+                          color: warm.backdropAccent
+                              .withValues(alpha: opacity * enter),
+                          canvasColor: warm.canvas,
+                          enter: enter,
+                          ambient: ambient,
+                          shanshuiFullHeightOverride: fullH,
+                        ),
+                        size: Size(constraints.maxWidth, bandH),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    return IgnorePointer(
         child: LayoutBuilder(
           builder: (context, constraints) {
             final unit = math
@@ -124,6 +175,49 @@ class _CladeBackdropState extends State<CladeBackdrop>
                           gearUnitOverride: unit,
                         ),
                         size: Size(boxW, boxH),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    if (widget.kind == CladeBackdropKind.shanshui) {
+      // Confine the animated contour ridges to the bottom band instead of
+      // rasterizing a full-screen 60fps layer on every frame.
+      return IgnorePointer(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final fullH = constraints.maxHeight;
+            final bandH = math.min(fullH, fullH * 0.22 + 56.0);
+            return Align(
+              alignment: Alignment.bottomCenter,
+              child: SizedBox(
+                width: constraints.maxWidth,
+                height: bandH,
+                child: RepaintBoundary(
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge([_enterCtrl, _ambientCtrl]),
+                    builder: (context, _) {
+                      final enter = reduced
+                          ? 1.0
+                          : CladeMotion.editorial.transform(_enterCtrl.value);
+                      final ambient = reduced ? 0.0 : _ambientCtrl.value;
+                      return CustomPaint(
+                        painter: _BackdropPainter(
+                          kind: widget.kind,
+                          color: warm.backdropAccent
+                              .withValues(alpha: opacity * enter),
+                          canvasColor: warm.canvas,
+                          enter: enter,
+                          ambient: ambient,
+                          shanshuiFullHeightOverride: fullH,
+                        ),
+                        size: Size(constraints.maxWidth, bandH),
                       );
                     },
                   ),
@@ -170,6 +264,7 @@ class _BackdropPainter extends CustomPainter {
     required this.enter,
     required this.ambient,
     this.gearUnitOverride,
+    this.shanshuiFullHeightOverride,
   });
 
   final CladeBackdropKind kind;
@@ -178,6 +273,7 @@ class _BackdropPainter extends CustomPainter {
   final double enter;
   final double ambient;
   final double? gearUnitOverride;
+  final double? shanshuiFullHeightOverride;
 
   /// Unit-radius cached gear tooth paths (built once per tooth count) so
   /// 60fps rotation uses pure GPU matrix transform instead of trig loops.
@@ -312,7 +408,9 @@ class _BackdropPainter extends CustomPainter {
   }
 
   void _paintShanshui(Canvas canvas, Size size) {
-    final baseY = size.height;
+    final fullH = shanshuiFullHeightOverride ?? size.height;
+    final yOffset = fullH - size.height;
+    final baseY = fullH;
     final drift = ambient * 2 * math.pi;
 
     void drawRidge({
@@ -335,6 +433,7 @@ class _BackdropPainter extends CustomPainter {
         final x = size.width * (i / steps);
         final nx = i / steps;
         final y = baseY * yFactor -
+            yOffset -
             math.sin(nx * math.pi * freq + phase) * amp -
             math.cos(nx * math.pi * (freq * 0.6) + harmonicPhase) * (amp * 0.45);
         if (i == 0) {
@@ -443,6 +542,7 @@ class _BackdropPainter extends CustomPainter {
         oldDelegate.canvasColor != canvasColor ||
         oldDelegate.enter != enter ||
         oldDelegate.ambient != ambient ||
-        oldDelegate.gearUnitOverride != gearUnitOverride;
+        oldDelegate.gearUnitOverride != gearUnitOverride ||
+        oldDelegate.shanshuiFullHeightOverride != shanshuiFullHeightOverride;
   }
 }

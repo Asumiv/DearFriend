@@ -83,6 +83,8 @@ class MemoryView extends StatefulWidget {
 
 class _MemoryViewState extends State<MemoryView> {
   static const _allKey = '__all__';
+  static final DateFormat _dateFmt = DateFormat('yyyy-MM-dd');
+  static final DateFormat _rangeFmt = DateFormat('MM-dd HH:mm');
   final _uuid = const Uuid();
   String _selectedCategory = _allKey;
 
@@ -287,7 +289,12 @@ class _MemoryViewState extends State<MemoryView> {
       );
     }
 
-    final enabledCount = allMemories.where((m) => m.enabled).length;
+    var enabledCount = 0;
+    final categoryCounts = <String, int>{};
+    for (final m in allMemories) {
+      if (m.enabled) enabledCount++;
+      categoryCounts[m.category] = (categoryCounts[m.category] ?? 0) + 1;
+    }
     final filtered = _selectedCategory == _allKey
         ? allMemories
         : allMemories.where((m) => m.category == _selectedCategory).toList();
@@ -300,9 +307,14 @@ class _MemoryViewState extends State<MemoryView> {
         Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 820),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(24, 28, 24, 72),
-              children: [
+            child: CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(24, 28, 24, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
                 // Editorial header bar
                 Wrap(
                   spacing: 12,
@@ -532,9 +544,7 @@ class _MemoryViewState extends State<MemoryView> {
                       children: [_allKey, ...MemoryItem.categories].map((cat) {
                         final count = cat == _allKey
                             ? allMemories.length
-                            : allMemories
-                                .where((m) => m.category == cat)
-                                .length;
+                            : (categoryCounts[cat] ?? 0);
                         final active = _selectedCategory == cat;
                         final label = cat == _allKey
                             ? l10n.all
@@ -599,117 +609,155 @@ class _MemoryViewState extends State<MemoryView> {
                 ),
 
                 const SizedBox(height: 14),
-
+                      ],
+                    ),
+                  ),
+                ),
                 if (filtered.isEmpty)
-                  CladeEmptyState(
-                    icon: Icons.bookmark_border_rounded,
-                    title: allMemories.isEmpty
-                        ? l10n.noMemoriesTitle
-                        : l10n.noMemoriesInCategory(
-                            l10n.categoryDisplay(_selectedCategory),
-                          ),
-                    subtitle: l10n.noMemoriesSubtitle,
-                    action: OutlinedButton.icon(
-                      onPressed: () => _openMemoryDialog(),
-                      icon: const Icon(Icons.add_rounded, size: 16),
-                      label: Text(l10n.addFirstMemory),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 72),
+                    sliver: SliverToBoxAdapter(
+                      child: CladeEmptyState(
+                        icon: Icons.bookmark_border_rounded,
+                        title: allMemories.isEmpty
+                            ? l10n.noMemoriesTitle
+                            : l10n.noMemoriesInCategory(
+                                l10n.categoryDisplay(_selectedCategory),
+                              ),
+                        subtitle: l10n.noMemoriesSubtitle,
+                        action: OutlinedButton.icon(
+                          onPressed: () => _openMemoryDialog(),
+                          icon: const Icon(Icons.add_rounded, size: 16),
+                          label: Text(l10n.addFirstMemory),
+                        ),
+                      ),
                     ),
                   )
                 else
-                  CladeSetCard(
-                    children: filtered.map((mem) {
-                      return Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      CladePillBadge(
-                                        label: l10n.categoryDisplay(mem.category),
-                                        accent: mem.enabled,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        DateFormat('yyyy-MM-dd')
-                                            .format(mem.createdAt),
-                                        style: CladeFonts.mono(
-                                          context,
-                                          size: 11,
-                                          color: warm.mutedSoft,
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 72),
+                    sliver: SliverList.builder(
+                      itemCount: filtered.length,
+                      itemBuilder: (context, index) {
+                        final mem = filtered[index];
+                        final isFirst = index == 0;
+                        final isLast = index == filtered.length - 1;
+                        return Container(
+                          decoration: BoxDecoration(
+                            color: warm.surfaceCard,
+                            borderRadius: BorderRadius.vertical(
+                              top: isFirst
+                                  ? const Radius.circular(CladeRadius.card)
+                                  : Radius.zero,
+                              bottom: isLast
+                                  ? const Radius.circular(CladeRadius.card)
+                                  : Radius.zero,
+                            ),
+                            border: Border(
+                              top: isFirst
+                                  ? BorderSide(color: warm.hairline)
+                                  : BorderSide(color: warm.hairlineSoft),
+                              left: BorderSide(color: warm.hairline),
+                              right: BorderSide(color: warm.hairline),
+                              bottom: isLast
+                                  ? BorderSide(color: warm.hairline)
+                                  : BorderSide.none,
+                            ),
+                          ),
+                          padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        CladePillBadge(
+                                          label: l10n.categoryDisplay(
+                                            mem.category,
+                                          ),
+                                          accent: mem.enabled,
                                         ),
-                                      ),
-                                      if (!mem.enabled) ...[
                                         const SizedBox(width: 8),
                                         Text(
-                                          l10n.disabledBadge,
-                                          style: TextStyle(
+                                          _dateFmt.format(mem.createdAt),
+                                          style: CladeFonts.mono(
+                                            context,
+                                            size: 11,
                                             color: warm.mutedSoft,
-                                            fontSize: 11,
                                           ),
                                         ),
+                                        if (!mem.enabled) ...[
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            l10n.disabledBadge,
+                                            style: TextStyle(
+                                              color: warm.mutedSoft,
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                        ],
                                       ],
-                                    ],
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    mem.content,
-                                    style: TextStyle(
-                                      color: mem.enabled
-                                          ? warm.bodyStrong
-                                          : warm.mutedSoft,
-                                      decoration: mem.enabled
-                                          ? null
-                                          : TextDecoration.lineThrough,
-                                      fontSize: 14,
-                                      height: 1.55,
                                     ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 14),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                CladeSwitch(
-                                  value: mem.enabled,
-                                  onChanged: (_) =>
-                                      state.toggleMemoryEnabled(mem),
-                                ),
-                                const SizedBox(height: 10),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    CladeCircleButton(
-                                      icon: Icons.edit_outlined,
-                                      tooltip: l10n.edit,
-                                      size: 28,
-                                      iconSize: 14,
-                                      onTap: () =>
-                                          _openMemoryDialog(existing: mem),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    CladeCircleButton(
-                                      icon: Icons.delete_outline_rounded,
-                                      tooltip: l10n.delete,
-                                      size: 28,
-                                      iconSize: 14,
-                                      danger: true,
-                                      onTap: () => state.deleteMemory(mem.id),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      mem.content,
+                                      style: TextStyle(
+                                        color: mem.enabled
+                                            ? warm.bodyStrong
+                                            : warm.mutedSoft,
+                                        decoration: mem.enabled
+                                            ? null
+                                            : TextDecoration.lineThrough,
+                                        fontSize: 14,
+                                        height: 1.55,
+                                      ),
                                     ),
                                   ],
                                 ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      );
-                    }).toList(),
+                              ),
+                              const SizedBox(width: 14),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  CladeSwitch(
+                                    value: mem.enabled,
+                                    onChanged: (_) =>
+                                        state.toggleMemoryEnabled(mem),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      CladeCircleButton(
+                                        icon: Icons.edit_outlined,
+                                        tooltip: l10n.edit,
+                                        size: 28,
+                                        iconSize: 14,
+                                        onTap: () =>
+                                            _openMemoryDialog(existing: mem),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      CladeCircleButton(
+                                        icon: Icons.delete_outline_rounded,
+                                        tooltip: l10n.delete,
+                                        size: 28,
+                                        iconSize: 14,
+                                        danger: true,
+                                        onTap: () =>
+                                            state.deleteMemory(mem.id),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                   ),
               ],
             ),
@@ -724,7 +772,7 @@ class _MemoryViewState extends State<MemoryView> {
     final l10n = context.l10n;
     final chunks = state.contextSummaries;
     final usage = state.activeContextUsage;
-    final rangeFmt = DateFormat('MM-dd HH:mm');
+    final rangeFmt = _rangeFmt;
 
     return Container(
       padding: const EdgeInsets.all(18),

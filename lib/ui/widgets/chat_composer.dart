@@ -465,6 +465,8 @@ class _PendingImageThumbnail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
+    final cachePx =
+        (64 * MediaQuery.devicePixelRatioOf(context)).round().clamp(64, 256);
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -480,6 +482,8 @@ class _PendingImageThumbnail extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: Image.memory(
             bytes,
+            cacheWidth: cachePx,
+            cacheHeight: cachePx,
             fit: BoxFit.cover,
             errorBuilder: (_, _, _) => Center(
               child: Icon(

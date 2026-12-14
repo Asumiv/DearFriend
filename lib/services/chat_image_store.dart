@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -223,6 +224,8 @@ class ChatImageStore {
     return resolveFileSync(storedPath);
   }
 
+  static const int _isolateBase64ThresholdBytes = 32 * 1024;
+
   /// Encodes a stored image into an OpenAI-compatible `data:image/...;base64,...`
   /// URL. Returns `null` if the file is missing or unreadable.
   String? encodeAsDataUrlSync(String storedPath) {
@@ -233,6 +236,25 @@ class ChatImageStore {
       if (bytes.isEmpty) return null;
       final mime = detectMimeType(bytes, fileName: file.path) ?? 'image/jpeg';
       return 'data:$mime;base64,${base64Encode(bytes)}';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Asynchronous, non-blocking counterpart to [encodeAsDataUrlSync].
+  /// Offloads base64 encoding for larger images into a background isolate so
+  /// the UI thread never stalls when sending high-resolution photos.
+  Future<String?> encodeAsDataUrl(String storedPath) async {
+    final file = await resolveFile(storedPath);
+    if (file == null || !await file.exists()) return null;
+    try {
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) return null;
+      final mime = detectMimeType(bytes, fileName: file.path) ?? 'image/jpeg';
+      final encoded = bytes.length >= _isolateBase64ThresholdBytes
+          ? await Isolate.run(() => base64Encode(bytes))
+          : base64Encode(bytes);
+      return 'data:$mime;base64,$encoded';
     } catch (_) {
       return null;
     }

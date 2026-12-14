@@ -2496,25 +2496,41 @@ class _ChatMessageList extends StatefulWidget {
 
 class _ChatMessageListState extends State<_ChatMessageList> {
   static const _shortThreadShrinkWrapLimit = 20;
+  static const _autoFollowThresholdPx = 48.0;
 
   final _scrollController = ScrollController();
   late String _lastPersonaId;
   late int _lastMessageCount;
   String? _lastMessageId;
-  late String _lastStreamingContent;
   late bool _lastIsGenerating;
   late int _lastScrollSignal;
+
+  bool get _isNearBottom =>
+      !_scrollController.hasClients ||
+      _scrollController.offset <= _autoFollowThresholdPx;
 
   @override
   void initState() {
     super.initState();
     _syncSnapshots();
+    widget.state.streamingContentNotifier.addListener(_onStreamingContentChanged);
   }
 
   @override
   void dispose() {
+    widget.state.streamingContentNotifier.removeListener(
+      _onStreamingContentChanged,
+    );
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onStreamingContentChanged() {
+    if (!mounted) return;
+    if (widget.state.streamingContentNotifier.value.isNotEmpty &&
+        _isNearBottom) {
+      _scrollToLatest(animate: true);
+    }
   }
 
   void _syncSnapshots() {
@@ -2522,7 +2538,6 @@ class _ChatMessageListState extends State<_ChatMessageList> {
     _lastPersonaId = widget.persona.id;
     _lastMessageCount = messages.length;
     _lastMessageId = messages.isEmpty ? null : messages.last.id;
-    _lastStreamingContent = widget.state.streamingContent;
     _lastIsGenerating = widget.state.isGenerating;
     _lastScrollSignal = widget.scrollToLatestSignal;
   }
@@ -2546,6 +2561,14 @@ class _ChatMessageListState extends State<_ChatMessageList> {
   @override
   void didUpdateWidget(covariant _ChatMessageList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.state, widget.state)) {
+      oldWidget.state.streamingContentNotifier.removeListener(
+        _onStreamingContentChanged,
+      );
+      widget.state.streamingContentNotifier.addListener(
+        _onStreamingContentChanged,
+      );
+    }
     final state = widget.state;
     final messages = state.messages;
     final lastMsgId = messages.isEmpty ? null : messages.last.id;
@@ -2554,14 +2577,15 @@ class _ChatMessageListState extends State<_ChatMessageList> {
     final signalChanged = widget.scrollToLatestSignal != _lastScrollSignal;
     final newMessageArrived = messages.length > _lastMessageCount ||
         (lastMsgId != null && lastMsgId != _lastMessageId);
-    final streamingUpdated = state.streamingContent != _lastStreamingContent ||
-        (state.isGenerating && !_lastIsGenerating);
+    final startedGenerating = state.isGenerating && !_lastIsGenerating;
 
     _syncSnapshots();
 
     if (personaChanged) {
       _scrollToLatest(animate: false);
-    } else if (signalChanged || newMessageArrived || streamingUpdated) {
+    } else if (signalChanged ||
+        newMessageArrived ||
+        (startedGenerating && _isNearBottom)) {
       _scrollToLatest(animate: true);
     }
   }
@@ -2588,27 +2612,32 @@ class _ChatMessageListState extends State<_ChatMessageList> {
           itemCount: totalCount,
           itemBuilder: (ctx, reverseIndex) {
             if (hasGeneratingTail && reverseIndex == 0) {
-              if (state.streamingContent.isNotEmpty) {
-                return MessageBubble(
-                  message: ChatMessage(
-                    id: 'streaming',
-                    personaId: persona.id,
-                    role: MessageRole.assistant,
-                    content: state.streamingContent,
-                    createdAt: DateTime.now(),
-                  ),
-                  persona: persona,
-                  showAssistantHeader: messages.isEmpty ||
-                      messages.last.role != MessageRole.assistant,
-                );
-              }
-              return Align(
-                alignment: Alignment.centerLeft,
-                child: TypingIndicator(
-                  name: persona.name,
-                  showSkip: state.isPacingBubbles,
-                  onSkip: state.skipPacing,
-                ),
+              return ValueListenableBuilder<String>(
+                valueListenable: state.streamingContentNotifier,
+                builder: (context, streamingText, _) {
+                  if (streamingText.isNotEmpty) {
+                    return MessageBubble(
+                      message: ChatMessage(
+                        id: 'streaming',
+                        personaId: persona.id,
+                        role: MessageRole.assistant,
+                        content: streamingText,
+                        createdAt: DateTime.now(),
+                      ),
+                      persona: persona,
+                      showAssistantHeader: messages.isEmpty ||
+                          messages.last.role != MessageRole.assistant,
+                    );
+                  }
+                  return Align(
+                    alignment: Alignment.centerLeft,
+                    child: TypingIndicator(
+                      name: persona.name,
+                      showSkip: state.isPacingBubbles,
+                      onSkip: state.skipPacing,
+                    ),
+                  );
+                },
               );
             }
 

@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 7;
+  static const _dbVersion = 8;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -57,6 +57,14 @@ class DatabaseHelper {
       version: _dbVersion,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
+        if (dbPath != inMemoryDatabasePath) {
+          try {
+            await db.rawQuery('PRAGMA journal_mode = WAL');
+            await db.execute('PRAGMA synchronous = NORMAL');
+          } catch (_) {
+            // Fall back to default journal mode if platform/filesystem rejects WAL.
+          }
+        }
       },
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
@@ -135,6 +143,12 @@ class DatabaseHelper {
     await db.execute('''
       CREATE INDEX idx_messages_persona_time
       ON messages(persona_id, created_at)
+    ''');
+
+    await db.execute('''
+      CREATE INDEX idx_messages_persona_group
+      ON messages(persona_id, group_id)
+      WHERE group_id IS NOT NULL
     ''');
 
     await db.execute('''
@@ -263,6 +277,13 @@ class DatabaseHelper {
         'UPDATE context_summaries SET updated_at = created_at WHERE updated_at = 0',
       );
       await _createSyncTombstonesTable(db);
+    }
+    if (oldVersion < 8) {
+      await db.execute('''
+        CREATE INDEX IF NOT EXISTS idx_messages_persona_group
+        ON messages(persona_id, group_id)
+        WHERE group_id IS NOT NULL
+      ''');
     }
   }
 

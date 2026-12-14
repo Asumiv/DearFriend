@@ -103,6 +103,8 @@ class _SettingsViewState extends State<SettingsView> {
 
   final ValueNotifier<_SettingsSection> _activeSection =
       ValueNotifier<_SettingsSection>(_SettingsSection.providers);
+  final ValueNotifier<int?> _debounceDraftMs = ValueNotifier<int?>(null);
+  final ValueNotifier<int?> _autoMemoryDraftInterval = ValueNotifier<int?>(null);
   bool _isWideLayout = false;
   double _lastScrollSamplePx = -1000;
   int _programmaticScrollSeq = 0;
@@ -119,6 +121,8 @@ class _SettingsViewState extends State<SettingsView> {
     _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
     _activeSection.dispose();
+    _debounceDraftMs.dispose();
+    _autoMemoryDraftInterval.dispose();
     super.dispose();
   }
 
@@ -823,8 +827,37 @@ class _SettingsViewState extends State<SettingsView> {
                             Padding(
                               padding:
                                   const EdgeInsets.fromLTRB(18, 12, 18, 14),
-                              child: isCompact
-                                  ? Column(
+                              child: ValueListenableBuilder<int?>(
+                                valueListenable: _debounceDraftMs,
+                                builder: (context, draftMs, _) {
+                                  final effectiveMs =
+                                      (draftMs ?? state.messageDebounceMs)
+                                          .clamp(
+                                            AppState.minMessageDebounceMs,
+                                            AppState.maxMessageDebounceMs,
+                                          );
+                                  final slider = Slider(
+                                    value: effectiveMs.toDouble(),
+                                    min: AppState.minMessageDebounceMs
+                                        .toDouble(),
+                                    max: AppState.maxMessageDebounceMs
+                                        .toDouble(),
+                                    divisions: 11,
+                                    onChanged: (val) =>
+                                        _debounceDraftMs.value =
+                                            (val / 500).round() * 500,
+                                    onChangeEnd: (val) {
+                                      final snapped =
+                                          (val / 500).round() * 500;
+                                      _debounceDraftMs.value = null;
+                                      state.setMessageDebounceSettings(
+                                        enabled: true,
+                                        delayMs: snapped,
+                                      );
+                                    },
+                                  );
+                                  if (isCompact) {
+                                    return Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
@@ -841,74 +874,40 @@ class _SettingsViewState extends State<SettingsView> {
                                             const Spacer(),
                                             CladeMonoTag(
                                               label: l10n.debounceDelayValue(
-                                                state.messageDebounceMs,
+                                                effectiveMs,
                                               ),
                                               highlight: true,
                                             ),
                                           ],
                                         ),
                                         const SizedBox(height: 6),
-                                        Slider(
-                                          value: state.messageDebounceMs
-                                              .clamp(
-                                                AppState.minMessageDebounceMs,
-                                                AppState.maxMessageDebounceMs,
-                                              )
-                                              .toDouble(),
-                                          min: AppState.minMessageDebounceMs
-                                              .toDouble(),
-                                          max: AppState.maxMessageDebounceMs
-                                              .toDouble(),
-                                          divisions: 11,
-                                          onChanged: (val) =>
-                                              state.setMessageDebounceSettings(
-                                            enabled: true,
-                                            delayMs: (val / 500).round() * 500,
-                                          ),
-                                        ),
+                                        slider,
                                       ],
-                                    )
-                                  : Row(
-                                      children: [
-                                        Text(
-                                          l10n.debounceDelayLabel,
-                                          style: TextStyle(
-                                            color: warm.ink,
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w500,
-                                          ),
+                                    );
+                                  }
+                                  return Row(
+                                    children: [
+                                      Text(
+                                        l10n.debounceDelayLabel,
+                                        style: TextStyle(
+                                          color: warm.ink,
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w500,
                                         ),
-                                        const SizedBox(width: 10),
-                                        CladeMonoTag(
-                                          label: l10n.debounceDelayValue(
-                                            state.messageDebounceMs,
-                                          ),
-                                          highlight: true,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      CladeMonoTag(
+                                        label: l10n.debounceDelayValue(
+                                          effectiveMs,
                                         ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Slider(
-                                            value: state.messageDebounceMs
-                                                .clamp(
-                                                  AppState.minMessageDebounceMs,
-                                                  AppState.maxMessageDebounceMs,
-                                                )
-                                                .toDouble(),
-                                            min: AppState.minMessageDebounceMs
-                                                .toDouble(),
-                                            max: AppState.maxMessageDebounceMs
-                                                .toDouble(),
-                                            divisions: 11,
-                                            onChanged: (val) => state
-                                                .setMessageDebounceSettings(
-                                              enabled: true,
-                                              delayMs:
-                                                  (val / 500).round() * 500,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                        highlight: true,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(child: slider),
+                                    ],
+                                  );
+                                },
+                              ),
                             ),
                         ],
                       ),
@@ -1028,8 +1027,31 @@ class _SettingsViewState extends State<SettingsView> {
                             Padding(
                               padding:
                                   const EdgeInsets.fromLTRB(18, 12, 18, 14),
-                              child: isCompact
-                                  ? Column(
+                              child: ValueListenableBuilder<int?>(
+                                valueListenable: _autoMemoryDraftInterval,
+                                builder: (context, draftInterval, _) {
+                                  final effectiveInterval =
+                                      (draftInterval ?? state.autoMemoryInterval)
+                                          .clamp(2, 30);
+                                  final slider = Slider(
+                                    value: effectiveInterval.toDouble(),
+                                    min: 2,
+                                    max: 30,
+                                    divisions: 28,
+                                    onChanged: (val) =>
+                                        _autoMemoryDraftInterval.value =
+                                            val.round(),
+                                    onChangeEnd: (val) {
+                                      final rounded = val.round();
+                                      _autoMemoryDraftInterval.value = null;
+                                      state.setAutoMemorySettings(
+                                        enabled: true,
+                                        interval: rounded,
+                                      );
+                                    },
+                                  );
+                                  if (isCompact) {
+                                    return Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
@@ -1046,63 +1068,40 @@ class _SettingsViewState extends State<SettingsView> {
                                             const Spacer(),
                                             CladeMonoTag(
                                               label: l10n.everyNTurns(
-                                                state.autoMemoryInterval,
+                                                effectiveInterval,
                                               ),
                                               highlight: true,
                                             ),
                                           ],
                                         ),
                                         const SizedBox(height: 6),
-                                        Slider(
-                                          value: state.autoMemoryInterval
-                                              .clamp(2, 30)
-                                              .toDouble(),
-                                          min: 2,
-                                          max: 30,
-                                          divisions: 28,
-                                          onChanged: (val) =>
-                                              state.setAutoMemorySettings(
-                                            enabled: true,
-                                            interval: val.round(),
-                                          ),
-                                        ),
+                                        slider,
                                       ],
-                                    )
-                                  : Row(
-                                      children: [
-                                        Text(
-                                          l10n.triggerInterval,
-                                          style: TextStyle(
-                                            color: warm.ink,
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w500,
-                                          ),
+                                    );
+                                  }
+                                  return Row(
+                                    children: [
+                                      Text(
+                                        l10n.triggerInterval,
+                                        style: TextStyle(
+                                          color: warm.ink,
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w500,
                                         ),
-                                        const SizedBox(width: 10),
-                                        CladeMonoTag(
-                                          label: l10n.everyNTurns(
-                                            state.autoMemoryInterval,
-                                          ),
-                                          highlight: true,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      CladeMonoTag(
+                                        label: l10n.everyNTurns(
+                                          effectiveInterval,
                                         ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Slider(
-                                            value: state.autoMemoryInterval
-                                                .clamp(2, 30)
-                                                .toDouble(),
-                                            min: 2,
-                                            max: 30,
-                                            divisions: 28,
-                                            onChanged: (val) =>
-                                                state.setAutoMemorySettings(
-                                              enabled: true,
-                                              interval: val.round(),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                        highlight: true,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(child: slider),
+                                    ],
+                                  );
+                                },
+                              ),
                             ),
                           CladeSetRow(
                             title: l10n.autoCompressTitle,
