@@ -6,6 +6,7 @@ import '../models/api_provider.dart';
 import '../models/backup_bundle.dart';
 import '../models/chat_message.dart';
 import '../models/context_summary_chunk.dart';
+import '../models/im_channel_binding.dart';
 import '../models/memory_item.dart';
 import '../models/persona.dart';
 import 'secret_store.dart';
@@ -44,6 +45,9 @@ class LocalStore {
 
   static String _providerSecretKey(String providerId) =>
       'dearfriend_api_key_$providerId';
+
+  static String _imChannelSecretKey(String channelId) =>
+      'dearfriend_im_secret_$channelId';
 
   Future<Database> get _db => _dbHelper.database;
 
@@ -274,7 +278,76 @@ class LocalStore {
 
   Future<void> deletePersona(String id) async {
     final db = await _db;
+    final channelRows = await db.query(
+      'im_channels',
+      columns: ['id'],
+      where: 'persona_id = ?',
+      whereArgs: [id],
+    );
     await db.delete('personas', where: 'id = ?', whereArgs: [id]);
+    for (final row in channelRows) {
+      await _secretStore.delete(_imChannelSecretKey(row['id'] as String));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // External IM Channels (secrets isolated in platform SecretStore)
+  // ---------------------------------------------------------------------------
+  Future<List<ImChannelBinding>> getImChannels() async {
+    final db = await _db;
+    final rows = await db.query('im_channels', orderBy: 'created_at ASC');
+    final result = <ImChannelBinding>[];
+    for (final row in rows) {
+      final id = row['id'] as String;
+      final secret = await _secretStore.read(_imChannelSecretKey(id)) ?? '';
+      result.add(ImChannelBinding.fromDbMap(row, secret: secret));
+    }
+    return result;
+  }
+
+  Future<List<ImChannelBinding>> getImChannelsForPersona(
+    String personaId,
+  ) async {
+    final db = await _db;
+    final rows = await db.query(
+      'im_channels',
+      where: 'persona_id = ?',
+      whereArgs: [personaId],
+      orderBy: 'created_at ASC',
+    );
+    final result = <ImChannelBinding>[];
+    for (final row in rows) {
+      final id = row['id'] as String;
+      final secret = await _secretStore.read(_imChannelSecretKey(id)) ?? '';
+      result.add(ImChannelBinding.fromDbMap(row, secret: secret));
+    }
+    return result;
+  }
+
+  Future<void> upsertImChannel(ImChannelBinding binding) async {
+    final db = await _db;
+    final secretKey = _imChannelSecretKey(binding.id);
+    if (binding.secret.trim().isEmpty) {
+      await _secretStore.delete(secretKey);
+    } else {
+      await _secretStore.write(secretKey, binding.secret.trim());
+    }
+    final map = binding.toDbMap();
+    final updated = await db.update(
+      'im_channels',
+      map,
+      where: 'id = ?',
+      whereArgs: [binding.id],
+    );
+    if (updated == 0) {
+      await db.insert('im_channels', map);
+    }
+  }
+
+  Future<void> deleteImChannel(String id) async {
+    final db = await _db;
+    await db.delete('im_channels', where: 'id = ?', whereArgs: [id]);
+    await _secretStore.delete(_imChannelSecretKey(id));
   }
 
   // ---------------------------------------------------------------------------
@@ -488,15 +561,20 @@ class LocalStore {
   }) async {
     final db = await _db;
     List<String> providerIdsToClean = const [];
-    if (mode == ImportMode.replace &&
-        importProviders &&
-        bundle.providers.isNotEmpty) {
-      final existing = await db.query('api_providers', columns: ['id']);
-      providerIdsToClean = existing.map((e) => e['id'] as String).toList();
+    List<String> channelIdsToClean = const [];
+    if (mode == ImportMode.replace) {
+      final existingChannels = await db.query('im_channels', columns: ['id']);
+      channelIdsToClean =
+          existingChannels.map((e) => e['id'] as String).toList();
+      if (importProviders && bundle.providers.isNotEmpty) {
+        final existing = await db.query('api_providers', columns: ['id']);
+        providerIdsToClean = existing.map((e) => e['id'] as String).toList();
+      }
     }
 
     await db.transaction((txn) async {
       if (mode == ImportMode.replace) {
+        await txn.delete('im_channels');
         await txn.delete('context_summaries');
         await txn.delete('messages');
         await txn.delete('memories');
@@ -582,6 +660,10 @@ class LocalStore {
           await _secretStore.write(key, provider.apiKey.trim());
         }
       }
+    }
+
+    for (final channelId in channelIdsToClean) {
+      await _secretStore.delete(_imChannelSecretKey(channelId));
     }
 
     return ImportResult(

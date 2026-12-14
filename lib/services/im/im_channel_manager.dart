@@ -1,0 +1,264 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../../data/models/im_channel_binding.dart';
+import 'im_channel_adapter.dart';
+import 'onebot_v11_adapter.dart';
+import 'qq_official_bot_adapter.dart';
+
+typedef ImAdapterFactory = ImChannelAdapter Function(ImChannelBinding binding);
+
+typedef ImInboundHandler = Future<void> Function(
+  ImChannelBinding binding,
+  ImChannelAdapter adapter,
+  ImInboundMessage message,
+);
+
+typedef ImDelayFn = Future<void> Function(Duration duration);
+
+/// Manages lifecycle, status tracking, and per-persona serialized message
+/// dispatch across all configured external IM channels.
+class ImChannelManager {
+  ImChannelManager({
+    ImAdapterFactory? adapterFactory,
+    ImDelayFn? delayFn,
+    this.onInboundMessage,
+    this.onStatusChanged,
+  })  : _adapterFactory = adapterFactory ?? _defaultAdapterFactory,
+        _delayFn = delayFn ?? Future<void>.delayed;
+
+  final ImAdapterFactory _adapterFactory;
+  final ImDelayFn _delayFn;
+  ImInboundHandler? onInboundMessage;
+  VoidCallback? onStatusChanged;
+
+  final Map<String, _ManagedAdapter> _active = {};
+  final Map<String, ImChannelRuntimeStatus> _statuses = {};
+  final Map<String, Future<void>> _personaQueues = {};
+  final Map<String, DateTime> _lastOutboundAt = {};
+
+  bool _disposed = false;
+
+  static ImChannelAdapter _defaultAdapterFactory(ImChannelBinding binding) {
+    return switch (binding.type) {
+      ImChannelType.qqOfficial => QqOfficialBotAdapter(binding),
+      ImChannelType.oneBotV11 => OneBotV11Adapter(binding),
+    };
+  }
+
+  Map<String, ImChannelRuntimeStatus> get statuses =>
+      Map.unmodifiable(_statuses);
+
+  ImChannelRuntimeStatus statusFor(String channelId) {
+    return _statuses[channelId] ?? ImChannelRuntimeStatus(channelId: channelId);
+  }
+
+  int get onlineCount => _statuses.values.where((s) => s.isOnline).length;
+
+  bool hasOnlineChannelForPersona(
+    String personaId,
+    List<ImChannelBinding> bindings,
+  ) {
+    for (final b in bindings) {
+      if (b.personaId == personaId && b.enabled && statusFor(b.id).isOnline) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Synchronizes live adapters against the persisted list of [bindings].
+  /// Only restarts an adapter when its connection configuration actually changes.
+  Future<void> syncBindings(List<ImChannelBinding> bindings) async {
+    if (_disposed) return;
+
+    final nextById = {for (final b in bindings) b.id: b};
+
+    // 1. Stop adapters that were removed, disabled, or reconfigured.
+    final toStop = <String>[];
+    for (final entry in _active.entries) {
+      final id = entry.key;
+      final next = nextById[id];
+      if (next == null ||
+          !next.enabled ||
+          _configFingerprint(next) != entry.value.fingerprint) {
+        toStop.add(id);
+      }
+    }
+
+    for (final id in toStop) {
+      final managed = _active.remove(id);
+      if (managed != null) {
+        await managed.dispose();
+      }
+      if (!nextById.containsKey(id)) {
+        _statuses.remove(id);
+        _lastOutboundAt.remove(id);
+      } else if (!(nextById[id]!.enabled)) {
+        _statuses[id] = ImChannelRuntimeStatus(
+          channelId: id,
+          lastSeenSenderId: _statuses[id]?.lastSeenSenderId,
+          lastActiveAt: _statuses[id]?.lastActiveAt,
+        );
+      }
+    }
+
+    // 2. Clean stale statuses for deleted channels and ensure disabled channels
+    // have a default disconnected status.
+    _statuses.removeWhere((id, _) => !nextById.containsKey(id));
+    for (final binding in bindings) {
+      _statuses.putIfAbsent(
+        binding.id,
+        () => ImChannelRuntimeStatus(channelId: binding.id),
+      );
+    }
+
+    // 3. Start newly enabled or updated bindings.
+    for (final binding in bindings) {
+      if (!binding.enabled) continue;
+      if (_active.containsKey(binding.id)) continue;
+
+      final adapter = _adapterFactory(binding);
+      final fingerprint = _configFingerprint(binding);
+
+      late final StreamSubscription<ImChannelRuntimeStatus> statusSub;
+      late final StreamSubscription<ImInboundMessage> inboundSub;
+
+      statusSub = adapter.statusStream.listen((status) {
+        if (_disposed) return;
+        _statuses[binding.id] = status;
+        onStatusChanged?.call();
+      });
+
+      inboundSub = adapter.inboundMessages.listen((msg) {
+        if (_disposed) return;
+        _enqueueInbound(binding, adapter, msg);
+      });
+
+      _active[binding.id] = _ManagedAdapter(
+        binding: binding,
+        adapter: adapter,
+        fingerprint: fingerprint,
+        statusSub: statusSub,
+        inboundSub: inboundSub,
+      );
+      _statuses[binding.id] = adapter.currentStatus;
+      unawaited(adapter.connect());
+    }
+
+    onStatusChanged?.call();
+  }
+
+  void _enqueueInbound(
+    ImChannelBinding binding,
+    ImChannelAdapter adapter,
+    ImInboundMessage message,
+  ) {
+    final handler = onInboundMessage;
+    if (handler == null || _disposed) return;
+
+    final prev = _personaQueues[binding.personaId] ?? Future<void>.value();
+    final next = prev.then((_) async {
+      if (_disposed) return;
+      try {
+        await handler(binding, adapter, message);
+      } catch (_) {
+        // Handler errors are surfaced cleanly inside AppState / status.
+      }
+    });
+    _personaQueues[binding.personaId] = next;
+  }
+
+  /// Sends a single text segment through [adapter] while respecting the
+  /// channel's anti-risk minimum cooldown interval.
+  Future<void> sendThrottledSegment({
+    required ImChannelBinding binding,
+    required ImChannelAdapter adapter,
+    required ImReplyTarget target,
+    required String text,
+    required int sequence,
+    Duration plannedDelay = Duration.zero,
+  }) async {
+    if (_disposed) return;
+
+    var waitMs = plannedDelay.inMilliseconds;
+    final lastSent = _lastOutboundAt[binding.id];
+    if (lastSent != null) {
+      final elapsedMs = DateTime.now().difference(lastSent).inMilliseconds;
+      final neededCooldown = binding.minReplyIntervalMs - elapsedMs;
+      if (neededCooldown > waitMs) {
+        waitMs = neededCooldown;
+      }
+    }
+
+    if (waitMs > 0) {
+      await _delayFn(Duration(milliseconds: waitMs));
+    }
+    if (_disposed) return;
+
+    await adapter.sendText(target, text, sequence: sequence);
+    _lastOutboundAt[binding.id] = DateTime.now();
+  }
+
+  /// Runs a one-shot connection check without disturbing active adapters.
+  Future<ImConnectionTestResult> testConnection(ImChannelBinding binding) async {
+    final adapter = _adapterFactory(binding);
+    try {
+      return await adapter.testConnection();
+    } finally {
+      await adapter.dispose();
+    }
+  }
+
+  String _configFingerprint(ImChannelBinding b) {
+    return [
+      b.personaId,
+      b.type.storageKey,
+      b.enabled,
+      b.appId.trim(),
+      b.normalizedEndpointUrl,
+      b.secret.trim(),
+      b.allowedSenderIdsRaw.trim(),
+      b.sandbox,
+      b.allowGroupAt,
+      b.pacingMode.storageKey,
+      b.minReplyIntervalMs,
+    ].join('|');
+  }
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    final managedList = List.of(_active.values);
+    _active.clear();
+    for (final m in managedList) {
+      await m.dispose();
+    }
+    _statuses.clear();
+    _personaQueues.clear();
+    _lastOutboundAt.clear();
+  }
+}
+
+class _ManagedAdapter {
+  _ManagedAdapter({
+    required this.binding,
+    required this.adapter,
+    required this.fingerprint,
+    required this.statusSub,
+    required this.inboundSub,
+  });
+
+  final ImChannelBinding binding;
+  final ImChannelAdapter adapter;
+  final String fingerprint;
+  final StreamSubscription<ImChannelRuntimeStatus> statusSub;
+  final StreamSubscription<ImInboundMessage> inboundSub;
+
+  Future<void> dispose() async {
+    await statusSub.cancel();
+    await inboundSub.cancel();
+    await adapter.dispose();
+  }
+}

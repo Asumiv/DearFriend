@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 2;
+  static const _dbVersion = 3;
 
   Database? _database;
 
@@ -103,6 +103,7 @@ class DatabaseHelper {
         created_at INTEGER NOT NULL,
         group_id TEXT,
         is_error INTEGER NOT NULL DEFAULT 0,
+        source TEXT,
         FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
       )
     ''');
@@ -130,6 +131,7 @@ class DatabaseHelper {
     ''');
 
     await _createContextSummariesTable(db);
+    await _createImChannelsTable(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -154,6 +156,37 @@ class DatabaseHelper {
       );
       await _createContextSummariesTable(db);
     }
+    if (oldVersion < 3) {
+      await _addColumnIfMissing(db, 'messages', 'source', 'TEXT');
+      await _createImChannelsTable(db);
+    }
+  }
+
+  Future<void> _createImChannelsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS im_channels (
+        id TEXT PRIMARY KEY,
+        persona_id TEXT NOT NULL,
+        channel_type TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 0,
+        app_id TEXT NOT NULL DEFAULT '',
+        endpoint_url TEXT NOT NULL DEFAULT '',
+        allowed_sender_ids TEXT NOT NULL DEFAULT '',
+        sandbox INTEGER NOT NULL DEFAULT 0,
+        allow_group_at INTEGER NOT NULL DEFAULT 0,
+        pacing_mode TEXT NOT NULL DEFAULT 'follow_persona',
+        min_reply_interval_ms INTEGER NOT NULL DEFAULT 1500,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
+      )
+    ''');
+
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_im_channels_persona
+      ON im_channels(persona_id, created_at)
+    ''');
   }
 
   Future<void> _createContextSummariesTable(Database db) async {

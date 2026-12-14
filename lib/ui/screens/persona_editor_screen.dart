@@ -10,6 +10,7 @@ import '../../data/models/persona.dart';
 import '../../services/desktop_window_service.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
+import '../widgets/im_channel_widgets.dart';
 import '../widgets/persona_avatar.dart';
 
 class PersonaEditorScreen extends StatefulWidget {
@@ -190,9 +191,13 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
   Widget build(BuildContext context) {
     final warm = context.warm;
     final l10n = context.l10n;
-    final providers = context.watch<AppState>().providers;
+    final state = context.watch<AppState>();
+    final providers = state.providers;
     final validProviderId =
         providers.any((p) => p.id == _providerId) ? _providerId : null;
+    final boundChannels = _isEditing
+        ? state.imChannelsForPersona(widget.existing!.id)
+        : const [];
 
     return Scaffold(
       backgroundColor: warm.canvas,
@@ -552,6 +557,145 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                 ),
                               ],
                             ),
+
+                            const SizedBox(height: 22),
+
+                            // 4. External IM Channels (QQ Official / OneBot v11)
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    l10n.personaImChannelsSection,
+                                    style: CladeFonts.serif(context, size: 19),
+                                  ),
+                                ),
+                                if (_isEditing)
+                                  OutlinedButton.icon(
+                                    onPressed: () => showImChannelEditorModal(
+                                      context,
+                                      lockedPersonaId: widget.existing!.id,
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 7,
+                                      ),
+                                      minimumSize: const Size(0, 32),
+                                    ),
+                                    icon: const Icon(Icons.add_rounded, size: 15),
+                                    label: Text(l10n.personaBindImChannel),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            if (!_isEditing)
+                              CladeSetCard(
+                                padding: const EdgeInsets.all(16),
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        Icons.hub_outlined,
+                                        size: 18,
+                                        color: warm.mutedSoft,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          l10n.personaImSaveFirstHint,
+                                          style: TextStyle(
+                                            color: warm.muted,
+                                            fontSize: 13,
+                                            height: 1.45,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              )
+                            else if (boundChannels.isEmpty)
+                              CladeSetCard(
+                                children: [
+                                  CladeSetRow(
+                                    leading: Icon(
+                                      Icons.hub_outlined,
+                                      size: 18,
+                                      color: warm.mutedSoft,
+                                    ),
+                                    title: l10n.personaImChannelsEmpty,
+                                    subtitle: l10n.imChannelsSectionSub,
+                                    onTap: () => showImChannelEditorModal(
+                                      context,
+                                      lockedPersonaId: widget.existing!.id,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              CladeSetCard(
+                                children: boundChannels.map((channel) {
+                                  final st = state.imChannelStatus(channel.id);
+                                  final statusCol =
+                                      imStatusColor(warm, channel, st);
+                                  final statusText =
+                                      imStatusLabel(l10n, channel, st);
+                                  final label =
+                                      channel.displayName.trim().isNotEmpty
+                                          ? channel.displayName.trim()
+                                          : imChannelTypeShortLabel(
+                                              l10n,
+                                              channel.type,
+                                            );
+                                  final detail = st.accountLabel != null &&
+                                          st.accountLabel!.isNotEmpty &&
+                                          st.isOnline
+                                      ? '${imChannelTypeShortLabel(l10n, channel.type)} · $statusText · ${st.accountLabel}'
+                                      : '${imChannelTypeShortLabel(l10n, channel.type)} · $statusText';
+                                  return CladeSetRow(
+                                    leading: Container(
+                                      width: 9,
+                                      height: 9,
+                                      decoration: BoxDecoration(
+                                        color: statusCol,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    title: label,
+                                    subtitle: detail,
+                                    onTap: () => showImChannelEditorModal(
+                                      context,
+                                      existing: channel,
+                                      lockedPersonaId: widget.existing!.id,
+                                    ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        CladeSwitch(
+                                          value: channel.enabled,
+                                          onChanged: (v) =>
+                                              state.toggleImChannelEnabled(
+                                            channel.id,
+                                            v,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        CladeCircleButton(
+                                          icon: Icons.delete_outline_rounded,
+                                          tooltip: l10n.delete,
+                                          size: 28,
+                                          iconSize: 14,
+                                          danger: true,
+                                          onTap: () => confirmDeleteImChannel(
+                                            context,
+                                            channel,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
                           ],
                         ),
                       ),

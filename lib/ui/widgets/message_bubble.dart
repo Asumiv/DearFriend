@@ -183,6 +183,11 @@ class _MessageBubbleState extends State<MessageBubble> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
+          if (widget.message.isFromExternalIm)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: _MessageSourceChip(label: context.l10n.imSourceBadgeQq),
+            ),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
             child: Container(
@@ -249,6 +254,10 @@ class _MessageBubbleState extends State<MessageBubble> {
                       color: warm.mutedSoft,
                     ),
                   ),
+                  if (widget.message.isFromExternalIm) ...[
+                    const SizedBox(width: 6),
+                    _MessageSourceChip(label: context.l10n.imSourceBadgeQq),
+                  ],
                 ],
               ),
             ),
@@ -327,6 +336,10 @@ class _MessageBubbleState extends State<MessageBubble> {
             mainAxisAlignment:
                 alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
             children: [
+              if (widget.message.isFromExternalIm) ...[
+                _MessageSourceChip(label: context.l10n.imSourceBadgeQq),
+                const SizedBox(width: 6),
+              ],
               Text(
                 DateFormat('HH:mm').format(widget.message.createdAt),
                 style: CladeFonts.mono(
@@ -453,6 +466,34 @@ class _TinyActionButtonState extends State<_TinyActionButton> {
                   : (widget.color?.withValues(alpha: 0.78) ?? warm.mutedSoft),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageSourceChip extends StatelessWidget {
+  const _MessageSourceChip({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: warm.surfaceCard,
+        borderRadius: BorderRadius.circular(CladeRadius.tag),
+        border: Border.all(color: warm.hairline),
+      ),
+      child: Text(
+        label,
+        style: CladeFonts.mono(
+          context,
+          size: 9.5,
+          color: warm.muted,
+          weight: FontWeight.w600,
         ),
       ),
     );

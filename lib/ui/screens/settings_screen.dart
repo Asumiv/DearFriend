@@ -11,12 +11,14 @@ import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/api_provider.dart';
 import '../../data/models/backup_bundle.dart';
+import '../../data/models/persona.dart';
 import '../../data/repositories/local_store.dart';
 import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
 import '../widgets/about_section.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
+import '../widgets/im_channel_widgets.dart';
 
 /// Standalone route wrapper around [SettingsView].
 class SettingsScreen extends StatelessWidget {
@@ -71,6 +73,7 @@ class SettingsScreen extends StatelessWidget {
 
 enum _SettingsSection {
   providers,
+  imChannels,
   appearance,
   language,
   window,
@@ -92,6 +95,7 @@ class _SettingsViewState extends State<SettingsView> {
   final _viewportKey = GlobalKey();
   final _sectionKeys = {
     _SettingsSection.providers: GlobalKey(),
+    _SettingsSection.imChannels: GlobalKey(),
     _SettingsSection.appearance: GlobalKey(),
     _SettingsSection.language: GlobalKey(),
     _SettingsSection.window: GlobalKey(),
@@ -450,6 +454,15 @@ class _SettingsViewState extends State<SettingsView> {
                       onTap: () => _jumpToSection(_SettingsSection.providers),
                     ),
                     _SettingsNavItem(
+                      icon: Icons.hub_outlined,
+                      label: l10n.settingsNavImChannels,
+                      badge: state.imChannels.isEmpty
+                          ? '0'
+                          : '${state.onlineImChannelsCount}/${state.imChannels.length}',
+                      active: _activeSection == _SettingsSection.imChannels,
+                      onTap: () => _jumpToSection(_SettingsSection.imChannels),
+                    ),
+                    _SettingsNavItem(
                       icon: Icons.palette_outlined,
                       label: l10n.settingsNavAppearance,
                       active: _activeSection == _SettingsSection.appearance,
@@ -582,6 +595,87 @@ class _SettingsViewState extends State<SettingsView> {
                                     subtitle: l10n.addProviderCardSub,
                                     minHeight: 138,
                                     onTap: () => _openProviderEditor(),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+
+                      const SizedBox(height: 32),
+
+                      // 1.5 External IM Channels (QQ Official / OneBot v11)
+                      _SectionHeader(
+                        key: _sectionKeys[_SettingsSection.imChannels],
+                        title: l10n.imChannelsSectionTitle,
+                        subtitle: l10n.imChannelsSectionSub,
+                        trailing: FilledButton.icon(
+                          onPressed: state.personas.isEmpty
+                              ? null
+                              : () => showImChannelEditorModal(context),
+                          icon: const Icon(Icons.add_rounded, size: 17),
+                          label: Text(l10n.addImChannel),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (state.imChannels.isEmpty)
+                        CladeEmptyState(
+                          icon: Icons.hub_outlined,
+                          title: l10n.noImChannelsTitle,
+                          subtitle: l10n.noImChannelsSub,
+                          action: FilledButton.icon(
+                            onPressed: state.personas.isEmpty
+                                ? null
+                                : () => showImChannelEditorModal(context),
+                            icon: const Icon(Icons.add_rounded, size: 17),
+                            label: Text(l10n.addFirstImChannel),
+                          ),
+                        )
+                      else
+                        LayoutBuilder(
+                          builder: (ctx, constraints) {
+                            final cols = constraints.maxWidth >= 560 ? 2 : 1;
+                            final cardWidth =
+                                (constraints.maxWidth - (cols - 1) * 14) / cols;
+                            final personaById = <String, Persona>{
+                              for (final p in state.personas) p.id: p,
+                            };
+                            return Wrap(
+                              spacing: 14,
+                              runSpacing: 14,
+                              children: [
+                                ...state.imChannels.map((channel) {
+                                  return SizedBox(
+                                    width: cardWidth,
+                                    child: ImChannelBookCard(
+                                      binding: channel,
+                                      persona: personaById[channel.personaId],
+                                      status: state.imChannelStatus(channel.id),
+                                      onToggleEnabled: (v) =>
+                                          state.toggleImChannelEnabled(
+                                        channel.id,
+                                        v,
+                                      ),
+                                      onEdit: () => showImChannelEditorModal(
+                                        context,
+                                        existing: channel,
+                                      ),
+                                      onDelete: () => confirmDeleteImChannel(
+                                        context,
+                                        channel,
+                                      ),
+                                    ),
+                                  );
+                                }),
+                                SizedBox(
+                                  width: cardWidth,
+                                  child: CladeDashedCardButton(
+                                    icon: Icons.add_rounded,
+                                    label: l10n.addImChannelCardTitle,
+                                    subtitle: l10n.addImChannelCardSub,
+                                    minHeight: 152,
+                                    onTap: () =>
+                                        showImChannelEditorModal(context),
                                   ),
                                 ),
                               ],

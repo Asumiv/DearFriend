@@ -12,6 +12,7 @@ class ChatMessage {
     required this.createdAt,
     this.groupId,
     this.isError = false,
+    this.source,
   });
 
   final String id;
@@ -25,6 +26,12 @@ class ChatMessage {
   final String? groupId;
   final bool isError;
 
+  /// Optional origin channel tag (`null` = in-app local chat; e.g.
+  /// `'qq_official'` or `'onebot_v11'` for messages synced via external IM).
+  final String? source;
+
+  bool get isFromExternalIm => source != null && source!.trim().isNotEmpty;
+
   ChatMessage copyWith({
     String? id,
     String? personaId,
@@ -33,6 +40,8 @@ class ChatMessage {
     DateTime? createdAt,
     String? groupId,
     bool? isError,
+    String? source,
+    bool clearSource = false,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -42,6 +51,7 @@ class ChatMessage {
       createdAt: createdAt ?? this.createdAt,
       groupId: groupId ?? this.groupId,
       isError: isError ?? this.isError,
+      source: clearSource ? null : (source ?? this.source),
     );
   }
 
@@ -54,10 +64,12 @@ class ChatMessage {
       'created_at': createdAt.millisecondsSinceEpoch,
       'group_id': groupId,
       'is_error': isError ? 1 : 0,
+      'source': source,
     };
   }
 
   factory ChatMessage.fromDbMap(Map<String, dynamic> map) {
+    final rawSource = (map['source'] as String?)?.trim();
     return ChatMessage(
       id: map['id'] as String,
       personaId: map['persona_id'] as String,
@@ -68,6 +80,7 @@ class ChatMessage {
       createdAt: DateTime.fromMillisecondsSinceEpoch(map['created_at'] as int),
       groupId: map['group_id'] as String?,
       isError: (map['is_error'] as int? ?? 0) == 1,
+      source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
     );
   }
 
@@ -80,10 +93,12 @@ class ChatMessage {
       'createdAt': createdAt.toIso8601String(),
       'groupId': groupId,
       'isError': isError,
+      if (source != null && source!.isNotEmpty) 'source': source,
     };
   }
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    final rawSource = (json['source'] as String?)?.trim();
     return ChatMessage(
       id: json['id'] as String,
       personaId: json['personaId'] as String,
@@ -96,6 +111,7 @@ class ChatMessage {
           : DateTime.now(),
       groupId: json['groupId'] as String?,
       isError: json['isError'] as bool? ?? false,
+      source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
     );
   }
 }

@@ -851,6 +851,212 @@ class AppL10n {
         '請先在設定中設定一個可用的 API 介面',
         'Please configure a valid API provider in Settings first',
       );
+
+  // External IM Channels (QQ Official Bot / OneBot v11)
+  String get settingsNavImChannels =>
+      _pick('外部通道', '外部通道', 'IM Channels');
+  String get imChannelsSectionTitle =>
+      _pick('外部消息通道', '外部訊息通道', 'External IM Channels');
+  String get imChannelsSectionSub => _pick(
+        '将角色接入 QQ 官方机器人或 OneBot v11（如 NapCatQQ），私聊消息与软件内对话、记忆实时合流',
+        '將角色接入 QQ 官方機器人或 OneBot v11（如 NapCatQQ），私訊與軟體內對話、記憶即時合流',
+        'Connect personas to QQ Official Bot or OneBot v11 (e.g. NapCatQQ) with unified chat & memory',
+      );
+  String get addImChannel => _pick('添加通道', '新增通道', 'Add channel');
+  String get addImChannelCardTitle =>
+      _pick('新增 QQ 通道', '新增 QQ 通道', 'Add QQ channel');
+  String get addImChannelCardSub => _pick(
+        '支持 QQ 官方直连与 OneBot v11',
+        '支援 QQ 官方直連與 OneBot v11',
+        'QQ Official Bot or OneBot v11',
+      );
+  String get noImChannelsTitle =>
+      _pick('尚未绑定外部消息通道', '尚未綁定外部訊息通道', 'No external IM channels yet');
+  String get noImChannelsSub => _pick(
+        '添加 QQ 官方机器人（零个人号封号风险）或对接本机 NapCatQQ，出门也能用手机随时找角色聊天。',
+        '新增 QQ 官方機器人（零個人號封號風險）或對接本機 NapCatQQ，出門也能用手機隨時找角色聊天。',
+        'Bind a QQ Official Bot (zero account-ban risk) or local NapCatQQ to chat with your friends from QQ.',
+      );
+  String get addFirstImChannel =>
+      _pick('添加第一个通道', '新增第一個通道', 'Add first channel');
+  String get addImChannelModalTitle =>
+      _pick('添加外部消息通道', '新增外部訊息通道', 'Add IM Channel');
+  String get editImChannelModalTitle =>
+      _pick('编辑外部消息通道', '編輯外部訊息通道', 'Edit IM Channel');
+  String get imChannelModalSub => _pick(
+        '敏感密钥仅保存在系统安全密钥库中',
+        '敏感金鑰僅保存在系統安全金鑰庫中',
+        'Credentials stay isolated in OS secure storage',
+      );
+  String get imChannelTypeLabel => _pick('通道类型', '通道類型', 'Channel type');
+  String get imChannelQqOfficial =>
+      _pick('QQ 官方机器人', 'QQ 官方機器人', 'QQ Official Bot');
+  String get imChannelOneBot =>
+      _pick('OneBot v11 (NapCatQQ)', 'OneBot v11 (NapCatQQ)', 'OneBot v11 (NapCatQQ)');
+  String get imChannelQqOfficialShort =>
+      _pick('QQ 官方', 'QQ 官方', 'QQ Official');
+  String get imChannelOneBotShort => 'OneBot v11';
+  String get imChannelPersonaLabel =>
+      _pick('绑定朋友角色', '綁定朋友角色', 'Bound friend');
+  String get imChannelNameLabel =>
+      _pick('备注名称（可选）', '備註名稱（選填）', 'Display label (optional)');
+  String get imChannelNameHint => _pick(
+        '例如：大肥鱼 · 官方 QQ',
+        '例如：大肥魚 · 官方 QQ',
+        'e.g. DaFeiYu · Official QQ',
+      );
+  String get imChannelAppIdLabel => 'AppID';
+  String get imChannelAppIdHint => _pick(
+        'QQ 开放平台机器人 AppID',
+        'QQ 開放平台機器人 AppID',
+        'QQ Open Platform Bot AppID',
+      );
+  String get imChannelAppIdRequired =>
+      _pick('请填写 AppID', '請填寫 AppID', 'AppID is required');
+  String get imChannelAppSecretLabel => 'AppSecret';
+  String get imChannelAppSecretHint => _pick(
+        'QQ 开放平台机器人 AppSecret（存密钥库）',
+        'QQ 開放平台機器人 AppSecret（存金鑰庫）',
+        'QQ Bot AppSecret (stored in OS keychain)',
+      );
+  String get imChannelAppSecretRequired =>
+      _pick('请填写 AppSecret', '請填寫 AppSecret', 'AppSecret is required');
+  String get imChannelEndpointLabel =>
+      _pick('OneBot WebSocket 地址', 'OneBot WebSocket 位址', 'OneBot WebSocket URL');
+  String get imChannelEndpointHint => 'ws://127.0.0.1:3001';
+  String get imChannelEndpointInvalid => _pick(
+        '请填写有效的 ws:// 或 wss:// 地址',
+        '請填寫有效的 ws:// 或 wss:// 位址',
+        'Enter a valid ws:// or wss:// URL',
+      );
+  String get imChannelAccessTokenLabel => _pick(
+        'Access Token（可选）',
+        'Access Token（選填）',
+        'Access Token (optional)',
+      );
+  String get imChannelAccessTokenHint => _pick(
+        '若 NapCatQQ 配置了鉴权 Token 请填在这里',
+        '若 NapCatQQ 設定了驗證 Token 請填在這裡',
+        'Bearer token if configured on NapCatQQ',
+      );
+  String get imChannelWhitelistLabel => _pick(
+        '允许私聊的白名单 ID',
+        '允許私訊的白名單 ID',
+        'Allowed sender IDs whitelist',
+      );
+  String get imChannelWhitelistQqHint => _pick(
+        '选填多个 OpenID（逗号分隔）；留空则允许你在 QQ 后台添加的体验用户',
+        '選填多個 OpenID（逗號分隔）；留空則允許你在 QQ 後台新增的體驗用戶',
+        'Optional OpenIDs (comma-separated); leave blank to allow console test users',
+      );
+  String get imChannelWhitelistOneBotHint => _pick(
+        '填写你自己的 QQ 号（多个用逗号分隔），例如：123456789',
+        '填寫你自己的 QQ 號（多個用逗號分隔），例如：123456789',
+        'Your own QQ number(s), comma-separated (e.g. 123456789)',
+      );
+  String get imChannelOneBotWhitelistWarning => _pick(
+        '安全保护：OneBot 个人号通道必须填写 QQ 号白名单才会回复，防止陌生人或好友消息触发自动回复导致风控。',
+        '安全保護：OneBot 個人號通道必須填寫 QQ 號白名單才會回覆，防止陌生人或好友訊息觸發自動回覆導致風控。',
+        'Safety guard: OneBot personal accounts ignore all incoming messages until you add at least one allowed QQ number.',
+      );
+  String get imChannelInsecureRemoteWsWarning => _pick(
+        '提示：当前指向非本机的明文 ws:// 地址，远程部署建议改用 wss:// 以保护通信安全。',
+        '提示：目前指向非本機的明文 ws:// 位址，遠端部署建議改用 wss:// 以保護通訊安全。',
+        'Tip: Using unencrypted ws:// to a remote host. Prefer wss:// outside localhost.',
+      );
+  String get imChannelSandboxTitle =>
+      _pick('使用 QQ 沙箱环境', '使用 QQ 沙盒環境', 'Use QQ sandbox gateway');
+  String get imChannelSandboxSub => _pick(
+        '仅在腾讯开发者后台开启沙箱调试时打开',
+        '僅在騰訊開發者後台開啟沙盒除錯時打開',
+        'Enable only when testing against Tencent sandbox gateway',
+      );
+  String get imChannelAllowGroupAtTitle =>
+      _pick('允许群内 @ 触发', '允許群內 @ 觸發', 'Allow group @mentions');
+  String get imChannelAllowGroupAtSub => _pick(
+        '默认仅响应私聊；开启后会在白名单允许时响应群里 @ 机器人的消息',
+        '預設僅回應私訊；開啟後會在白名單允許時回應群裡 @ 機器人的訊息',
+        'Private chats only by default; enable to reply to @mentions in groups',
+      );
+  String get imChannelPacingModeLabel =>
+      _pick('外部 IM 回复节奏', '外部 IM 回覆節奏', 'External IM pacing');
+  String get imChannelPacingFollowTitle =>
+      _pick('拟人分段（防风控限速）', '擬人分段（防風控限速）', 'Humanized (rate-limited)');
+  String get imChannelPacingFollowSub => _pick(
+        '沿用角色拟人分段，拉长发送间隔；QQ 官方通道自动合并至 4 条以内',
+        '沿用角色擬人分段，拉長發送間隔；QQ 官方通道自動合併至 4 則以內',
+        'Follows persona split bubbles with anti-risk delays (capped at 4 for QQ Official)',
+      );
+  String get imChannelPacingSingleTitle =>
+      _pick('合并为单条发送', '合併為單則發送', 'Merge into single reply');
+  String get imChannelPacingSingleSub => _pick(
+        '每次对话只发一条完整消息，最稳且最省被动回复额度',
+        '每次對話只發一則完整訊息，最穩且最省被動回覆額度',
+        'Always send one combined message per turn',
+      );
+  String get imChannelMinIntervalLabel =>
+      _pick('最小发送间隔', '最小發送間隔', 'Minimum send interval');
+  String imChannelMinIntervalValue(int ms) {
+    final sec = (ms / 1000).toStringAsFixed(1);
+    return _pick('$sec 秒', '$sec 秒', '${sec}s');
+  }
+
+  String get imChannelEnabledTitle =>
+      _pick('保存后立即连接', '儲存後立即連線', 'Connect immediately');
+  String get imChannelEnabledSub => _pick(
+        '保持软件运行（可最小化到系统托盘）即可在后台自动收发消息',
+        '保持軟體執行（可最小化到系統匣）即可在背景自動收發訊息',
+        'Keep DearFriend running (or minimized to tray) to stay online',
+      );
+  String get imChannelSaveButton => _pick('保存通道', '儲存通道', 'Save channel');
+  String get imChannelSavedToast =>
+      _pick('外部消息通道已保存', '外部訊息通道已儲存', 'IM channel saved');
+  String get imChannelDeletedToast =>
+      _pick('已删除外部消息通道', '已刪除外部訊息通道', 'IM channel deleted');
+  String get imChannelDeleteConfirmTitle =>
+      _pick('删除这条外部通道？', '刪除這條外部通道？', 'Delete this IM channel?');
+  String get imChannelDeleteConfirmBody => _pick(
+        '将断开连接并清除系统密钥库中的通道凭据，但不会删除任何聊天记录或记忆。',
+        '將斷開連線並清除系統金鑰庫中的通道憑證，但不會刪除任何聊天紀錄或記憶。',
+        'Disconnects the bot and removes stored secrets. Chat history and memories are kept.',
+      );
+  String get imStatusConnected => _pick('在线', '線上', 'Online');
+  String get imStatusConnecting => _pick('连接中…', '連線中…', 'Connecting…');
+  String get imStatusReconnecting => _pick('重连中…', '重連中…', 'Reconnecting…');
+  String get imStatusError => _pick('连接异常', '連線異常', 'Error');
+  String get imStatusDisabled => _pick('已停用', '已停用', 'Paused');
+  String get imStatusDisconnected => _pick('未连接', '未連線', 'Offline');
+  String imLastSeenSender(String id) =>
+      _pick('最近来信 ID：$id', '最近來信 ID：$id', 'Last sender ID: $id');
+  String get imCopySenderTooltip =>
+      _pick('复制该 ID', '複製該 ID', 'Copy sender ID');
+  String get imSenderCopiedToast =>
+      _pick('已复制发送者 ID，可粘贴到白名单', '已複製發送者 ID，可貼上到白名單', 'Sender ID copied');
+  String get imWhitelistMissingHint => _pick(
+        '未填白名单 · 暂不回复来信',
+        '未填白名單 · 暫不回覆來信',
+        'Whitelist empty · ignoring inbound',
+      );
+  String imTestSuccessWithLatency(String msg, int ms) =>
+      '$msg (${ms}ms)';
+  String imTestFailedPrefix(String msg) =>
+      _pick('连接失败：$msg', '連線失敗：$msg', 'Connection failed: $msg');
+  String get personaImChannelsSection =>
+      _pick('外部消息通道', '外部訊息通道', 'External IM Channels');
+  String get personaImChannelsEmpty => _pick(
+        '还没有为这位朋友绑定 QQ 通道',
+        '還沒有為這位朋友綁定 QQ 通道',
+        'No QQ channel bound to this friend yet',
+      );
+  String get personaBindImChannel =>
+      _pick('绑定 QQ 通道', '綁定 QQ 通道', 'Bind QQ channel');
+  String get personaImSaveFirstHint => _pick(
+        '先点击右上角「保存」创建这位朋友，之后即可在这里或设置页绑定 QQ 通道。',
+        '先點擊右上角「儲存」建立這位朋友，之後即可在這裡或設定頁綁定 QQ 通道。',
+        'Save this friend first, then bind a QQ Official or OneBot channel here or in Settings.',
+      );
+  String get imSourceBadgeQq => 'QQ';
+  String get imChannelOnlineBadge => _pick('QQ 在线', 'QQ 線上', 'QQ Live');
 }
 
 /// InheritedWidget providing [AppL10n] down the widget tree.

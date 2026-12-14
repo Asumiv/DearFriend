@@ -9,11 +9,15 @@ import '../data/models/api_provider.dart';
 import '../data/models/backup_bundle.dart';
 import '../data/models/chat_message.dart';
 import '../data/models/context_summary_chunk.dart';
+import '../data/models/im_channel_binding.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
 import '../services/context_compressor.dart';
 import '../services/desktop_window_service.dart';
+import '../services/im/im_channel_adapter.dart';
+import '../services/im/im_channel_manager.dart';
+import '../services/im/im_pacing_scheduler.dart';
 import '../services/memory_extractor.dart';
 import '../services/openai_chat_service.dart';
 import '../services/pacing_engine.dart';
@@ -41,13 +45,19 @@ class AppState extends ChangeNotifier {
   AppState({
     required this._store,
     required this._chatService,
+    ImChannelManager? imChannelManager,
   })  : _memoryExtractor = MemoryExtractor(_chatService),
-        _contextCompressor = ContextCompressor(_chatService);
+        _contextCompressor = ContextCompressor(_chatService),
+        _imManager = imChannelManager ?? ImChannelManager() {
+    _imManager.onInboundMessage = _handleIncomingImMessage;
+    _imManager.onStatusChanged = _safeNotifyListeners;
+  }
 
   final LocalStore _store;
   final OpenAiChatService _chatService;
   final MemoryExtractor _memoryExtractor;
   final ContextCompressor _contextCompressor;
+  final ImChannelManager _imManager;
   final _uuid = const Uuid();
 
   static const _prefThemeMode = 'theme_mode';
@@ -85,6 +95,7 @@ class AppState extends ChangeNotifier {
   List<ChatMessage> _messages = [];
   List<MemoryItem> _memories = [];
   List<ContextSummaryChunk> _contextSummaries = [];
+  List<ImChannelBinding> _imChannels = [];
 
   // Active reply state
   bool _isGenerating = false;
@@ -129,6 +140,18 @@ class AppState extends ChangeNotifier {
   List<MemoryItem> get memories => List.unmodifiable(_memories);
   List<ContextSummaryChunk> get contextSummaries =>
       List.unmodifiable(_contextSummaries);
+  List<ImChannelBinding> get imChannels => List.unmodifiable(_imChannels);
+
+  List<ImChannelBinding> imChannelsForPersona(String personaId) =>
+      _imChannels.where((c) => c.personaId == personaId).toList(growable: false);
+
+  ImChannelRuntimeStatus imChannelStatus(String channelId) =>
+      _imManager.statusFor(channelId);
+
+  int get onlineImChannelsCount => _imManager.onlineCount;
+
+  bool hasOnlineImChannelForPersona(String personaId) =>
+      _imManager.hasOnlineChannelForPersona(personaId, _imChannels);
 
   bool get isGenerating => _isGenerating;
   bool get isPacingBubbles => _isPacingBubbles;
@@ -256,6 +279,8 @@ class AppState extends ChangeNotifier {
     }
 
     _personas = await _store.getPersonas();
+    _imChannels = await _store.getImChannels();
+    await _imManager.syncBindings(_imChannels);
     if (_personas.isEmpty) {
       _activePersonaId = null;
       _messages = [];
@@ -500,6 +525,8 @@ class AppState extends ChangeNotifier {
     }
     await _store.deletePersona(personaId);
     _personas = await _store.getPersonas();
+    _imChannels = await _store.getImChannels();
+    await _imManager.syncBindings(_imChannels);
     if (_personas.isEmpty) {
       await _store.seedDefaultsIfEmpty();
       _personas = await _store.getPersonas();
@@ -1352,6 +1379,223 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // External IM Channels (QQ Official Bot / OneBot v11 / future WeChat)
+  // ---------------------------------------------------------------------------
+  Future<void> saveImChannel(ImChannelBinding binding) async {
+    await _store.upsertImChannel(binding);
+    _imChannels = await _store.getImChannels();
+    await _imManager.syncBindings(_imChannels);
+    _safeNotifyListeners();
+  }
+
+  Future<void> toggleImChannelEnabled(String channelId, bool enabled) async {
+    final idx = _imChannels.indexWhere((c) => c.id == channelId);
+    if (idx < 0) return;
+    final updated = _imChannels[idx].copyWith(
+      enabled: enabled,
+      updatedAt: DateTime.now(),
+    );
+    await saveImChannel(updated);
+  }
+
+  Future<void> deleteImChannel(String channelId) async {
+    await _store.deleteImChannel(channelId);
+    _imChannels = await _store.getImChannels();
+    await _imManager.syncBindings(_imChannels);
+    _safeNotifyListeners();
+  }
+
+  Future<ImConnectionTestResult> testImChannelConnection(
+    ImChannelBinding binding,
+  ) {
+    return _imManager.testConnection(binding);
+  }
+
+  Future<void> _handleIncomingImMessage(
+    ImChannelBinding binding,
+    ImChannelAdapter adapter,
+    ImInboundMessage message,
+  ) async {
+    if (_disposed) return;
+    final text = message.text.trim();
+    if (text.isEmpty) return;
+
+    final persona = await _store.getPersona(message.personaId);
+    if (persona == null || _disposed) return;
+
+    // If the user is actively chatting with this exact persona inside the app,
+    // flush any in-progress local reply first so turns remain strictly ordered.
+    if (_generatingPersonaId == persona.id &&
+        (_isGenerating || _isPacingBubbles)) {
+      await _flushAndStopGeneration(savePartial: true, recordTurn: true);
+    }
+
+    final sourceTag = message.channelType.messageSource;
+    final userMsg = ChatMessage(
+      id: _uuid.v4(),
+      personaId: persona.id,
+      role: MessageRole.user,
+      content: text,
+      createdAt: message.receivedAt,
+      source: sourceTag,
+    );
+    await _store.insertMessage(userMsg);
+    if (_activePersonaId == persona.id) {
+      _messages = [..._messages, userMsg];
+    }
+
+    final latestPersona = await _store.getPersona(persona.id) ?? persona;
+    final touchedPersona = latestPersona.copyWith(updatedAt: DateTime.now());
+    await _store.upsertPersona(touchedPersona);
+    _personas = await _store.getPersonas();
+    _safeNotifyListeners();
+
+    final provider = resolveProviderFor(touchedPersona);
+    if (provider == null) {
+      final errText = AppL10n.of(_language).noApiRuntimeError;
+      final errMsg = ChatMessage(
+        id: _uuid.v4(),
+        personaId: persona.id,
+        role: MessageRole.assistant,
+        content: errText,
+        createdAt: DateTime.now(),
+        isError: true,
+        source: sourceTag,
+      );
+      await _store.insertMessage(errMsg);
+      if (_activePersonaId == persona.id) {
+        _messages = [..._messages, errMsg];
+      }
+      _safeNotifyListeners();
+      try {
+        await _imManager.sendThrottledSegment(
+          binding: binding,
+          adapter: adapter,
+          target: message.target,
+          text: errText,
+          sequence: 1,
+        );
+      } catch (_) {}
+      return;
+    }
+
+    Future<List<Map<String, String>>> buildFreshPayload() async {
+      final freshPersona = await _store.getPersona(persona.id) ?? touchedPersona;
+      final freshMemories = await _store.getMemories(persona.id);
+      final freshHistory = await _store.getMessages(persona.id);
+      final freshSummaries = await _store.getContextSummaries(persona.id);
+      if (_activePersonaId == persona.id) {
+        _memories = freshMemories;
+        _contextSummaries = freshSummaries;
+      }
+      return PromptBuilder.buildRequestMessages(
+        persona: freshPersona,
+        memories: freshMemories,
+        history: freshHistory,
+        contextLimit: provider.contextMessageLimit,
+        contextSummaries: freshSummaries,
+        contextTokenLimit: provider.contextTokenLimit,
+        maxOutputTokens: provider.maxTokens,
+      );
+    }
+
+    final groupId = _uuid.v4();
+    try {
+      var payload = await buildFreshPayload();
+      if (_disposed) return;
+
+      String fullText;
+      try {
+        fullText = await _chatService.completeChat(
+          provider: provider,
+          messages: payload,
+        );
+      } catch (e) {
+        if (_disposed) return;
+        if (ContextCompressor.isContextLengthExceededError(e)) {
+          final outcome = await compressContextForPersona(
+            persona.id,
+            emergency: true,
+            silent: true,
+          );
+          if (_disposed) return;
+          if (outcome.didCompress) {
+            payload = await buildFreshPayload();
+            if (_disposed) return;
+            fullText = await _chatService.completeChat(
+              provider: provider,
+              messages: payload,
+            );
+          } else {
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
+      }
+
+      if (_disposed) return;
+      final freshPersona = await _store.getPersona(persona.id) ?? touchedPersona;
+      final segments = ImPacingScheduler.planSegments(
+        fullText,
+        personaHumanizedPacing: freshPersona.humanizedPacing,
+        binding: binding,
+      );
+      if (segments.isEmpty) return;
+
+      for (final seg in segments) {
+        if (_disposed) return;
+        await _imManager.sendThrottledSegment(
+          binding: binding,
+          adapter: adapter,
+          target: message.target,
+          text: seg.text,
+          sequence: seg.sequence,
+          plannedDelay: seg.delay,
+        );
+
+        final bubble = ChatMessage(
+          id: _uuid.v4(),
+          personaId: persona.id,
+          role: MessageRole.assistant,
+          content: seg.text,
+          createdAt: DateTime.now(),
+          groupId: groupId,
+          source: sourceTag,
+        );
+        await _store.insertMessage(bubble);
+        if (_activePersonaId == persona.id) {
+          _messages = [..._messages, bubble];
+        }
+        _safeNotifyListeners();
+      }
+
+      await _recordTurnAndMaybeExtractMemory(persona.id, provider);
+    } catch (e) {
+      if (_disposed) return;
+      final safeErr = ImSecretSanitizer.redact(
+        e,
+        secrets: [binding.secret, provider.apiKey],
+      );
+      final errorBubble = ChatMessage(
+        id: _uuid.v4(),
+        personaId: persona.id,
+        role: MessageRole.assistant,
+        content: AppL10n.of(_language).replyFailedPrefix(safeErr),
+        createdAt: DateTime.now(),
+        groupId: groupId,
+        isError: true,
+        source: sourceTag,
+      );
+      await _store.insertMessage(errorBubble);
+      if (_activePersonaId == persona.id) {
+        _messages = [..._messages, errorBubble];
+      }
+      _safeNotifyListeners();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Backup Import / Export
   // ---------------------------------------------------------------------------
   Future<BackupBundle> buildBackup({bool includeProviders = false}) {
@@ -1385,6 +1629,7 @@ class AppState extends ChangeNotifier {
     }
     _skipPacingCompleter = null;
     _chatService.dispose();
+    unawaited(_imManager.dispose());
     super.dispose();
   }
 }
