@@ -270,7 +270,7 @@ class OneDriveAuthService {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _activeCallbackServer = server;
 
-    final redirectUri = 'http://localhost:${server.port}/callback';
+    final redirectUri = 'http://localhost:${server.port}';
     final codeVerifier = SyncCrypto.generatePkceVerifier();
     final codeChallenge = await SyncCrypto.pkceCodeChallengeS256(codeVerifier);
     final state = SyncCrypto.generateStateToken();
@@ -293,7 +293,14 @@ class OneDriveAuthService {
     final sub = server.listen(
       (HttpRequest req) async {
         try {
-          if (req.uri.path != '/callback') {
+          if (req.uri.path == '/favicon.ico') {
+            req.response.statusCode = HttpStatus.noContent;
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path.isNotEmpty &&
+              req.uri.path != '/' &&
+              req.uri.path != '/callback') {
             req.response
               ..statusCode = HttpStatus.notFound
               ..write('Not Found');
