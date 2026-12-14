@@ -1,0 +1,79 @@
+name: Setup Flutter and Pub Cache
+description: Set up Flutter SDK with cached Pub dependencies and run flutter pub get
+
+inputs:
+  channel:
+    description: Flutter release channel
+    required: false
+    default: stable
+  run-pub-get:
+    description: Whether to run flutter pub get after restoring cache
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve PUB_CACHE (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $pubCache = if (-not [string]::IsNullOrWhiteSpace($env:PUB_CACHE)) {
+          $env:PUB_CACHE
+        } else {
+          Join-Path $env:LOCALAPPDATA "Pub\Cache"
+        }
+        New-Item -ItemType Directory -Path $pubCache -Force | Out-Null
+        "PUB_CACHE=$pubCache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: Resolve PUB_CACHE (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        PUB_CACHE_DIR="${PUB_CACHE:-$HOME/.pub-cache}"
+        mkdir -p "$PUB_CACHE_DIR"
+        echo "PUB_CACHE=${PUB_CACHE_DIR}" >> "$GITHUB_ENV"
+
+    - uses: subosito/flutter-action@v2
+      with:
+        channel: ${{ inputs.channel }}
+        cache: true
+
+    - name: Cache Pub dependencies
+      id: pub-cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ env.PUB_CACHE }}
+        key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+        restore-keys: |
+          pub-${{ runner.os }}-
+
+    - name: Run flutter pub get (Windows)
+      if: inputs.run-pub-get == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if ("${{ steps.pub-cache.outputs.cache-hit }}" -eq "true") {
+          $prev = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          flutter pub get --offline
+          $code = $LASTEXITCODE
+          $ErrorActionPreference = $prev
+          if ($code -ne 0) {
+            Write-Host "Offline flutter pub get failed (exit $code); falling back to online pub get."
+            flutter pub get
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+        } else {
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+
+    - name: Run flutter pub get (Unix)
+      if: inputs.run-pub-get == 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        if [ "${{ steps.pub-cache.outputs.cache-hit }}" = "true" ]; then
+          flutter pub get --offline || flutter pub get
+        else
+          flutter pub get
+        fi
