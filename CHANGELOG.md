@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 1.3.5
+
+### 中文更新日志
+- **角色接入外部 IM 通道（QQ 官方 / OneBot v11 / 微信 ClawBot）**：新增「设置 → 外部消息通道」与角色编辑页快捷绑定入口，支持 QQ 官方机器人原生 WebSocket 直连、OneBot v11（对接 NapCatQQ 等外部协议端）以及微信官方 ClawBot（内置矢量二维码扫码授权、iLink 长轮询与原生「对方正在输入…」联动）。私聊消息与软件内主对话记录及长期记忆实时合流，支持防风控拟人分段限速、OneBot 空白名单保护与连续连接失败 5 次自动关闭机制，所有通道凭据隔离存储于系统安全密钥库，并修复了 HTTP 缺省编码导致的中文乱码。
+- **桌面端最小化到系统托盘**：Windows / macOS 新增「关闭窗口时最小化到系统托盘」设置（默认开启），支持后台常驻保持外部 IM 在线，托盘菜单可一键恢复窗口或退出应用。
+- **桌面端单实例防重复启动**：Windows 与 macOS 启动时自动检测已运行实例并唤醒前置原有窗口，避免重复打开导致数据库或外部消息长连接冲突。
+
+### English Release Notes
+- **External IM Channels for Personas (QQ Official / OneBot v11 / WeChat ClawBot)**: Added an External IM Channels hub in Settings plus quick per-persona binding in the Persona Editor, supporting native QQ Official Bot WebSocket gateway, OneBot v11 (e.g. NapCatQQ), and official WeChat ClawBot (built-in vector QR authorization, iLink HTTP long-polling, and native "typing…" indicators). External private chats merge seamlessly into each persona's main history and long-term memory with rate-limited humanized pacing, OneBot whitelist safeguards, automatic switch-off after 5 consecutive connection failures, OS keychain secret isolation, and explicit UTF-8 decoding.
+- **Minimize to System Tray on Desktop**: Added a "Minimize to system tray on close" option on Windows and macOS (enabled by default) so DearFriend can stay online in the background for IM channels, with tray actions to restore or quit.
+- **Single-Instance Desktop Guard**: Prevented duplicate desktop instances on Windows and macOS by detecting an already running window and bringing it to the foreground.
+
 ## 1.3.1
 
 ### 中文更新日志
