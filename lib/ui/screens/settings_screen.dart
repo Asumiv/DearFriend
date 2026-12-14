@@ -74,11 +74,8 @@ class SettingsScreen extends StatelessWidget {
 enum _SettingsSection {
   providers,
   imChannels,
-  appearance,
-  language,
-  window,
-  companion,
-  memory,
+  general,
+  chatMemory,
   backup,
   about,
 }
@@ -97,11 +94,8 @@ class _SettingsViewState extends State<SettingsView> {
   final _sectionKeys = {
     _SettingsSection.providers: GlobalKey(),
     _SettingsSection.imChannels: GlobalKey(),
-    _SettingsSection.appearance: GlobalKey(),
-    _SettingsSection.language: GlobalKey(),
-    _SettingsSection.window: GlobalKey(),
-    _SettingsSection.companion: GlobalKey(),
-    _SettingsSection.memory: GlobalKey(),
+    _SettingsSection.general: GlobalKey(),
+    _SettingsSection.chatMemory: GlobalKey(),
     _SettingsSection.backup: GlobalKey(),
     _SettingsSection.about: GlobalKey(),
   };
@@ -465,35 +459,16 @@ class _SettingsViewState extends State<SettingsView> {
                       onTap: () => _jumpToSection(_SettingsSection.imChannels),
                     ),
                     _SettingsNavItem(
-                      icon: Icons.palette_outlined,
-                      label: l10n.settingsNavAppearance,
-                      active: _activeSection == _SettingsSection.appearance,
-                      onTap: () => _jumpToSection(_SettingsSection.appearance),
+                      icon: Icons.tune_rounded,
+                      label: l10n.settingsNavGeneral,
+                      active: _activeSection == _SettingsSection.general,
+                      onTap: () => _jumpToSection(_SettingsSection.general),
                     ),
-                    _SettingsNavItem(
-                      icon: Icons.translate_rounded,
-                      label: l10n.settingsNavLanguage,
-                      active: _activeSection == _SettingsSection.language,
-                      onTap: () => _jumpToSection(_SettingsSection.language),
-                    ),
-                    if (showDesktopWindowSection)
-                      _SettingsNavItem(
-                        icon: Icons.desktop_windows_outlined,
-                        label: l10n.settingsNavWindow,
-                        active: _activeSection == _SettingsSection.window,
-                        onTap: () => _jumpToSection(_SettingsSection.window),
-                      ),
                     _SettingsNavItem(
                       icon: Icons.forum_outlined,
-                      label: l10n.settingsNavCompanion,
-                      active: _activeSection == _SettingsSection.companion,
-                      onTap: () => _jumpToSection(_SettingsSection.companion),
-                    ),
-                    _SettingsNavItem(
-                      icon: Icons.auto_awesome_outlined,
-                      label: l10n.settingsNavMemory,
-                      active: _activeSection == _SettingsSection.memory,
-                      onTap: () => _jumpToSection(_SettingsSection.memory),
+                      label: l10n.settingsNavChatMemory,
+                      active: _activeSection == _SettingsSection.chatMemory,
+                      onTap: () => _jumpToSection(_SettingsSection.chatMemory),
                     ),
                     _SettingsNavItem(
                       icon: Icons.inventory_2_outlined,
@@ -693,78 +668,58 @@ class _SettingsViewState extends State<SettingsView> {
 
                       const SizedBox(height: 32),
 
-                      // 2. Appearance
+                      // 3. General (Appearance + Language + Desktop Window)
                       _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.appearance],
-                        title: l10n.appearanceTitle,
-                        subtitle: l10n.appearanceSub,
+                        key: _sectionKeys[_SettingsSection.general],
+                        title: l10n.generalSectionTitle,
+                        subtitle: l10n.generalSectionSub,
                       ),
                       const SizedBox(height: 12),
                       CladeSetCard(
-                        padding: EdgeInsets.all(isCompact ? 8 : 14),
                         children: [
-                          CladeSegmentedControl<ThemeMode>(
-                            expand: true,
-                            selected: state.themeMode,
-                            onChanged: state.setThemeMode,
-                            items: [
-                              (
-                                ThemeMode.system,
-                                l10n.themeSystem,
-                                Icons.brightness_auto_outlined,
-                              ),
-                              (
-                                ThemeMode.light,
-                                l10n.themeLight,
-                                Icons.wb_sunny_outlined,
-                              ),
-                              (
-                                ThemeMode.dark,
-                                l10n.themeDark,
-                                Icons.dark_mode_outlined,
-                              ),
-                            ],
+                          _LabeledSettingBlock(
+                            isCompact: isCompact,
+                            title: l10n.appearanceTitle,
+                            subtitle: l10n.appearanceSub,
+                            child: CladeSegmentedControl<ThemeMode>(
+                              expand: true,
+                              selected: state.themeMode,
+                              onChanged: state.setThemeMode,
+                              items: [
+                                (
+                                  ThemeMode.system,
+                                  l10n.themeSystem,
+                                  Icons.brightness_auto_outlined,
+                                ),
+                                (
+                                  ThemeMode.light,
+                                  l10n.themeLight,
+                                  Icons.wb_sunny_outlined,
+                                ),
+                                (
+                                  ThemeMode.dark,
+                                  l10n.themeDark,
+                                  Icons.dark_mode_outlined,
+                                ),
+                              ],
+                            ),
                           ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 32),
-
-                      // 3. Interface Language (简体中文 / 繁體中文 / English)
-                      _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.language],
-                        title: l10n.languageTitle,
-                        subtitle: l10n.languageSub,
-                      ),
-                      const SizedBox(height: 12),
-                      CladeSetCard(
-                        padding: EdgeInsets.all(isCompact ? 8 : 14),
-                        children: [
-                          CladeSegmentedControl<AppLanguage>(
-                            expand: true,
-                            selected: state.language,
-                            onChanged: state.setLanguage,
-                            items: const [
-                              (AppLanguage.zhHans, '简体中文', null),
-                              (AppLanguage.zhHant, '繁體中文', null),
-                              (AppLanguage.en, 'English', null),
-                            ],
+                          _LabeledSettingBlock(
+                            isCompact: isCompact,
+                            title: l10n.languageTitle,
+                            subtitle: l10n.languageSub,
+                            child: CladeSegmentedControl<AppLanguage>(
+                              expand: true,
+                              selected: state.language,
+                              onChanged: state.setLanguage,
+                              items: const [
+                                (AppLanguage.zhHans, '简体中文', null),
+                                (AppLanguage.zhHant, '繁體中文', null),
+                                (AppLanguage.en, 'English', null),
+                              ],
+                            ),
                           ),
-                        ],
-                      ),
-
-                      if (showDesktopWindowSection) ...[
-                        const SizedBox(height: 32),
-
-                        // 4. Desktop Window & System Tray
-                        _SectionHeader(
-                          key: _sectionKeys[_SettingsSection.window],
-                          title: l10n.desktopWindowTitle,
-                          subtitle: l10n.desktopWindowSub,
-                        ),
-                        const SizedBox(height: 12),
-                        CladeSetCard(
-                          children: [
+                          if (showDesktopWindowSection)
                             CladeSetRow(
                               title: l10n.minimizeToTrayTitle,
                               subtitle: l10n.minimizeToTraySub,
@@ -773,17 +728,16 @@ class _SettingsViewState extends State<SettingsView> {
                                 onChanged: state.setMinimizeToTrayOnClose,
                               ),
                             ),
-                          ],
-                        ),
-                      ],
+                        ],
+                      ),
 
                       const SizedBox(height: 32),
 
-                      // 5. Chat Pacing & Companionship (Debounce + Proactive)
+                      // 4. Chat & Memory (Debounce + Proactive + Auto Memory)
                       _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.companion],
-                        title: l10n.companionSectionTitle,
-                        subtitle: l10n.companionSectionSub,
+                        key: _sectionKeys[_SettingsSection.chatMemory],
+                        title: l10n.chatMemorySectionTitle,
+                        subtitle: l10n.chatMemorySectionSub,
                       ),
                       const SizedBox(height: 12),
                       CladeSetCard(
@@ -988,15 +942,9 @@ class _SettingsViewState extends State<SettingsView> {
                         ],
                       ),
 
-                      const SizedBox(height: 32),
-
-                      // 6. Auto Memory Extraction
-                      _SectionHeader(
-                        key: _sectionKeys[_SettingsSection.memory],
-                        title: l10n.autoMemoryTitle,
-                        subtitle: l10n.autoMemorySub,
-                      ),
                       const SizedBox(height: 12),
+
+                      // Auto Memory Extraction & Context Compression card
                       CladeSetCard(
                         children: [
                           CladeSetRow(
@@ -1221,6 +1169,53 @@ class _SettingsViewState extends State<SettingsView> {
           ],
         ),
       ],
+    );
+  }
+}
+
+class _LabeledSettingBlock extends StatelessWidget {
+  const _LabeledSettingBlock({
+    required this.isCompact,
+    required this.title,
+    required this.subtitle,
+    required this.child,
+  });
+
+  final bool isCompact;
+  final String title;
+  final String subtitle;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    final horizontalPadding = isCompact ? 12.0 : 18.0;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(horizontalPadding, 14, horizontalPadding, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              color: warm.ink,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            subtitle,
+            style: TextStyle(
+              color: warm.muted,
+              fontSize: 12,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 10),
+          child,
+        ],
+      ),
     );
   }
 }

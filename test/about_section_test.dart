@@ -426,7 +426,9 @@ void main() {
   });
 
   group('SettingsView directory navigation', () {
-    testWidgets('jumps reliably between About, Language, and API Providers', (tester) async {
+    testWidgets(
+      'jumps reliably between About, Chat & Memory, General, and API Providers',
+      (tester) async {
       SharedPreferences.setMockInitialValues({});
       DatabaseHelper.ensurePlatformInitialized();
       late DatabaseHelper dbHelper;
@@ -473,13 +475,21 @@ void main() {
       final aboutOffset = currentOffset();
       expect(aboutOffset, greaterThan(200));
 
-      // Jump back up to Language from the bottom.
-      await tester.tap(find.text('界面语言').first);
+      // Jump back up to Chat & Memory from the bottom.
+      await tester.tap(find.text('对话与记忆').first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      final languageOffset = currentOffset();
-      expect(languageOffset, lessThan(aboutOffset));
-      expect(languageOffset, greaterThan(0));
+      final chatMemoryOffset = currentOffset();
+      expect(chatMemoryOffset, lessThan(aboutOffset));
+      expect(chatMemoryOffset, greaterThan(0));
+
+      // Jump further up to General (Appearance + Language + Desktop Window).
+      await tester.tap(find.text('通用设置').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final generalOffset = currentOffset();
+      expect(generalOffset, lessThan(chatMemoryOffset));
+      expect(generalOffset, greaterThan(0));
 
       // Jump back to top via API Providers.
       await tester.tap(find.text('API 接口').first);

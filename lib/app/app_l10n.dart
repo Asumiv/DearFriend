@@ -466,10 +466,8 @@ class AppL10n {
   // ---------------------------------------------------------------------------
   String get settingsDirectory => _pick('设置目录', '設定目錄', 'SETTINGS');
   String get settingsNavProviders => _pick('API 接口', 'API 介面', 'API Providers');
-  String get settingsNavAppearance => _pick('外观主题', '外觀主題', 'Appearance');
-  String get settingsNavLanguage => _pick('界面语言', '介面語言', 'Language');
-  String get settingsNavWindow => _pick('桌面窗口', '桌面視窗', 'Desktop Window');
-  String get settingsNavMemory => _pick('长期记忆', '長期記憶', 'Long-Term Memory');
+  String get settingsNavGeneral => _pick('通用设置', '一般設定', 'General');
+  String get settingsNavChatMemory => _pick('对话与记忆', '對話與記憶', 'Chat & Memory');
   String get settingsNavBackup => _pick('本地备份', '本機備份', 'Local Backup');
   String get settingsNavAbout => _pick('关于', '關於', 'About');
 
@@ -497,6 +495,13 @@ class AppL10n {
   String get addProviderCardTitle => _pick('新增接口', '新增介面', 'Add provider');
   String get addProviderCardSub => _pick('OpenAI 兼容协议', 'OpenAI 相容協議', 'OpenAI-compatible');
 
+  String get generalSectionTitle => _pick('通用设置', '一般設定', 'General');
+  String get generalSectionSub => _pick(
+        '外观主题、界面语言与基础应用偏好',
+        '外觀主題、介面語言與基礎應用偏好',
+        'Theme, display language, and basic app preferences',
+      );
+
   String get appearanceTitle => _pick('外观主题', '外觀主題', 'Appearance');
   String get appearanceSub => _pick(
         '暖米白羊皮纸浅色与温润炭黑深色，与顶栏一键切换同步',
@@ -514,12 +519,6 @@ class AppL10n {
         'Switch display language (Simplified Chinese / Traditional Chinese / English) immediately',
       );
 
-  String get desktopWindowTitle => _pick('桌面窗口', '桌面視窗', 'Desktop Window');
-  String get desktopWindowSub => _pick(
-        '控制关闭窗口时的驻留与系统托盘行为',
-        '控制關閉視窗時的駐留與系統匣行為',
-        'Control window close behavior and system tray presence',
-      );
   String get minimizeToTrayTitle =>
       _pick('关闭时最小化到托盘', '關閉時最小化到系統匣', 'Minimize to tray on close');
   String get minimizeToTraySub => _pick(
@@ -530,11 +529,12 @@ class AppL10n {
   String get trayShowWindow => _pick('显示主窗口', '顯示主視窗', 'Show DearFriend');
   String get trayQuitApp => _pick('退出 DearFriend', '結束 DearFriend', 'Quit DearFriend');
 
-  String get autoMemoryTitle => _pick('长期记忆自动整理', '長期記憶自動整理', 'Automatic Memory Distillation');
-  String get autoMemorySub => _pick(
-        '达到设定对话轮数后在后台静默提炼细节并更新前情摘要',
-        '達到設定對話輪數後在背景靜默提煉細節並更新前情摘要',
-        'Silently extracts noteworthy details and updates the summary after a set number of turns',
+  String get chatMemorySectionTitle =>
+      _pick('对话与记忆', '對話與記憶', 'Chat & Memory');
+  String get chatMemorySectionSub => _pick(
+        '调节消息节奏、主动问候，以及长期记忆提炼与上下文压缩',
+        '調節訊息節奏、主動問候，以及長期記憶提煉與上下文壓縮',
+        'Adjust chat pacing, gentle check-ins, automatic memory distillation, and context compression',
       );
   String get autoMemoryToggleTitle =>
       _pick('定时静默提炼长期记忆', '定時靜默提煉長期記憶', 'Background silent distillation');
@@ -1129,15 +1129,6 @@ class AppL10n {
       _pick('QQ · 微信', 'QQ · 微信', 'QQ · WeChat');
 
   // --- Consecutive message debounce merging ---
-  String get settingsNavCompanion =>
-      _pick('对话与陪伴', '對話與陪伴', 'Chat & Care');
-  String get companionSectionTitle =>
-      _pick('对话节奏与陪伴', '對話節奏與陪伴', 'Chat Pacing & Care');
-  String get companionSectionSub => _pick(
-        '让聊天更贴近真人微信的呼吸感，并按需开启轻柔的主动问候。',
-        '讓聊天更貼近真人微信的呼吸感，並按需開啟輕柔的主動問候。',
-        'Make conversations feel natural like real messaging, with optional gentle check-ins.',
-      );
   String get debounceToggleTitle =>
       _pick('连发消息合并', '連發訊息合併', 'Merge burst messages');
   String get debounceToggleSub => _pick(
