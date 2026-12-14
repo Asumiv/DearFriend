@@ -631,9 +631,9 @@ class AppL10n {
   String get baseUrlRequired => _pick('请输入 Base URL', '請輸入 Base URL', 'Enter a Base URL');
   String get modelIdLabel => _pick('模型名称 (Model ID) *', '模型名稱 (Model ID) *', 'Model ID *');
   String get modelIdHint => _pick(
-        '例如：deepseek-chat / gpt-4o-mini',
-        '例如：deepseek-chat / gpt-4o-mini',
-        'e.g. deepseek-chat / gpt-4o-mini',
+        '例如：deepseek-flash / gpt-4o-mini',
+        '例如：deepseek-flash / gpt-4o-mini',
+        'e.g. deepseek-flash / gpt-4o-mini',
       );
   String get modelIdRequired => _pick('请输入模型名称', '請輸入模型名稱', 'Enter a model ID');
   String get fetchModels => _pick('拉取模型', '拉取模型', 'Fetch');

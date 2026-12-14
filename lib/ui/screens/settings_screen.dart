@@ -1108,7 +1108,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
 
   static const _presets = [
     ('OpenAI', 'https://api.openai.com/v1', 'gpt-4o-mini'),
-    ('DeepSeek', 'https://api.deepseek.com/v1', 'deepseek-chat'),
+    ('DeepSeek', 'https://api.deepseek.com/v1', 'deepseek-flash'),
     ('OpenRouter', 'https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4'),
     ('SiliconFlow', 'https://api.siliconflow.cn/v1', 'Qwen/Qwen2.5-72B-Instruct'),
   ];
