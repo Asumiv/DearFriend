@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -10,8 +12,10 @@ import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
 import '../../data/models/im_channel_binding.dart';
 import '../../data/models/persona.dart';
+import '../../services/app_update_service.dart';
 import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
+import '../widgets/about_section.dart';
 import '../widgets/chat_composer.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_command_palette.dart';
@@ -31,6 +35,7 @@ class HomeScreen extends StatefulWidget {
     super.key,
     this.nowProvider,
     this.onExitApp,
+    this.urlLauncher,
   });
 
   /// Optional clock override for deterministic testing of double-back exit.
@@ -38,6 +43,9 @@ class HomeScreen extends StatefulWidget {
 
   /// Optional exit callback override for testing (defaults to [SystemNavigator.pop]).
   final VoidCallback? onExitApp;
+
+  /// Optional external URL launcher override for testing update downloads.
+  final Future<bool> Function(String url)? urlLauncher;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -56,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _lastStreamingSnapshot = '';
   int _heroPromptIndex = 0;
   DateTime? _lastBackPressedAt;
+  bool _updateModalOpen = false;
 
   bool get _isAndroidMobile =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -368,6 +377,30 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _presentAutoUpdateModal(
+    AppState state,
+    UpdateCheckResult update,
+  ) async {
+    state.markUpdatePrompted(update);
+    try {
+      await showUpdateAvailableModal(
+        context,
+        currentVersionDisplay: state.appVersion.displayVersion,
+        result: update,
+        urlLauncher: widget.urlLauncher,
+      );
+    } finally {
+      _updateModalOpen = false;
+    }
+  }
+
+  Future<void> _openAvailableUpdateModal(AppState state) async {
+    final update = state.latestUpdate;
+    if (update == null || !update.hasUpdate || _updateModalOpen) return;
+    _updateModalOpen = true;
+    await _presentAutoUpdateModal(state, update);
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -401,6 +434,18 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       );
+    }
+
+    final pendingUpdate = state.pendingAutoUpdatePrompt;
+    if (pendingUpdate != null && !_updateModalOpen) {
+      _updateModalOpen = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          _updateModalOpen = false;
+          return;
+        }
+        unawaited(_presentAutoUpdateModal(state, pendingUpdate));
+      });
     }
 
     // Auto-scroll when switching personas or when new messages/chunks arrive.
@@ -634,6 +679,29 @@ class _HomeScreenState extends State<HomeScreen> {
               onTap: () => _openCommandPalette(state),
             ),
             const SizedBox(width: 6),
+          ],
+          if (state.hasAvailableUpdate && state.latestUpdate != null) ...[
+            if (!isCompactMast)
+              CladePillBadge(
+                label: l10n.updateAvailableBadge(
+                  state.latestUpdate!.displayLatestVersion,
+                ),
+                icon: Icons.system_update_alt_rounded,
+                accent: true,
+                mono: true,
+                onTap: () => _openAvailableUpdateModal(state),
+              )
+            else
+              CladeCircleButton(
+                icon: Icons.system_update_alt_rounded,
+                tooltip: l10n.updateAvailableBadge(
+                  state.latestUpdate!.displayLatestVersion,
+                ),
+                size: 30,
+                active: true,
+                onTap: () => _openAvailableUpdateModal(state),
+              ),
+            SizedBox(width: isCompactMast ? 6 : 8),
           ],
           if (state.providers.isEmpty) ...[
             CladeCircleButton(

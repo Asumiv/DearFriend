@@ -2,12 +2,90 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../../app/app_info.dart';
 import '../../app/app_l10n.dart';
+import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../services/app_update_service.dart';
 import 'clade_ui.dart';
+
+/// Opens an external HTTPS URL, falling back to copying it to clipboard with a
+/// toast if the host OS cannot launch a browser.
+Future<void> openExternalUpdateUrl(
+  BuildContext context,
+  String url, {
+  Future<bool> Function(String url)? urlLauncher,
+}) async {
+  final launcher = urlLauncher ?? AppUpdateService.openExternalUrl;
+  final opened = await launcher(url);
+  if (opened || !context.mounted) return;
+  await Clipboard.setData(ClipboardData(text: url));
+  if (!context.mounted) return;
+  showCladeToast(context, context.l10n.openLinkFailToast);
+}
+
+/// Presents DearFriend's Clade-styled update available modal with release notes
+/// and a direct button to open the GitHub Releases page.
+Future<void> showUpdateAvailableModal(
+  BuildContext context, {
+  required String currentVersionDisplay,
+  required UpdateCheckResult result,
+  Future<bool> Function(String url)? urlLauncher,
+}) async {
+  final l10n = context.l10n;
+  final notes = (result.releaseNotes != null &&
+          result.releaseNotes!.trim().isNotEmpty)
+      ? result.releaseNotes!.trim()
+      : l10n.updateModalDefaultNotes;
+
+  await showCladeModal<void>(
+    context: context,
+    title: l10n.updateModalTitle(result.displayLatestVersion),
+    subtitle: l10n.updateModalSub(
+      currentVersionDisplay,
+      result.displayLatestVersion,
+    ),
+    maxWidth: 480,
+    bodyBuilder: (ctx) {
+      final warm = ctx.warm;
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 280),
+        child: SingleChildScrollView(
+          child: SelectableText(
+            notes,
+            style: TextStyle(
+              color: warm.body,
+              fontSize: 13.5,
+              height: 1.55,
+            ),
+          ),
+        ),
+      );
+    },
+    actionsBuilder: (ctx) => [
+      TextButton(
+        onPressed: () => Navigator.pop(ctx),
+        child: Text(ctx.l10n.close),
+      ),
+      FilledButton.icon(
+        onPressed: () {
+          Navigator.pop(ctx);
+          unawaited(
+            openExternalUpdateUrl(
+              context,
+              result.releaseUrl,
+              urlLauncher: urlLauncher,
+            ),
+          );
+        },
+        icon: const Icon(Icons.open_in_new_rounded, size: 15),
+        label: Text(ctx.l10n.goToDownload),
+      ),
+    ],
+  );
+}
 
 /// Settings About workspace block:
 /// 1. App identity & version card with "Check updates" action.
@@ -32,44 +110,72 @@ class AboutSection extends StatefulWidget {
 }
 
 class _AboutSectionState extends State<AboutSection> {
-  late final AppUpdateService _updateService;
-  late final bool _ownsUpdateService;
+  AppUpdateService? _localUpdateService;
+  bool _ownsLocalUpdateService = false;
 
-  AppVersionInfo _versionInfo = AppInfo.fallback;
-  bool _checkingUpdate = false;
-  UpdateCheckResult? _latestUpdate;
+  AppVersionInfo _localVersionInfo = AppInfo.fallback;
+  bool _localCheckingUpdate = false;
+  UpdateCheckResult? _localLatestUpdate;
   bool _starBannerDismissed = false;
+  bool _versionInitStarted = false;
+
+  bool get _hasExplicitOverrides =>
+      widget.updateService != null || widget.versionLoader != null;
+
+  AppState? _maybeAppState(BuildContext context, {required bool listen}) {
+    if (_hasExplicitOverrides) return null;
+    try {
+      return Provider.of<AppState>(context, listen: listen);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  AppUpdateService _ensureLocalUpdateService() {
+    final existing = _localUpdateService;
+    if (existing != null) return existing;
+    final injected = widget.updateService;
+    if (injected != null) {
+      _localUpdateService = injected;
+      _ownsLocalUpdateService = false;
+      return injected;
+    }
+    final created = AppUpdateService();
+    _localUpdateService = created;
+    _ownsLocalUpdateService = true;
+    return created;
+  }
 
   @override
-  void initState() {
-    super.initState();
-    _ownsUpdateService = widget.updateService == null;
-    _updateService = widget.updateService ?? AppUpdateService();
-    unawaited(_loadVersion());
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_versionInitStarted) return;
+    _versionInitStarted = true;
+    final appState = _maybeAppState(context, listen: false);
+    if (appState != null) {
+      unawaited(appState.ensureAppVersionLoaded());
+    } else {
+      unawaited(_loadLocalVersion());
+    }
   }
 
   @override
   void dispose() {
-    if (_ownsUpdateService) {
-      _updateService.dispose();
+    if (_ownsLocalUpdateService) {
+      _localUpdateService?.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _loadVersion() async {
+  Future<void> _loadLocalVersion() async {
     final loader = widget.versionLoader ?? AppInfo.loadVersion;
     final info = await loader();
     if (!mounted) return;
-    setState(() => _versionInfo = info);
+    setState(() => _localVersionInfo = info);
   }
 
   Future<void> _openUrl(String url) async {
-    final launcher = widget.urlLauncher ?? AppUpdateService.openExternalUrl;
-    final opened = await launcher(url);
-    if (opened || !mounted) return;
-    await Clipboard.setData(ClipboardData(text: url));
-    if (!mounted) return;
-    showCladeToast(context, context.l10n.openLinkFailToast);
+    await openExternalUpdateUrl(context, url, urlLauncher: widget.urlLauncher);
   }
 
   Future<void> _copyRepoUrl() async {
@@ -79,30 +185,56 @@ class _AboutSectionState extends State<AboutSection> {
   }
 
   Future<void> _checkForUpdates() async {
-    if (_checkingUpdate) return;
-    setState(() => _checkingUpdate = true);
+    final appState = _maybeAppState(context, listen: false);
+    if (appState != null) {
+      if (appState.isCheckingUpdate) return;
+      try {
+        final result = await appState.checkForUpdates(silent: false);
+        if (!mounted || result == null) return;
+        if (result.hasUpdate) {
+          appState.markUpdatePrompted(result);
+          await _showUpdateModal(result, appState.appVersion.displayVersion);
+        } else {
+          showCladeToast(
+            context,
+            context.l10n.alreadyLatestToast(appState.appVersion.displayVersion),
+          );
+        }
+      } catch (_) {
+        if (!mounted) return;
+        showCladeToast(
+          context,
+          context.l10n.checkUpdateFailToast,
+          isError: true,
+        );
+      }
+      return;
+    }
+
+    if (_localCheckingUpdate) return;
+    setState(() => _localCheckingUpdate = true);
 
     try {
-      final result = await _updateService.checkForUpdate(
-        currentVersion: _versionInfo.version,
+      final result = await _ensureLocalUpdateService().checkForUpdate(
+        currentVersion: _localVersionInfo.version,
       );
       if (!mounted) return;
       setState(() {
-        _checkingUpdate = false;
-        _latestUpdate = result;
+        _localCheckingUpdate = false;
+        _localLatestUpdate = result;
       });
 
       if (result.hasUpdate) {
-        await _showUpdateModal(result);
+        await _showUpdateModal(result, _localVersionInfo.displayVersion);
       } else {
         showCladeToast(
           context,
-          context.l10n.alreadyLatestToast(_versionInfo.displayVersion),
+          context.l10n.alreadyLatestToast(_localVersionInfo.displayVersion),
         );
       }
     } catch (_) {
       if (!mounted) return;
-      setState(() => _checkingUpdate = false);
+      setState(() => _localCheckingUpdate = false);
       showCladeToast(
         context,
         context.l10n.checkUpdateFailToast,
@@ -111,51 +243,15 @@ class _AboutSectionState extends State<AboutSection> {
     }
   }
 
-  Future<void> _showUpdateModal(UpdateCheckResult result) async {
-    final l10n = context.l10n;
-    final notes = (result.releaseNotes != null &&
-            result.releaseNotes!.trim().isNotEmpty)
-        ? result.releaseNotes!.trim()
-        : l10n.updateModalDefaultNotes;
-
-    await showCladeModal<void>(
-      context: context,
-      title: l10n.updateModalTitle(result.displayLatestVersion),
-      subtitle: l10n.updateModalSub(
-        _versionInfo.displayVersion,
-        result.displayLatestVersion,
-      ),
-      maxWidth: 480,
-      bodyBuilder: (ctx) {
-        final warm = ctx.warm;
-        return ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 280),
-          child: SingleChildScrollView(
-            child: SelectableText(
-              notes,
-              style: TextStyle(
-                color: warm.body,
-                fontSize: 13.5,
-                height: 1.55,
-              ),
-            ),
-          ),
-        );
-      },
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx),
-          child: Text(ctx.l10n.close),
-        ),
-        FilledButton.icon(
-          onPressed: () {
-            Navigator.pop(ctx);
-            unawaited(_openUrl(result.releaseUrl));
-          },
-          icon: const Icon(Icons.open_in_new_rounded, size: 15),
-          label: Text(ctx.l10n.goToDownload),
-        ),
-      ],
+  Future<void> _showUpdateModal(
+    UpdateCheckResult result,
+    String currentVersionDisplay,
+  ) async {
+    await showUpdateAvailableModal(
+      context,
+      currentVersionDisplay: currentVersionDisplay,
+      result: result,
+      urlLauncher: widget.urlLauncher,
     );
   }
 
@@ -163,18 +259,22 @@ class _AboutSectionState extends State<AboutSection> {
   Widget build(BuildContext context) {
     final warm = context.warm;
     final l10n = context.l10n;
+    final appState = _maybeAppState(context, listen: true);
+    final versionInfo = appState?.appVersion ?? _localVersionInfo;
+    final checkingUpdate = appState?.isCheckingUpdate ?? _localCheckingUpdate;
+    final latestUpdate = appState?.latestUpdate ?? _localLatestUpdate;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // 1. App identity & version card
         _AboutVersionCard(
-          versionDisplay: _versionInfo.displayVersion,
-          checkingUpdate: _checkingUpdate,
-          latestUpdate: _latestUpdate,
+          versionDisplay: versionInfo.displayVersion,
+          checkingUpdate: checkingUpdate,
+          latestUpdate: latestUpdate,
           onCheckUpdate: _checkForUpdates,
-          onTapUpdateBadge: _latestUpdate != null && _latestUpdate!.hasUpdate
-              ? () => _showUpdateModal(_latestUpdate!)
+          onTapUpdateBadge: latestUpdate != null && latestUpdate.hasUpdate
+              ? () => _showUpdateModal(latestUpdate, versionInfo.displayVersion)
               : null,
         ),
 

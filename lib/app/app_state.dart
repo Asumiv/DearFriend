@@ -13,6 +13,7 @@ import '../data/models/im_channel_binding.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
+import '../services/app_update_service.dart';
 import '../services/context_compressor.dart';
 import '../services/desktop_window_service.dart';
 import '../services/im/im_channel_adapter.dart';
@@ -23,6 +24,7 @@ import '../services/openai_chat_service.dart';
 import '../services/pacing_engine.dart';
 import '../services/prompt_builder.dart';
 import '../services/token_estimator.dart';
+import 'app_info.dart';
 import 'app_l10n.dart';
 
 class ContextCompressionOutcome {
@@ -46,9 +48,16 @@ class AppState extends ChangeNotifier {
     required this._store,
     required this._chatService,
     ImChannelManager? imChannelManager,
+    AppUpdateService? updateService,
+    Future<AppVersionInfo> Function()? versionLoader,
+    this.autoUpdateCheckEnabled = false,
+    this.updateCheckInterval = defaultUpdateCheckInterval,
   })  : _memoryExtractor = MemoryExtractor(_chatService),
         _contextCompressor = ContextCompressor(_chatService),
-        _imManager = imChannelManager ?? ImChannelManager() {
+        _imManager = imChannelManager ?? ImChannelManager(),
+        _updateService = updateService ?? AppUpdateService(),
+        _ownsUpdateService = updateService == null,
+        _versionLoader = versionLoader ?? AppInfo.loadVersion {
     _imManager.onInboundMessage = _handleIncomingImMessage;
     _imManager.onStatusChanged = _safeNotifyListeners;
     _imManager.onChannelAutoDisabled = _handleImChannelAutoDisabled;
@@ -59,6 +68,11 @@ class AppState extends ChangeNotifier {
   final MemoryExtractor _memoryExtractor;
   final ContextCompressor _contextCompressor;
   final ImChannelManager _imManager;
+  final AppUpdateService _updateService;
+  final bool _ownsUpdateService;
+  final Future<AppVersionInfo> Function() _versionLoader;
+  final bool autoUpdateCheckEnabled;
+  final Duration updateCheckInterval;
   final _uuid = const Uuid();
 
   static const _prefThemeMode = 'theme_mode';
@@ -76,6 +90,7 @@ class AppState extends ChangeNotifier {
   static const int maxSummaryChunksBeforeArchive = 6;
   static const int archiveMergeBatchSize = 4;
   static const int maxTurnsPerCompressionBatch = 60;
+  static const Duration defaultUpdateCheckInterval = Duration(hours: 6);
 
   bool _initialized = false;
   bool _disposed = false;
@@ -113,8 +128,38 @@ class AppState extends ChangeNotifier {
   StreamSubscription<String>? _streamSub;
   Completer<void>? _skipPacingCompleter;
 
+  // App update check state
+  AppVersionInfo _appVersion = AppInfo.fallback;
+  bool _appVersionLoaded = false;
+  UpdateCheckResult? _latestUpdate;
+  bool _isCheckingUpdate = false;
+  String? _lastPromptedUpdateKey;
+  String? _pendingAutoPromptKey;
+  Timer? _updateCheckTimer;
+  Future<UpdateCheckResult>? _inFlightUpdateCheck;
+  bool _inFlightHasManualCaller = false;
+
   // Getters
   bool get initialized => _initialized;
+  AppVersionInfo get appVersion => _appVersion;
+  UpdateCheckResult? get latestUpdate => _latestUpdate;
+  bool get isCheckingUpdate => _isCheckingUpdate;
+  bool get hasAvailableUpdate => _latestUpdate?.hasUpdate ?? false;
+
+  /// Returns the latest available update if it was discovered by a background
+  /// check and has not been automatically presented to the user yet during
+  /// this app session.
+  UpdateCheckResult? get pendingAutoUpdatePrompt {
+    final update = _latestUpdate;
+    if (update == null || !update.hasUpdate) return null;
+    final key = _updatePromptKey(update);
+    if (key.isEmpty ||
+        key != _pendingAutoPromptKey ||
+        key == _lastPromptedUpdateKey) {
+      return null;
+    }
+    return update;
+  }
   ThemeMode get themeMode => _themeMode;
   AppLanguage get language => _language;
   bool get autoMemoryEnabled => _autoMemoryEnabled;
@@ -269,6 +314,138 @@ class AppState extends ChangeNotifier {
     await _reloadAll();
     _initialized = true;
     _safeNotifyListeners();
+
+    if (autoUpdateCheckEnabled) {
+      _startAutoUpdateChecks();
+    } else {
+      unawaited(ensureAppVersionLoaded());
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // App Update Checks (Startup + Periodic + Manual)
+  // ---------------------------------------------------------------------------
+  static String _updatePromptKey(UpdateCheckResult result) {
+    final raw = (result.releaseTag ?? result.latestVersion ?? '').trim();
+    return raw.toLowerCase();
+  }
+
+  Future<AppVersionInfo> ensureAppVersionLoaded() async {
+    if (_appVersionLoaded) return _appVersion;
+    try {
+      final loaded = await _versionLoader();
+      if (_disposed) return _appVersion;
+      _appVersion = loaded;
+      _appVersionLoaded = true;
+      _safeNotifyListeners();
+    } catch (_) {
+      _appVersionLoaded = true;
+    }
+    return _appVersion;
+  }
+
+  void _startAutoUpdateChecks() {
+    if (_disposed) return;
+    unawaited(checkForUpdates(silent: true));
+    _updateCheckTimer?.cancel();
+    if (updateCheckInterval > Duration.zero) {
+      _updateCheckTimer = Timer.periodic(updateCheckInterval, (_) {
+        if (_disposed) {
+          _updateCheckTimer?.cancel();
+          _updateCheckTimer = null;
+          return;
+        }
+        unawaited(checkForUpdates(silent: true));
+      });
+    }
+  }
+
+  /// Marks [result] as already prompted automatically so subsequent periodic
+  /// checks do not repeatedly interrupt the user for the same version.
+  void markUpdatePrompted(UpdateCheckResult result) {
+    final key = _updatePromptKey(result);
+    if (key.isEmpty) return;
+    final changed =
+        _lastPromptedUpdateKey != key || _pendingAutoPromptKey != null;
+    _lastPromptedUpdateKey = key;
+    if (_pendingAutoPromptKey == key) {
+      _pendingAutoPromptKey = null;
+    }
+    if (changed) {
+      _safeNotifyListeners();
+    }
+  }
+
+  /// Checks for a newer DearFriend release.
+  ///
+  /// When [silent] is `true` (startup / periodic background checks), network or
+  /// server failures return `null` without throwing. When [silent] is `false`
+  /// (manual check button), errors are rethrown so the UI can show feedback.
+  Future<UpdateCheckResult?> checkForUpdates({bool silent = false}) async {
+    if (_disposed) return null;
+
+    if (!silent) {
+      _inFlightHasManualCaller = true;
+    }
+
+    final existing = _inFlightUpdateCheck;
+    if (existing != null) {
+      try {
+        return await existing;
+      } catch (_) {
+        if (silent) return null;
+        rethrow;
+      }
+    }
+
+    final future = _runUpdateCheck(triggeredSilently: silent);
+    _inFlightUpdateCheck = future;
+    try {
+      return await future;
+    } catch (_) {
+      if (silent) return null;
+      rethrow;
+    } finally {
+      if (identical(_inFlightUpdateCheck, future)) {
+        _inFlightUpdateCheck = null;
+        _inFlightHasManualCaller = false;
+      }
+    }
+  }
+
+  Future<UpdateCheckResult> _runUpdateCheck({
+    required bool triggeredSilently,
+  }) async {
+    _isCheckingUpdate = true;
+    _safeNotifyListeners();
+
+    try {
+      final versionInfo = await ensureAppVersionLoaded();
+      final result = await _updateService.checkForUpdate(
+        currentVersion: versionInfo.version,
+      );
+      if (!_disposed) {
+        _latestUpdate = result;
+        final key = _updatePromptKey(result);
+        if (result.hasUpdate && key.isNotEmpty) {
+          final isManual = !triggeredSilently || _inFlightHasManualCaller;
+          if (isManual) {
+            _lastPromptedUpdateKey = key;
+            _pendingAutoPromptKey = null;
+          } else if (key != _lastPromptedUpdateKey) {
+            _pendingAutoPromptKey = key;
+          }
+        } else {
+          _pendingAutoPromptKey = null;
+        }
+      }
+      return result;
+    } finally {
+      if (!_disposed) {
+        _isCheckingUpdate = false;
+        _safeNotifyListeners();
+      }
+    }
   }
 
   Future<void> _reloadAll() async {
@@ -1652,6 +1829,11 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _updateCheckTimer?.cancel();
+    _updateCheckTimer = null;
+    if (_ownsUpdateService) {
+      _updateService.dispose();
+    }
     _generationToken++;
     _streamSub?.cancel();
     _streamSub = null;

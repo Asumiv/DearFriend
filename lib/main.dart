@@ -22,6 +22,7 @@ void main() {
       create: (_) => AppState(
         store: store,
         chatService: chatService,
+        autoUpdateCheckEnabled: true,
       )..initialize(),
       child: const DearFriendApp(),
     ),

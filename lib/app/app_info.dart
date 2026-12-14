@@ -27,6 +27,8 @@ abstract final class AppInfo {
   static const String repoName = 'DearFriend';
   static const String repoUrl = 'https://github.com/$repoOwner/$repoName';
   static const String releasesUrl = '$repoUrl/releases';
+  static const String latestReleaseWebUrl = '$releasesUrl/latest';
+  static const String releasesAtomUrl = '$releasesUrl.atom';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/$repoOwner/$repoName/releases/latest';
 
