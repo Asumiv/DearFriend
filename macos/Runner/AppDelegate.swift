@@ -1,6 +1,7 @@
 import Cocoa
 import Darwin
 import FlutterMacOS
+import System
 
 @main
 class AppDelegate: FlutterAppDelegate {
@@ -8,7 +9,7 @@ class AppDelegate: FlutterAppDelegate {
     "com.dearfriend.DearFriend.activateExistingInstance"
   )
 
-  private var instanceLockFd: Int32 = -1
+  private var instanceLockFd: FileDescriptor?
   private var activationObserver: NSObjectProtocol?
 
   private var appMainWindow: MainFlutterWindow? {
@@ -83,12 +84,18 @@ class AppDelegate: FlutterAppDelegate {
       withIntermediateDirectories: true
     )
     let lockPath = cachesDir.appendingPathComponent("dearfriend.instance.lock").path
-    let fd = open(lockPath, O_CREAT | O_RDWR, CInt(0o600))
-    if fd < 0 {
+    guard let fd = try? lockPath.withCString({ cPath in
+      try FileDescriptor.open(
+        cPath,
+        .readWrite,
+        options: [.create, .closeOnExec],
+        permissions: [.ownerRead, .ownerWrite]
+      )
+    }) else {
       return !hasOtherRunningInstance()
     }
-    if flock(fd, LOCK_EX | LOCK_NB) != 0 {
-      close(fd)
+    if flock(fd.rawValue, LOCK_EX | LOCK_NB) != 0 {
+      try? fd.close()
       return false
     }
     instanceLockFd = fd
@@ -96,10 +103,10 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   private func releaseSingleInstanceLock() {
-    if instanceLockFd >= 0 {
-      flock(instanceLockFd, LOCK_UN)
-      close(instanceLockFd)
-      instanceLockFd = -1
+    if let fd = instanceLockFd {
+      flock(fd.rawValue, LOCK_UN)
+      try? fd.close()
+      instanceLockFd = nil
     }
   }
 
