@@ -470,6 +470,7 @@ class AppL10n {
   String get settingsNavLanguage => _pick('界面语言', '介面語言', 'Language');
   String get settingsNavMemory => _pick('长期记忆', '長期記憶', 'Long-Term Memory');
   String get settingsNavBackup => _pick('本地备份', '本機備份', 'Local Backup');
+  String get settingsNavAbout => _pick('关于', '關於', 'About');
 
   String get settingsHeadline => _pick('设置', '設定', 'Settings');
   String get settingsSubtitle => _pick(
@@ -545,6 +546,64 @@ class AppL10n {
         '支持与现有数据增量合并或整库覆盖恢复',
         '支援與現有資料增量合併或整庫覆蓋還原',
         'Merge incrementally with existing data or replace the full database',
+      );
+
+  // About section
+  String get aboutTitle => _pick('关于', '關於', 'About');
+  String get aboutSub => _pick(
+        '应用版本信息、检查更新与开源项目仓库',
+        '應用程式版本資訊、檢查更新與開源專案倉庫',
+        'Version info, release updates, and open-source repository',
+      );
+  String aboutVersionLabel(String version) =>
+      _pick('版本 $version', '版本 $version', 'Version $version');
+  String get checkUpdates => _pick('检查更新', '檢查更新', 'Check updates');
+  String get checkingUpdates => _pick('检查中…', '檢查中…', 'Checking…');
+  String alreadyLatestToast(String version) => _pick(
+        '当前已是最新版本 ($version)',
+        '目前已是最新版本 ($version)',
+        'Already up to date ($version)',
+      );
+  String updateAvailableBadge(String version) =>
+      _pick('新版本 $version', '新版本 $version', 'New $version');
+  String updateModalTitle(String version) =>
+      _pick('发现新版本 $version', '發現新版本 $version', 'New Version $version');
+  String updateModalSub(String current, String latest) => _pick(
+        '当前版本 $current · 最新版本 $latest',
+        '目前版本 $current · 最新版本 $latest',
+        'Current $current · Latest $latest',
+      );
+  String get updateModalDefaultNotes => _pick(
+        '前往 GitHub Releases 查看完整更新日志并下载对应平台安装包。',
+        '前往 GitHub Releases 檢視完整更新日誌並下載對應平台安裝包。',
+        'Visit GitHub Releases to view full release notes and download installers.',
+      );
+  String get goToDownload => _pick('前往下载', '前往下載', 'Download');
+  String get checkUpdateFailToast => _pick(
+        '检查更新失败，请检查网络或前往 Releases 查看',
+        '檢查更新失敗，請檢查網路或前往 Releases 檢視',
+        'Update check failed. Check your network or visit Releases',
+      );
+  String get githubStarPrompt => _pick(
+        '如果 DearFriend 帮到了你，请在 GitHub 点个 Star，这对我们意义重大',
+        '如果 DearFriend 幫到了你，請在 GitHub 點個 Star，這對我們意義重大',
+        'If DearFriend has been helpful, please star us on GitHub — it means a lot',
+      );
+  String get goStarOnGithub => _pick('去点 Star', '去點 Star', 'Star on GitHub');
+  String get dismissStarBannerTooltip => _pick('隐藏提示', '隱藏提示', 'Dismiss');
+  String get aboutRepoTitle => _pick('开源仓库', '開源倉庫', 'GitHub Repository');
+  String get aboutReleasesTitle =>
+      _pick('发行版本与更新日志', '發行版本與更新日誌', 'Releases & Changelog');
+  String get aboutReleasesSub => _pick(
+        '前往 GitHub Releases 下载 Windows / macOS / Android 安装包',
+        '前往 GitHub Releases 下載 Windows / macOS / Android 安裝包',
+        'Download Windows, macOS, and Android builds from GitHub Releases',
+      );
+  String get copyRepoUrlTooltip => _pick('复制仓库地址', '複製倉庫位址', 'Copy repository URL');
+  String get openLinkFailToast => _pick(
+        '无法打开外部浏览器，已复制链接到剪贴板',
+        '無法開啟外部瀏覽器，已複製連結到剪貼簿',
+        'Could not open browser — link copied to clipboard',
       );
 
   // Backup dialogs

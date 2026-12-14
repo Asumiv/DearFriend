@@ -14,6 +14,7 @@ import '../../data/models/backup_bundle.dart';
 import '../../data/repositories/local_store.dart';
 import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
+import '../widgets/about_section.dart';
 import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
 
@@ -68,7 +69,7 @@ class SettingsScreen extends StatelessWidget {
   }
 }
 
-enum _SettingsSection { providers, appearance, language, memory, backup }
+enum _SettingsSection { providers, appearance, language, memory, backup, about }
 
 /// Embeddable Clade `.settings-shell` settings workspace.
 class SettingsView extends StatefulWidget {
@@ -80,32 +81,105 @@ class SettingsView extends StatefulWidget {
 
 class _SettingsViewState extends State<SettingsView> {
   final _scrollController = ScrollController();
+  final _viewportKey = GlobalKey();
   final _sectionKeys = {
     _SettingsSection.providers: GlobalKey(),
     _SettingsSection.appearance: GlobalKey(),
     _SettingsSection.language: GlobalKey(),
     _SettingsSection.memory: GlobalKey(),
     _SettingsSection.backup: GlobalKey(),
+    _SettingsSection.about: GlobalKey(),
   };
 
   _SettingsSection _activeSection = _SettingsSection.providers;
+  int _programmaticScrollSeq = 0;
+  bool _isProgrammaticScroll = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_handleScroll);
+  }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
     super.dispose();
   }
 
-  void _jumpToSection(_SettingsSection section) {
-    setState(() => _activeSection = section);
-    final ctx = _sectionKeys[section]?.currentContext;
-    if (ctx != null) {
-      Scrollable.ensureVisible(
-        ctx,
-        duration: CladeMotion.page,
-        curve: CladeMotion.editorial,
-        alignment: 0.04,
-      );
+  void _handleScroll() {
+    if (_isProgrammaticScroll || !_scrollController.hasClients) return;
+    final position = _scrollController.position;
+
+    if (position.pixels <= 8) {
+      if (_activeSection != _SettingsSection.providers) {
+        setState(() => _activeSection = _SettingsSection.providers);
+      }
+      return;
+    }
+
+    if (position.maxScrollExtent > 0 &&
+        position.pixels >= position.maxScrollExtent - 8) {
+      if (_activeSection != _SettingsSection.about) {
+        setState(() => _activeSection = _SettingsSection.about);
+      }
+      return;
+    }
+
+    final viewportBox =
+        _viewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (viewportBox == null || !viewportBox.hasSize) return;
+    final viewportTop = viewportBox.localToGlobal(Offset.zero).dy;
+
+    var current = _SettingsSection.providers;
+    for (final section in _SettingsSection.values) {
+      final box =
+          _sectionKeys[section]?.currentContext?.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) continue;
+      final relativeTop = box.localToGlobal(Offset.zero).dy - viewportTop;
+      if (relativeTop <= 120) {
+        current = section;
+      } else {
+        break;
+      }
+    }
+
+    if (current != _activeSection) {
+      setState(() => _activeSection = current);
+    }
+  }
+
+  Future<void> _jumpToSection(_SettingsSection section) async {
+    final seq = ++_programmaticScrollSeq;
+    setState(() {
+      _activeSection = section;
+      _isProgrammaticScroll = true;
+    });
+
+    try {
+      if (section == _SettingsSection.providers &&
+          _scrollController.hasClients) {
+        await _scrollController.animateTo(
+          0,
+          duration: CladeMotion.page,
+          curve: CladeMotion.editorial,
+        );
+      } else {
+        final ctx = _sectionKeys[section]?.currentContext;
+        if (ctx != null) {
+          await Scrollable.ensureVisible(
+            ctx,
+            duration: CladeMotion.page,
+            curve: CladeMotion.editorial,
+            alignment: 0.04,
+          );
+        }
+      }
+    } finally {
+      if (mounted && seq == _programmaticScrollSeq) {
+        _isProgrammaticScroll = false;
+      }
     }
   }
 
@@ -389,25 +463,34 @@ class _SettingsViewState extends State<SettingsView> {
                       active: _activeSection == _SettingsSection.backup,
                       onTap: () => _jumpToSection(_SettingsSection.backup),
                     ),
+                    _SettingsNavItem(
+                      icon: Icons.info_outline_rounded,
+                      label: l10n.settingsNavAbout,
+                      active: _activeSection == _SettingsSection.about,
+                      onTap: () => _jumpToSection(_SettingsSection.about),
+                    ),
                   ],
                 ),
               ),
 
             // Right .settings-main scrolling canvas
             Expanded(
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 760),
-                  child: ListView(
-                    controller: _scrollController,
-                    padding: EdgeInsets.fromLTRB(
-                      isCompact ? 16 : 28,
-                      isCompact ? 20 : 28,
-                      isCompact ? 16 : 28,
-                      isCompact ? 48 : 72,
-                    ),
-                    children: [
+              key: _viewportKey,
+              child: SingleChildScrollView(
+                controller: _scrollController,
+                padding: EdgeInsets.fromLTRB(
+                  isCompact ? 16 : 28,
+                  isCompact ? 20 : 28,
+                  isCompact ? 16 : 28,
+                  isCompact ? 48 : 72,
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
                       Text(
                         l10n.settingsHeadline,
                         style: CladeFonts.serif(
@@ -764,10 +847,22 @@ class _SettingsViewState extends State<SettingsView> {
                           ),
                         ],
                       ),
+
+                      const SizedBox(height: 32),
+
+                      // 6. About
+                      _SectionHeader(
+                        key: _sectionKeys[_SettingsSection.about],
+                        title: l10n.aboutTitle,
+                        subtitle: l10n.aboutSub,
+                      ),
+                      const SizedBox(height: 12),
+                      AboutSection(isCompact: isCompact),
                     ],
                   ),
                 ),
               ),
+            ),
             ),
           ],
         ),
@@ -850,49 +945,55 @@ class _SettingsNavItemState extends State<_SettingsNavItem> {
         onExit: (_) => setState(() => _hovered = false),
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedContainer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: _hovered ? 1.0 : 0.0),
             duration: CladeMotion.fast,
             curve: CladeMotion.editorial,
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-            decoration: BoxDecoration(
-              color: widget.active
+            builder: (context, hoverT, _) {
+              final bg = widget.active
                   ? warm.surfaceCard
-                  : _hovered
-                      ? warm.surfaceSoft
-                      : Colors.transparent,
-              borderRadius: BorderRadius.circular(CladeRadius.control),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  widget.icon,
-                  size: 16,
-                  color: widget.active ? warm.primary : warm.muted,
+                  : warm.surfaceSoft.withValues(alpha: hoverT);
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(CladeRadius.control),
                 ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    widget.label,
-                    style: TextStyle(
-                      color: widget.active ? warm.ink : warm.muted,
-                      fontSize: 13.5,
-                      fontWeight:
-                          widget.active ? FontWeight.w500 : FontWeight.w400,
+                child: Row(
+                  children: [
+                    Icon(
+                      widget.icon,
+                      size: 16,
+                      color: widget.active ? warm.primary : warm.muted,
                     ),
-                  ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Text(
+                        widget.label,
+                        style: TextStyle(
+                          color: widget.active ? warm.ink : warm.muted,
+                          fontSize: 13.5,
+                          fontWeight: widget.active
+                              ? FontWeight.w500
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                    if (widget.badge != null)
+                      Text(
+                        widget.badge!,
+                        style: CladeFonts.mono(
+                          context,
+                          size: 11,
+                          color: widget.active ? warm.primary : warm.mutedSoft,
+                        ),
+                      ),
+                  ],
                 ),
-                if (widget.badge != null)
-                  Text(
-                    widget.badge!,
-                    style: CladeFonts.mono(
-                      context,
-                      size: 11,
-                      color: widget.active ? warm.primary : warm.mutedSoft,
-                    ),
-                  ),
-              ],
-            ),
+              );
+            },
           ),
         ),
       ),
