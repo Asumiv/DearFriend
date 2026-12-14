@@ -590,7 +590,7 @@ void Win32Window::UpdateLastNormalRect(HWND hwnd) {
 }
 
 void Win32Window::SaveWindowPlacement(HWND hwnd) {
-  if (!hwnd || !has_shown_) {
+  if (!hwnd || !has_shown_ || !IsWindowVisible(hwnd)) {
     return;
   }
   if (!IsIconic(hwnd) && !IsZoomed(hwnd)) {

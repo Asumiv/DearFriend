@@ -1,15 +1,23 @@
 import Cocoa
 import FlutterMacOS
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private static let frameAutosaveName: NSWindow.FrameAutosaveName =
       "DearFriendMainWindow"
+
+  private(set) var minimizeToTrayOnClose: Bool = true
+  private var isQuitting: Bool = false
+  private var statusItem: NSStatusItem?
+  private var trayShowLabel: String = "Show DearFriend"
+  private var trayQuitLabel: String = "Quit DearFriend"
+  private var trayTooltip: String = "DearFriend"
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let defaultSize = NSSize(width: 1160, height: 760)
     self.contentViewController = flutterViewController
     self.minSize = NSSize(width: 780, height: 560)
+    self.delegate = self
 
     // Blend native title bar seamlessly into the app's custom masthead.
     self.titleVisibility = .hidden
@@ -46,15 +54,119 @@ class MainFlutterWindow: NSWindow {
       case "isMaximized":
         result(self.isZoomed)
       case "close":
-        self.close()
+        self.performClose(nil)
+        result(nil)
+      case "configureTray":
+        if let args = call.arguments as? [String: Any] {
+          if let enabled = args["minimizeToTrayOnClose"] as? Bool {
+            self.minimizeToTrayOnClose = enabled
+          }
+          if let show = args["showLabel"] as? String, !show.isEmpty {
+            self.trayShowLabel = show
+          }
+          if let quit = args["quitLabel"] as? String, !quit.isEmpty {
+            self.trayQuitLabel = quit
+          }
+          if let tip = args["tooltip"] as? String, !tip.isEmpty {
+            self.trayTooltip = tip
+          }
+        }
+        self.syncStatusItem()
+        result(nil)
+      case "quit":
+        self.prepareForQuit()
+        NSApp.terminate(nil)
         result(nil)
       default:
         result(FlutterMethodNotImplemented)
       }
     }
 
+    self.syncStatusItem()
+
     RegisterGeneratedPlugins(registry: flutterViewController)
 
     super.awakeFromNib()
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if !isQuitting && minimizeToTrayOnClose {
+      ensureStatusItem()
+      orderOut(nil)
+      return false
+    }
+    removeStatusItem()
+    return true
+  }
+
+  @objc func showFromTray() {
+    if isMiniaturized {
+      deminiaturize(nil)
+    }
+    makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    if !minimizeToTrayOnClose {
+      removeStatusItem()
+    }
+  }
+
+  @objc private func quitFromTray() {
+    prepareForQuit()
+    NSApp.terminate(nil)
+  }
+
+  func prepareForQuit() {
+    isQuitting = true
+    removeStatusItem()
+  }
+
+  private func syncStatusItem() {
+    if minimizeToTrayOnClose || !isVisible {
+      ensureStatusItem()
+    } else {
+      removeStatusItem()
+    }
+  }
+
+  private func ensureStatusItem() {
+    let item = statusItem ?? NSStatusBar.system.statusItem(
+      withLength: NSStatusItem.squareLength
+    )
+    statusItem = item
+    if let button = item.button {
+      if let icon = NSImage(named: NSImage.applicationIconName)?.copy() as? NSImage {
+        icon.size = NSSize(width: 18, height: 18)
+        icon.isTemplate = false
+        button.image = icon
+      } else {
+        button.title = "DF"
+      }
+      button.toolTip = trayTooltip
+    }
+
+    let menu = NSMenu()
+    let showItem = NSMenuItem(
+      title: trayShowLabel,
+      action: #selector(showFromTray),
+      keyEquivalent: ""
+    )
+    showItem.target = self
+    menu.addItem(showItem)
+    menu.addItem(NSMenuItem.separator())
+    let quitItem = NSMenuItem(
+      title: trayQuitLabel,
+      action: #selector(quitFromTray),
+      keyEquivalent: "q"
+    )
+    quitItem.target = self
+    menu.addItem(quitItem)
+    item.menu = menu
+  }
+
+  func removeStatusItem() {
+    if let item = statusItem {
+      NSStatusBar.system.removeStatusItem(item)
+      statusItem = nil
+    }
   }
 }

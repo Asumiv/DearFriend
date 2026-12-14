@@ -7,6 +7,7 @@
 #include <flutter/method_channel.h>
 
 #include <memory>
+#include <string>
 
 #include "win32_window.h"
 
@@ -26,6 +27,13 @@ class FlutterWindow : public Win32Window {
 
  private:
   void SetupWindowChannel();
+  HICON EnsureTrayIconLoaded();
+  bool AddOrUpdateTrayIcon();
+  void RemoveTrayIcon();
+  bool HideToTray();
+  void RestoreFromTray();
+  void ShowTrayContextMenu(HWND hwnd);
+  void QuitApplication();
 
   // The project to run.
   flutter::DartProject project_;
@@ -33,10 +41,24 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
-  // Custom desktop window control channel (drag, min/max/close).
+  // Custom desktop window control channel (drag, min/max/close, tray).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_channel_;
   bool last_maximized_ = false;
+
+  // System tray state (default: minimize to tray on close).
+  bool minimize_to_tray_on_close_ = true;
+  bool allow_close_ = false;
+  bool tray_icon_added_ = false;
+  bool hidden_to_tray_ = false;
+  bool restore_maximized_from_tray_ = false;
+  UINT taskbar_created_msg_ = 0;
+  HWND tray_hwnd_ = nullptr;
+  HICON tray_icon_ = nullptr;
+  bool owns_tray_icon_ = false;
+  std::wstring tray_tooltip_ = L"DearFriend";
+  std::wstring tray_show_label_ = L"Show DearFriend";
+  std::wstring tray_quit_label_ = L"Quit DearFriend";
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -10,6 +10,7 @@ import 'package:dear_friend/ui/screens/home_screen.dart';
 import 'package:dear_friend/ui/screens/memory_screen.dart';
 import 'package:dear_friend/ui/screens/persona_editor_screen.dart';
 import 'package:dear_friend/ui/screens/settings_screen.dart';
+import 'package:dear_friend/ui/widgets/clade_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -190,6 +191,153 @@ void main() {
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(kDoubleTapTimeout);
+        env.state.dispose();
+        await tester.runAsync(() => env.dbHelper.close());
+      },
+    );
+  });
+
+  group('Minimize to tray on close setting', () {
+    final recordedCalls = <MethodCall>[];
+
+    setUp(() {
+      recordedCalls.clear();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_windowChannel, (call) async {
+        recordedCalls.add(call);
+        if (call.method == 'isMaximized') return false;
+        return null;
+      });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_windowChannel, null);
+    });
+
+    testWidgets(
+      'defaults to enabled on desktop, toggles in Settings, persists, and syncs l10n to native tray',
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      (tester) async {
+        final env = await _createInitializedState(tester);
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        expect(env.state.minimizeToTrayOnClose, isTrue);
+
+        final initTrayCalls =
+            recordedCalls.where((c) => c.method == 'configureTray').toList();
+        expect(initTrayCalls, isNotEmpty);
+        final initArgs =
+            Map<String, Object?>.from(initTrayCalls.last.arguments as Map);
+        expect(initArgs['minimizeToTrayOnClose'], isTrue);
+        expect(initArgs['showLabel'], '显示主窗口');
+        expect(initArgs['quitLabel'], '退出 DearFriend');
+
+        await tester.pumpWidget(
+          _wrapDesktopScreen(env.state, const SettingsScreen()),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+
+        final titleFinder = find.text('关闭时最小化到托盘');
+        await tester.ensureVisible(titleFinder);
+        await tester.pump();
+        expect(titleFinder, findsOneWidget);
+
+        final rowFinder = find.ancestor(
+          of: titleFinder,
+          matching: find.byType(CladeSetRow),
+        );
+        final switchFinder = find.descendant(
+          of: rowFinder,
+          matching: find.byType(CladeSwitch),
+        );
+        expect(tester.widget<CladeSwitch>(switchFinder).value, isTrue);
+
+        recordedCalls.clear();
+        await tester.tap(switchFinder);
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(env.state.minimizeToTrayOnClose, isFalse);
+        expect(tester.widget<CladeSwitch>(switchFinder).value, isFalse);
+
+        final toggleCalls =
+            recordedCalls.where((c) => c.method == 'configureTray').toList();
+        expect(toggleCalls, isNotEmpty);
+        final toggleArgs =
+            Map<String, Object?>.from(toggleCalls.last.arguments as Map);
+        expect(toggleArgs['minimizeToTrayOnClose'], isFalse);
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('minimize_to_tray_on_close'), isFalse);
+
+        // Switching language updates native tray labels while preserving toggle state.
+        recordedCalls.clear();
+        await tester.runAsync(() => env.state.setLanguage(AppLanguage.en));
+        await tester.pump();
+        final langCalls =
+            recordedCalls.where((c) => c.method == 'configureTray').toList();
+        expect(langCalls, isNotEmpty);
+        final langArgs =
+            Map<String, Object?>.from(langCalls.last.arguments as Map);
+        expect(langArgs['minimizeToTrayOnClose'], isFalse);
+        expect(langArgs['showLabel'], 'Show DearFriend');
+        expect(langArgs['quitLabel'], 'Quit DearFriend');
+
+        // Re-initializing reads persisted false preference instead of default true.
+        recordedCalls.clear();
+        late AppState reloadedState;
+        await tester.runAsync(() async {
+          final store = LocalStore(
+            env.dbHelper,
+            secretStore: InMemorySecretStore(),
+          );
+          reloadedState = AppState(
+            store: store,
+            chatService: OpenAiChatService(),
+          );
+          await reloadedState.initialize();
+        });
+        expect(reloadedState.minimizeToTrayOnClose, isFalse);
+        final reloadCalls =
+            recordedCalls.where((c) => c.method == 'configureTray').toList();
+        expect(reloadCalls, isNotEmpty);
+        final reloadArgs =
+            Map<String, Object?>.from(reloadCalls.last.arguments as Map);
+        expect(reloadArgs['minimizeToTrayOnClose'], isFalse);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        reloadedState.dispose();
+        env.state.dispose();
+        await tester.runAsync(() => env.dbHelper.close());
+      },
+    );
+
+    testWidgets(
+      'hides desktop window tray setting on mobile platforms',
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+      (tester) async {
+        final env = await _createInitializedState(tester);
+        tester.view.physicalSize = const Size(420, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        expect(
+          recordedCalls.where((c) => c.method == 'configureTray'),
+          isEmpty,
+        );
+
+        await tester.pumpWidget(
+          _wrapDesktopScreen(env.state, const SettingsScreen()),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(find.text('关闭时最小化到托盘'), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
         env.state.dispose();
         await tester.runAsync(() => env.dbHelper.close());
       },

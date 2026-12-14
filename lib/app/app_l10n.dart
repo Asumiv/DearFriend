@@ -468,6 +468,7 @@ class AppL10n {
   String get settingsNavProviders => _pick('API 接口', 'API 介面', 'API Providers');
   String get settingsNavAppearance => _pick('外观主题', '外觀主題', 'Appearance');
   String get settingsNavLanguage => _pick('界面语言', '介面語言', 'Language');
+  String get settingsNavWindow => _pick('桌面窗口', '桌面視窗', 'Desktop Window');
   String get settingsNavMemory => _pick('长期记忆', '長期記憶', 'Long-Term Memory');
   String get settingsNavBackup => _pick('本地备份', '本機備份', 'Local Backup');
   String get settingsNavAbout => _pick('关于', '關於', 'About');
@@ -512,6 +513,22 @@ class AppL10n {
         '切換介面顯示語言（简体中文 / 繁體中文 / English），切換後立即生效',
         'Switch display language (Simplified Chinese / Traditional Chinese / English) immediately',
       );
+
+  String get desktopWindowTitle => _pick('桌面窗口', '桌面視窗', 'Desktop Window');
+  String get desktopWindowSub => _pick(
+        '控制关闭窗口时的驻留与系统托盘行为',
+        '控制關閉視窗時的駐留與系統匣行為',
+        'Control window close behavior and system tray presence',
+      );
+  String get minimizeToTrayTitle =>
+      _pick('关闭时最小化到托盘', '關閉時最小化到系統匣', 'Minimize to tray on close');
+  String get minimizeToTraySub => _pick(
+        '点击关闭按钮时隐藏到系统托盘继续运行，点击托盘图标可恢复窗口或右键退出',
+        '點擊關閉按鈕時隱藏到系統匣繼續執行，點擊系統匣圖示可還原視窗或右鍵結束',
+        'Hide to the system tray instead of quitting when closing the window; restore or quit from the tray icon',
+      );
+  String get trayShowWindow => _pick('显示主窗口', '顯示主視窗', 'Show DearFriend');
+  String get trayQuitApp => _pick('退出 DearFriend', '結束 DearFriend', 'Quit DearFriend');
 
   String get autoMemoryTitle => _pick('长期记忆自动整理', '長期記憶自動整理', 'Automatic Memory Distillation');
   String get autoMemorySub => _pick(

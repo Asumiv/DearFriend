@@ -13,6 +13,7 @@ import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
 import '../services/context_compressor.dart';
+import '../services/desktop_window_service.dart';
 import '../services/memory_extractor.dart';
 import '../services/openai_chat_service.dart';
 import '../services/pacing_engine.dart';
@@ -57,6 +58,7 @@ class AppState extends ChangeNotifier {
   static const _prefAutoMemoryInterval = 'auto_memory_interval';
   static const _prefAutoCompressEnabled = 'auto_compress_enabled';
   static const _prefCompressProviderId = 'compress_provider_id';
+  static const _prefMinimizeToTrayOnClose = 'minimize_to_tray_on_close';
   static const _prefMigratedDefaultDaFeiYu = 'migrated_default_dafeiyu_v1';
 
   static const int defaultAutoMemoryInterval = 6;
@@ -72,6 +74,7 @@ class AppState extends ChangeNotifier {
   int _autoMemoryInterval = defaultAutoMemoryInterval;
   bool _autoCompressEnabled = true;
   String? _compressProviderId;
+  bool _minimizeToTrayOnClose = true;
 
   List<ApiProviderConfig> _providers = [];
   String? _defaultProviderId;
@@ -106,6 +109,7 @@ class AppState extends ChangeNotifier {
   int get autoMemoryInterval => _autoMemoryInterval;
   bool get autoCompressEnabled => _autoCompressEnabled;
   String? get compressProviderId => _compressProviderId;
+  bool get minimizeToTrayOnClose => _minimizeToTrayOnClose;
 
   List<ApiProviderConfig> get providers => List.unmodifiable(_providers);
   String? get defaultProviderId => _defaultProviderId;
@@ -232,6 +236,8 @@ class AppState extends ChangeNotifier {
             .clamp(2, 50);
     _autoCompressEnabled = prefs.getBool(_prefAutoCompressEnabled) ?? true;
     _compressProviderId = prefs.getString(_prefCompressProviderId);
+    _minimizeToTrayOnClose = prefs.getBool(_prefMinimizeToTrayOnClose) ?? true;
+    unawaited(_syncDesktopTray());
 
     await _reloadAll();
     _initialized = true;
@@ -304,8 +310,30 @@ class AppState extends ChangeNotifier {
     if (_language == lang) return;
     _language = lang;
     notifyListeners();
+    unawaited(_syncDesktopTray());
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefLanguage, lang.code);
+  }
+
+  Future<void> setMinimizeToTrayOnClose(bool enabled) async {
+    if (_minimizeToTrayOnClose == enabled) return;
+    _minimizeToTrayOnClose = enabled;
+    _safeNotifyListeners();
+    unawaited(_syncDesktopTray());
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefMinimizeToTrayOnClose, enabled);
+  }
+
+  Future<void> _syncDesktopTray() {
+    if (!DesktopWindowService.isSystemTraySupported) {
+      return Future<void>.value();
+    }
+    final l10n = AppL10n.of(_language);
+    return DesktopWindowService.instance.configureTray(
+      minimizeToTrayOnClose: _minimizeToTrayOnClose,
+      showLabel: l10n.trayShowWindow,
+      quitLabel: l10n.trayQuitApp,
+    );
   }
 
   Future<void> setAutoMemorySettings({

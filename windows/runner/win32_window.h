@@ -71,6 +71,9 @@ class Win32Window {
   // Called when Destroy is called.
   virtual void OnDestroy();
 
+  // Persists the latest window position, size, and maximized state for next launch.
+  void SaveWindowPlacement(HWND hwnd);
+
  private:
   friend class WindowClassRegistrar;
 
@@ -100,9 +103,6 @@ class Win32Window {
 
   // Records the window's latest non-minimized, non-maximized outer rectangle.
   void UpdateLastNormalRect(HWND hwnd);
-
-  // Persists the latest window position, size, and maximized state for next launch.
-  void SaveWindowPlacement(HWND hwnd);
 
   bool quit_on_close_ = false;
   bool has_shown_ = false;

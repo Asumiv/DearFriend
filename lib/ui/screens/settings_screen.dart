@@ -69,7 +69,15 @@ class SettingsScreen extends StatelessWidget {
   }
 }
 
-enum _SettingsSection { providers, appearance, language, memory, backup, about }
+enum _SettingsSection {
+  providers,
+  appearance,
+  language,
+  window,
+  memory,
+  backup,
+  about,
+}
 
 /// Embeddable Clade `.settings-shell` settings workspace.
 class SettingsView extends StatefulWidget {
@@ -86,6 +94,7 @@ class _SettingsViewState extends State<SettingsView> {
     _SettingsSection.providers: GlobalKey(),
     _SettingsSection.appearance: GlobalKey(),
     _SettingsSection.language: GlobalKey(),
+    _SettingsSection.window: GlobalKey(),
     _SettingsSection.memory: GlobalKey(),
     _SettingsSection.backup: GlobalKey(),
     _SettingsSection.about: GlobalKey(),
@@ -400,6 +409,7 @@ class _SettingsViewState extends State<SettingsView> {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWide = screenWidth >= 860;
     final isCompact = screenWidth < 600;
+    final showDesktopWindowSection = DesktopWindowService.isSystemTraySupported;
 
     return Stack(
       children: [
@@ -451,6 +461,13 @@ class _SettingsViewState extends State<SettingsView> {
                       active: _activeSection == _SettingsSection.language,
                       onTap: () => _jumpToSection(_SettingsSection.language),
                     ),
+                    if (showDesktopWindowSection)
+                      _SettingsNavItem(
+                        icon: Icons.desktop_windows_outlined,
+                        label: l10n.settingsNavWindow,
+                        active: _activeSection == _SettingsSection.window,
+                        onTap: () => _jumpToSection(_SettingsSection.window),
+                      ),
                     _SettingsNavItem(
                       icon: Icons.auto_awesome_outlined,
                       label: l10n.settingsNavMemory,
@@ -634,9 +651,33 @@ class _SettingsViewState extends State<SettingsView> {
                         ],
                       ),
 
+                      if (showDesktopWindowSection) ...[
+                        const SizedBox(height: 32),
+
+                        // 4. Desktop Window & System Tray
+                        _SectionHeader(
+                          key: _sectionKeys[_SettingsSection.window],
+                          title: l10n.desktopWindowTitle,
+                          subtitle: l10n.desktopWindowSub,
+                        ),
+                        const SizedBox(height: 12),
+                        CladeSetCard(
+                          children: [
+                            CladeSetRow(
+                              title: l10n.minimizeToTrayTitle,
+                              subtitle: l10n.minimizeToTraySub,
+                              trailing: CladeSwitch(
+                                value: state.minimizeToTrayOnClose,
+                                onChanged: state.setMinimizeToTrayOnClose,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+
                       const SizedBox(height: 32),
 
-                      // 4. Auto Memory Extraction
+                      // 5. Auto Memory Extraction
                       _SectionHeader(
                         key: _sectionKeys[_SettingsSection.memory],
                         title: l10n.autoMemoryTitle,

@@ -11,7 +11,7 @@ import '../app/theme.dart';
 /// controls via a lightweight `MethodChannel` without external plugin bloat.
 class DesktopWindowService {
   DesktopWindowService._() {
-    _channel.setMethodCallHandler(_handleNativeCall);
+    _ensureHandlerRegistered();
     if (isCustomTitleBarSupported) {
       unawaited(syncMaximizedState());
     }
@@ -22,6 +22,17 @@ class DesktopWindowService {
   static const MethodChannel _channel = MethodChannel('dear_friend/window');
 
   final ValueNotifier<bool> isMaximized = ValueNotifier<bool>(false);
+  bool _handlerRegistered = false;
+
+  void _ensureHandlerRegistered() {
+    if (_handlerRegistered || !isCustomTitleBarSupported) return;
+    try {
+      _channel.setMethodCallHandler(_handleNativeCall);
+      _handlerRegistered = true;
+    } catch (_) {
+      // Safe no-op in pure unit tests without a Flutter binding.
+    }
+  }
 
   static bool get isWindowsDesktop =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -30,6 +41,9 @@ class DesktopWindowService {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
   static bool get isCustomTitleBarSupported =>
+      isWindowsDesktop || isMacOSDesktop;
+
+  static bool get isSystemTraySupported =>
       isWindowsDesktop || isMacOSDesktop;
 
   Future<dynamic> _handleNativeCall(MethodCall call) async {
@@ -41,6 +55,7 @@ class DesktopWindowService {
 
   Future<void> syncMaximizedState() async {
     if (!isCustomTitleBarSupported) return;
+    _ensureHandlerRegistered();
     try {
       final res = await _channel.invokeMethod<bool>('isMaximized');
       if (res != null) {
@@ -79,6 +94,33 @@ class DesktopWindowService {
     if (!isCustomTitleBarSupported) return;
     try {
       await _channel.invokeMethod<void>('close');
+    } catch (_) {}
+  }
+
+  Future<void> configureTray({
+    required bool minimizeToTrayOnClose,
+    required String showLabel,
+    required String quitLabel,
+    String tooltip = 'DearFriend',
+  }) async {
+    if (!isSystemTraySupported) return;
+    _ensureHandlerRegistered();
+    try {
+      await _channel.invokeMethod<void>('configureTray', <String, Object>{
+        'minimizeToTrayOnClose': minimizeToTrayOnClose,
+        'showLabel': showLabel,
+        'quitLabel': quitLabel,
+        'tooltip': tooltip,
+      });
+    } catch (_) {
+      // Safe no-op in unit/widget tests or unsupported environments.
+    }
+  }
+
+  Future<void> quit() async {
+    if (!isSystemTraySupported) return;
+    try {
+      await _channel.invokeMethod<void>('quit');
     } catch (_) {}
   }
 }
