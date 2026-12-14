@@ -566,97 +566,95 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     return DesktopWindowDragBar(
-      child: Container(
-        height: 52,
-        padding: EdgeInsets.only(
-          left: reserveMacTrafficLights
-              ? 76
-              : (isCompactMast ? 12 : 22),
-          right: showWindowsControls ? 10 : (isCompactMast ? 12 : 22),
-        ),
-        decoration: BoxDecoration(
-          color: warm.canvas,
-          border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-        ),
-        child: Row(
-          children: [
-            if (isCompactMast && _activeTab == _WorkspaceTab.chat) ...[
-              CladeCircleButton(
-                icon: Icons.menu_rounded,
-                tooltip: l10n.friendsListTooltip,
-                size: 30,
-                onTap: () => _scaffoldKey.currentState?.openDrawer(),
-              ),
-              const SizedBox(width: 8),
-            ],
-            // Serif wordmark: in compact mode, give it the full middle flex
-            // slot instead of splitting width 50/50 with a trailing Spacer.
-            if (isCompactMast)
-              Expanded(
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: wordmark,
-                ),
-              )
-            else
-              wordmark,
-            if (!isCompactMast) ...[
-              const SizedBox(width: 24),
-              _MastNavBar(
-                labels: [
-                  l10n.navChat,
-                  l10n.navFriends,
-                  l10n.navMemory,
-                  l10n.navSettings,
-                ],
-                activeIndex: _activeTab.index,
-                onSelect: (index) => setState(
-                  () => _activeTab = _WorkspaceTab.values[index],
-                ),
-              ),
-              const Spacer(),
-            ] else
-              const SizedBox(width: 8),
-
-            // Right .mast-tools
-            if (!isCompactMast) ...[
-              _MastSearchButton(
-                showLabel: showSearchLabel,
-                onTap: () => _openCommandPalette(state),
-              ),
-              const SizedBox(width: 8),
-            ] else ...[
-              CladeCircleButton(
-                icon: Icons.search_rounded,
-                tooltip: l10n.quickSearchTooltip,
-                size: 30,
-                onTap: () => _openCommandPalette(state),
-              ),
-              const SizedBox(width: 6),
-            ],
-            if (state.providers.isEmpty) ...[
-              CladeCircleButton(
-                icon: Icons.key_outlined,
-                tooltip: l10n.noApiWarningTooltip,
-                size: isCompactMast ? 30 : 32,
-                warning: true,
-                onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
-              ),
-              SizedBox(width: isCompactMast ? 6 : 8),
-            ],
+      height: 52,
+      padding: EdgeInsets.only(
+        left: reserveMacTrafficLights
+            ? 76
+            : (isCompactMast ? 12 : 22),
+        right: showWindowsControls ? 10 : (isCompactMast ? 12 : 22),
+      ),
+      decoration: BoxDecoration(
+        color: warm.canvas,
+        border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
+      ),
+      child: Row(
+        children: [
+          if (isCompactMast && _activeTab == _WorkspaceTab.chat) ...[
             CladeCircleButton(
-              icon: isDark
-                  ? Icons.wb_sunny_outlined
-                  : Icons.dark_mode_outlined,
-              tooltip: isDark
-                  ? l10n.switchToLightTooltip
-                  : l10n.switchToDarkTooltip,
-              size: isCompactMast ? 30 : 32,
-              onTap: () => _toggleQuickTheme(state),
+              icon: Icons.menu_rounded,
+              tooltip: l10n.friendsListTooltip,
+              size: 30,
+              onTap: () => _scaffoldKey.currentState?.openDrawer(),
             ),
-            if (showWindowsControls) const DesktopWindowControls(),
+            const SizedBox(width: 8),
           ],
-        ),
+          // Serif wordmark: in compact mode, give it the full middle flex
+          // slot instead of splitting width 50/50 with a trailing Spacer.
+          if (isCompactMast)
+            Expanded(
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: wordmark,
+              ),
+            )
+          else
+            wordmark,
+          if (!isCompactMast) ...[
+            const SizedBox(width: 24),
+            _MastNavBar(
+              labels: [
+                l10n.navChat,
+                l10n.navFriends,
+                l10n.navMemory,
+                l10n.navSettings,
+              ],
+              activeIndex: _activeTab.index,
+              onSelect: (index) => setState(
+                () => _activeTab = _WorkspaceTab.values[index],
+              ),
+            ),
+            const Spacer(),
+          ] else
+            const SizedBox(width: 8),
+
+          // Right .mast-tools
+          if (!isCompactMast) ...[
+            _MastSearchButton(
+              showLabel: showSearchLabel,
+              onTap: () => _openCommandPalette(state),
+            ),
+            const SizedBox(width: 8),
+          ] else ...[
+            CladeCircleButton(
+              icon: Icons.search_rounded,
+              tooltip: l10n.quickSearchTooltip,
+              size: 30,
+              onTap: () => _openCommandPalette(state),
+            ),
+            const SizedBox(width: 6),
+          ],
+          if (state.providers.isEmpty) ...[
+            CladeCircleButton(
+              icon: Icons.key_outlined,
+              tooltip: l10n.noApiWarningTooltip,
+              size: isCompactMast ? 30 : 32,
+              warning: true,
+              onTap: () => setState(() => _activeTab = _WorkspaceTab.settings),
+            ),
+            SizedBox(width: isCompactMast ? 6 : 8),
+          ],
+          CladeCircleButton(
+            icon: isDark
+                ? Icons.wb_sunny_outlined
+                : Icons.dark_mode_outlined,
+            tooltip: isDark
+                ? l10n.switchToLightTooltip
+                : l10n.switchToDarkTooltip,
+            size: isCompactMast ? 30 : 32,
+            onTap: () => _toggleQuickTheme(state),
+          ),
+          if (showWindowsControls) const DesktopWindowControls(),
+        ],
       ),
     );
   }

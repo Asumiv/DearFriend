@@ -2,18 +2,25 @@ import Cocoa
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
+  private static let frameAutosaveName: NSWindow.FrameAutosaveName =
+      "DearFriendMainWindow"
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let defaultSize = NSSize(width: 1160, height: 760)
     self.contentViewController = flutterViewController
-    self.setContentSize(defaultSize)
     self.minSize = NSSize(width: 780, height: 560)
-    self.center()
 
     // Blend native title bar seamlessly into the app's custom masthead.
     self.titleVisibility = .hidden
     self.titlebarAppearsTransparent = true
     self.styleMask.insert(.fullSizeContentView)
+
+    if !self.setFrameUsingName(MainFlutterWindow.frameAutosaveName) {
+      self.setContentSize(defaultSize)
+      self.center()
+    }
+    self.setFrameAutosaveName(MainFlutterWindow.frameAutosaveName)
 
     let windowChannel = FlutterMethodChannel(
       name: "dear_friend/window",

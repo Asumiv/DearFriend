@@ -74,6 +74,14 @@ class Win32Window {
  private:
   friend class WindowClassRegistrar;
 
+  struct SavedWindowPlacement {
+    LONG left = 0;
+    LONG top = 0;
+    LONG width = 0;
+    LONG height = 0;
+    bool maximized = false;
+  };
+
   // OS callback called by message pump. Handles the WM_NCCREATE message which
   // is passed when the non-client area is being created and enables automatic
   // non-client DPI scaling so that the non-client area automatically
@@ -90,7 +98,21 @@ class Win32Window {
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
 
+  // Records the window's latest non-minimized, non-maximized outer rectangle.
+  void UpdateLastNormalRect(HWND hwnd);
+
+  // Persists the latest window position, size, and maximized state for next launch.
+  void SaveWindowPlacement(HWND hwnd);
+
   bool quit_on_close_ = false;
+  bool has_shown_ = false;
+  bool in_size_move_ = false;
+  bool has_valid_normal_rect_ = false;
+  bool restore_maximized_on_show_ = false;
+  bool placement_saved_on_close_ = false;
+  bool has_last_saved_placement_ = false;
+  RECT last_normal_rect_ = {};
+  SavedWindowPlacement last_saved_placement_ = {};
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

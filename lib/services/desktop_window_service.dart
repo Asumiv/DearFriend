@@ -85,24 +85,51 @@ class DesktopWindowService {
 
 /// Wraps a top header bar so empty space can drag the desktop window and
 /// double-clicking toggles maximize/restore without delaying child taps.
+///
+/// Visual styling ([height], [decoration]) must be passed here rather than on
+/// an opaque [Container]/[DecoratedBox] inside [child]; otherwise the top
+/// layer's hit-testing intercepts pointer events before they reach the drag
+/// detector underneath.
 class DesktopWindowDragBar extends StatelessWidget {
   const DesktopWindowDragBar({
     super.key,
     required this.child,
+    this.height,
+    this.padding,
+    this.decoration,
   });
 
   final Widget child;
+  final double? height;
+  final EdgeInsetsGeometry? padding;
+  final Decoration? decoration;
 
   @override
   Widget build(BuildContext context) {
     if (!DesktopWindowService.isCustomTitleBarSupported) {
-      return child;
+      if (height == null && padding == null && decoration == null) {
+        return child;
+      }
+      return Container(
+        height: height,
+        padding: padding,
+        decoration: decoration,
+        child: child,
+      );
     }
-    // Keep the drag/double-tap detector underneath [child] instead of as an
-    // ancestor: interactive controls (tabs, buttons) win hit-testing first and
-    // never enter the gesture arena against [DoubleTapGestureRecognizer],
-    // avoiding the 300ms double-tap disambiguation lag on every click.
-    return Stack(
+
+    final content = padding != null
+        ? Padding(padding: padding!, child: child)
+        : child;
+
+    // Keep the drag/double-tap detector above the bar's background decoration
+    // but underneath [child]: interactive controls (tabs, buttons) win
+    // hit-testing first and never enter the gesture arena against
+    // [DoubleTapGestureRecognizer], avoiding the 300ms double-tap
+    // disambiguation lag on every click, while empty header space still hits
+    // the drag/double-tap surface.
+    final stack = Stack(
+      fit: StackFit.passthrough,
       children: [
         Positioned.fill(
           child: GestureDetector(
@@ -111,8 +138,17 @@ class DesktopWindowDragBar extends StatelessWidget {
             onDoubleTap: () => DesktopWindowService.instance.toggleMaximize(),
           ),
         ),
-        child,
+        content,
       ],
+    );
+
+    if (height == null && decoration == null) {
+      return stack;
+    }
+    return Container(
+      height: height,
+      decoration: decoration,
+      child: stack,
     );
   }
 }

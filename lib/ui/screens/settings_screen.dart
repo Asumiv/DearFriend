@@ -32,33 +32,33 @@ class SettingsScreen extends StatelessWidget {
         child: Column(
           children: [
             DesktopWindowDragBar(
-              child: Container(
-                height: 52,
-                padding: EdgeInsets.only(
-                  left: DesktopWindowService.isMacOSDesktop ? 76 : 16,
-                  right: DesktopWindowService.isWindowsDesktop ? 10 : 16,
-                ),
-                decoration: BoxDecoration(
-                  color: warm.canvas,
-                  border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-                ),
-                child: Row(
-                  children: [
-                    CladeCircleButton(
-                      icon: Icons.arrow_back_rounded,
-                      tooltip: l10n.back,
-                      onTap: () => Navigator.of(context).pop(),
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
+              height: 52,
+              padding: EdgeInsets.only(
+                left: DesktopWindowService.isMacOSDesktop ? 76 : 16,
+                right: DesktopWindowService.isWindowsDesktop ? 10 : 16,
+              ),
+              decoration: BoxDecoration(
+                color: warm.canvas,
+                border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
+              ),
+              child: Row(
+                children: [
+                  CladeCircleButton(
+                    icon: Icons.arrow_back_rounded,
+                    tooltip: l10n.back,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(width: 12),
+                  IgnorePointer(
+                    child: Text(
                       l10n.paletteSettingsTitle,
                       style: CladeFonts.serif(context, size: 19),
                     ),
-                    const Spacer(),
-                    if (DesktopWindowService.isWindowsDesktop)
-                      const DesktopWindowControls(),
-                  ],
-                ),
+                  ),
+                  const Spacer(),
+                  if (DesktopWindowService.isWindowsDesktop)
+                    const DesktopWindowControls(),
+                ],
               ),
             ),
             const Expanded(child: SettingsView()),
