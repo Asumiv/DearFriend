@@ -1425,5 +1425,157 @@ void main() {
         await tester.runAsync(() => dbHelper.close());
       },
     );
+
+    testWidgets(
+      'always shows latest chat messages on open, tab return, persona switch, and chat re-tap',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        DatabaseHelper.ensurePlatformInitialized();
+        late DatabaseHelper dbHelper;
+        late AppState state;
+        late String firstPersonaId;
+        late String secondPersonaId;
+        late String secondPersonaName;
+
+        await tester.runAsync(() async {
+          dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+          final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+          await store.seedDefaultsIfEmpty();
+          final personas = await store.getPersonas();
+          expect(personas.length, greaterThanOrEqualTo(2));
+          firstPersonaId = personas[0].id;
+          secondPersonaId = personas[1].id;
+          secondPersonaName = personas[1].name;
+
+          final baseTime = DateTime.now().add(const Duration(minutes: 1));
+          for (var i = 1; i <= 30; i++) {
+            await store.insertMessage(
+              ChatMessage(
+                id: 'p1-msg-$i',
+                personaId: firstPersonaId,
+                role: i.isOdd ? MessageRole.user : MessageRole.assistant,
+                content: '第一会话消息第$i条，内容略长一点确保列表超出一屏高度',
+                createdAt: baseTime.add(Duration(minutes: i)),
+              ),
+            );
+            await store.insertMessage(
+              ChatMessage(
+                id: 'p2-msg-$i',
+                personaId: secondPersonaId,
+                role: i.isOdd ? MessageRole.user : MessageRole.assistant,
+                content: '第二会话消息第$i条，内容略长一点确保列表超出一屏高度',
+                createdAt: baseTime.add(Duration(minutes: i)),
+              ),
+            );
+          }
+
+          state = AppState(
+            store: store,
+            chatService: OpenAiChatService(),
+          );
+          await state.initialize();
+        });
+
+        tester.view.physicalSize = const Size(1200, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider.value(
+            value: state,
+            child: MaterialApp(
+              theme: AppTheme.build(Brightness.light),
+              home: const HomeScreen(),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        Finder chatListFinder(String personaId) =>
+            find.byKey(ValueKey('chat-stream-$personaId'));
+
+        double chatOffset(String personaId) =>
+            tester.widget<ListView>(chatListFinder(personaId)).controller!.offset;
+
+        // 1. Opening chat shows the latest message immediately at offset 0.
+        expect(chatOffset(firstPersonaId), 0.0);
+        expect(
+          find.textContaining('第一会话消息第30条'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('第一会话消息第1条'), findsNothing);
+
+        // 2. Scroll upward into older history, switch to Settings, then return to Chat.
+        final firstController =
+            tester.widget<ListView>(chatListFinder(firstPersonaId)).controller!;
+        firstController.jumpTo(500);
+        await tester.pump();
+        expect(chatOffset(firstPersonaId), greaterThan(100));
+
+        final mastFinder = find.byType(DesktopWindowDragBar);
+        await tester.tap(
+          find.descendant(of: mastFinder, matching: find.text('设置')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        await tester.tap(
+          find.descendant(of: mastFinder, matching: find.text('对话')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(chatOffset(firstPersonaId), 0.0);
+        expect(find.textContaining('第一会话消息第30条'), findsOneWidget);
+
+        // 3. Scroll up again, switch to another persona -> lands on its latest message.
+        tester
+            .widget<ListView>(chatListFinder(firstPersonaId))
+            .controller!
+            .jumpTo(450);
+        await tester.pump();
+
+        await tester.tap(find.text(secondPersonaName).first);
+        for (var i = 0; i < 40; i++) {
+          await tester.pump();
+          if (state.messages.isNotEmpty &&
+              state.messages.last.personaId == secondPersonaId) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(state.activePersonaId, secondPersonaId);
+        expect(state.messages.last.personaId, secondPersonaId);
+        expect(state.messages.last.content, contains('第二会话消息第30条'));
+        expect(chatOffset(secondPersonaId), 0.0);
+        expect(find.textContaining('第二会话消息第30条'), findsOneWidget);
+
+        // 4. Scroll up while already in chat, then tap the Chat tab again -> smoothly returns to latest.
+        tester
+            .widget<ListView>(chatListFinder(secondPersonaId))
+            .controller!
+            .jumpTo(450);
+        await tester.pump();
+        expect(chatOffset(secondPersonaId), greaterThan(100));
+
+        await tester.tap(
+          find.descendant(of: mastFinder, matching: find.text('对话')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(chatOffset(secondPersonaId), 0.0);
+        expect(find.textContaining('第二会话消息第30条'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        state.dispose();
+        await tester.runAsync(() => dbHelper.close());
+      },
+    );
   });
 }

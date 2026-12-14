@@ -55,14 +55,11 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   static const _doubleBackExitWindow = Duration(seconds: 2);
 
-  final _scrollController = ScrollController();
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
   _WorkspaceTab _activeTab = _WorkspaceTab.chat;
   bool _sidebarOpen = true;
-  String? _lastPersonaId;
-  int _lastMessageCount = 0;
-  String _lastStreamingSnapshot = '';
+  int _chatScrollSignal = 0;
   int _heroPromptIndex = 0;
   DateTime? _lastBackPressedAt;
   bool _updateModalOpen = false;
@@ -93,27 +90,16 @@ class _HomeScreenState extends State<HomeScreen> {
     (widget.onExitApp ?? SystemNavigator.pop)();
   }
 
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  void _scrollToBottom({bool animate = true}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) return;
-      final target = _scrollController.position.maxScrollExtent;
-      if (animate) {
-        _scrollController.animateTo(
-          target,
-          duration: CladeMotion.page,
-          curve: CladeMotion.editorial,
-        );
-      } else {
-        _scrollController.jumpTo(target);
+  void _selectTab(_WorkspaceTab tab) {
+    setState(() {
+      _activeTab = tab;
+      if (tab == _WorkspaceTab.chat) {
+        _chatScrollSignal++;
       }
     });
   }
+
+  void _openChatTab() => _selectTab(_WorkspaceTab.chat);
 
   void _openPersonaEditor({Persona? existing}) {
     Navigator.of(context).push(
@@ -140,7 +126,7 @@ class _HomeScreenState extends State<HomeScreen> {
           shortcut: p.id == state.activePersonaId ? l10n.current : '↵',
           onSelect: () {
             state.selectPersona(p.id);
-            setState(() => _activeTab = _WorkspaceTab.chat);
+            _openChatTab();
           },
         ),
       ),
@@ -149,7 +135,7 @@ class _HomeScreenState extends State<HomeScreen> {
         title: l10n.navChat,
         subtitle: l10n.paletteChatSub,
         icon: Icons.chat_bubble_outline_rounded,
-        onSelect: () => setState(() => _activeTab = _WorkspaceTab.chat),
+        onSelect: _openChatTab,
       ),
       CladePaletteAction(
         group: l10n.paletteGroupWorkspaces,
@@ -504,19 +490,6 @@ class _HomeScreenState extends State<HomeScreen> {
       });
     }
 
-    // Auto-scroll when switching personas or when new messages/chunks arrive.
-    if (_activeTab == _WorkspaceTab.chat &&
-        (state.activePersonaId != _lastPersonaId ||
-            state.messages.length != _lastMessageCount ||
-            state.streamingContent != _lastStreamingSnapshot)) {
-      final isBulkSwitch = state.activePersonaId != _lastPersonaId ||
-          (state.messages.length - _lastMessageCount).abs() > 2;
-      _lastPersonaId = state.activePersonaId;
-      _lastMessageCount = state.messages.length;
-      _lastStreamingSnapshot = state.streamingContent;
-      _scrollToBottom(animate: !isBulkSwitch);
-    }
-
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 820;
     final isCompactMast = width < 700;
@@ -640,7 +613,7 @@ class _HomeScreenState extends State<HomeScreen> {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => _activeTab = _WorkspaceTab.chat),
+        onTap: _openChatTab,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -712,9 +685,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 l10n.navSettings,
               ],
               activeIndex: _activeTab.index,
-              onSelect: (index) => setState(
-                () => _activeTab = _WorkspaceTab.values[index],
-              ),
+              onSelect: (index) => _selectTab(_WorkspaceTab.values[index]),
             ),
             const Spacer(),
           ] else
@@ -796,9 +767,7 @@ class _HomeScreenState extends State<HomeScreen> {
         (l10n.navSettings, Icons.tune_rounded),
       ],
       activeIndex: _activeTab.index,
-      onSelect: (index) => setState(
-        () => _activeTab = _WorkspaceTab.values[index],
-      ),
+      onSelect: (index) => _selectTab(_WorkspaceTab.values[index]),
     );
   }
 
@@ -907,7 +876,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 onlineImTypes: state.onlineImChannelTypesForPersona(p.id),
                 hasUnreadProactive: state.hasUnreadProactive(p.id),
                 onTap: () {
-                  state.selectPersona(p.id);
+                  if (p.id == state.activePersonaId) {
+                    setState(() => _chatScrollSignal++);
+                  } else {
+                    state.selectPersona(p.id);
+                  }
                   if (closeDrawerOnSelect) Navigator.pop(context);
                 },
               );
@@ -1019,7 +992,6 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final messages = state.messages;
     final activeMemCount = state.memories.where((m) => m.enabled).length;
     final contextUsage = state.activeContextUsage;
     final showContextPill =
@@ -1273,74 +1245,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
         // Single-column editorial conversation stream
         Expanded(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: ListView.builder(
-                controller: _scrollController,
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-                itemCount: messages.length + (state.isGenerating ? 1 : 0),
-                itemBuilder: (ctx, index) {
-                  if (index == messages.length) {
-                    if (state.streamingContent.isNotEmpty) {
-                      return MessageBubble(
-                        message: ChatMessage(
-                          id: 'streaming',
-                          personaId: persona.id,
-                          role: MessageRole.assistant,
-                          content: state.streamingContent,
-                          createdAt: DateTime.now(),
-                        ),
-                        persona: persona,
-                        showAssistantHeader: messages.isEmpty ||
-                            messages.last.role != MessageRole.assistant,
-                      );
-                    }
-                    return Align(
-                      alignment: Alignment.centerLeft,
-                      child: TypingIndicator(
-                        name: persona.name,
-                        showSkip: state.isPacingBubbles,
-                        onSkip: state.skipPacing,
-                      ),
-                    );
-                  }
-
-                  final msg = messages[index];
-                  final prev = index > 0 ? messages[index - 1] : null;
-                  final showTimeDivider = prev == null ||
-                      msg.createdAt.difference(prev.createdAt).inMinutes >= 5;
-
-                  final showAssistantHeader =
-                      msg.role == MessageRole.assistant &&
-                          (prev == null ||
-                              prev.role != MessageRole.assistant ||
-                              showTimeDivider);
-
-                  final isLastAssistant = msg.role == MessageRole.assistant &&
-                      index == messages.length - 1 &&
-                      !state.isGenerating;
-
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (showTimeDivider)
-                        TimeDivider(timestamp: msg.createdAt),
-                      MessageBubble(
-                        message: msg,
-                        persona: persona,
-                        showAssistantHeader: showAssistantHeader,
-                        isLastAssistant: isLastAssistant,
-                        imageFileResolver: state.resolveChatImageFile,
-                        onRegenerate:
-                            isLastAssistant ? state.regenerateLastReply : null,
-                        onDelete: () => state.deleteMessage(msg),
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ),
+          child: _ChatMessageList(
+            state: state,
+            persona: persona,
+            scrollToLatestSignal: _chatScrollSignal,
           ),
         ),
 
@@ -1532,7 +1440,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   .onlineImChannelTypesForPersona(persona.id),
                               onChat: () {
                                 state.selectPersona(persona.id);
-                                setState(() => _activeTab = _WorkspaceTab.chat);
+                                _openChatTab();
                               },
                               onMemory: () {
                                 state.selectPersona(persona.id);
@@ -2558,6 +2466,186 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Conversation stream anchored to the latest message at the bottom.
+///
+/// Uses `reverse: true` so opening chat, switching workspace tabs, or switching
+/// personas immediately renders the latest messages at scroll offset 0 without
+/// lazy-layout extent estimation drift. For short conversations, `shrinkWrap`
+/// with top alignment keeps messages flowing naturally from the top until they
+/// fill the viewport.
+class _ChatMessageList extends StatefulWidget {
+  const _ChatMessageList({
+    required this.state,
+    required this.persona,
+    required this.scrollToLatestSignal,
+  });
+
+  final AppState state;
+  final Persona persona;
+  final int scrollToLatestSignal;
+
+  @override
+  State<_ChatMessageList> createState() => _ChatMessageListState();
+}
+
+class _ChatMessageListState extends State<_ChatMessageList> {
+  static const _shortThreadShrinkWrapLimit = 20;
+
+  final _scrollController = ScrollController();
+  late String _lastPersonaId;
+  late int _lastMessageCount;
+  String? _lastMessageId;
+  late String _lastStreamingContent;
+  late bool _lastIsGenerating;
+  late int _lastScrollSignal;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncSnapshots();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _syncSnapshots() {
+    final messages = widget.state.messages;
+    _lastPersonaId = widget.persona.id;
+    _lastMessageCount = messages.length;
+    _lastMessageId = messages.isEmpty ? null : messages.last.id;
+    _lastStreamingContent = widget.state.streamingContent;
+    _lastIsGenerating = widget.state.isGenerating;
+    _lastScrollSignal = widget.scrollToLatestSignal;
+  }
+
+  void _scrollToLatest({required bool animate}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      if (_scrollController.offset <= 0.5) return;
+      if (animate) {
+        _scrollController.animateTo(
+          0,
+          duration: CladeMotion.page,
+          curve: CladeMotion.editorial,
+        );
+      } else {
+        _scrollController.jumpTo(0);
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChatMessageList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final state = widget.state;
+    final messages = state.messages;
+    final lastMsgId = messages.isEmpty ? null : messages.last.id;
+
+    final personaChanged = widget.persona.id != _lastPersonaId;
+    final signalChanged = widget.scrollToLatestSignal != _lastScrollSignal;
+    final newMessageArrived = messages.length > _lastMessageCount ||
+        (lastMsgId != null && lastMsgId != _lastMessageId);
+    final streamingUpdated = state.streamingContent != _lastStreamingContent ||
+        (state.isGenerating && !_lastIsGenerating);
+
+    _syncSnapshots();
+
+    if (personaChanged) {
+      _scrollToLatest(animate: false);
+    } else if (signalChanged || newMessageArrived || streamingUpdated) {
+      _scrollToLatest(animate: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final persona = widget.persona;
+    final messages = state.messages;
+    final hasGeneratingTail = state.isGenerating;
+    final totalCount = messages.length + (hasGeneratingTail ? 1 : 0);
+    final useShrinkWrap = totalCount <= _shortThreadShrinkWrapLimit;
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: ListView.builder(
+          key: ValueKey('chat-stream-${persona.id}'),
+          controller: _scrollController,
+          reverse: true,
+          shrinkWrap: useShrinkWrap,
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+          itemCount: totalCount,
+          itemBuilder: (ctx, reverseIndex) {
+            if (hasGeneratingTail && reverseIndex == 0) {
+              if (state.streamingContent.isNotEmpty) {
+                return MessageBubble(
+                  message: ChatMessage(
+                    id: 'streaming',
+                    personaId: persona.id,
+                    role: MessageRole.assistant,
+                    content: state.streamingContent,
+                    createdAt: DateTime.now(),
+                  ),
+                  persona: persona,
+                  showAssistantHeader: messages.isEmpty ||
+                      messages.last.role != MessageRole.assistant,
+                );
+              }
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: TypingIndicator(
+                  name: persona.name,
+                  showSkip: state.isPacingBubbles,
+                  onSkip: state.skipPacing,
+                ),
+              );
+            }
+
+            final index = messages.length -
+                1 -
+                (hasGeneratingTail ? reverseIndex - 1 : reverseIndex);
+            final msg = messages[index];
+            final prev = index > 0 ? messages[index - 1] : null;
+            final showTimeDivider = prev == null ||
+                msg.createdAt.difference(prev.createdAt).inMinutes >= 5;
+
+            final showAssistantHeader = msg.role == MessageRole.assistant &&
+                (prev == null ||
+                    prev.role != MessageRole.assistant ||
+                    showTimeDivider);
+
+            final isLastAssistant = msg.role == MessageRole.assistant &&
+                index == messages.length - 1 &&
+                !state.isGenerating;
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (showTimeDivider) TimeDivider(timestamp: msg.createdAt),
+                MessageBubble(
+                  message: msg,
+                  persona: persona,
+                  showAssistantHeader: showAssistantHeader,
+                  isLastAssistant: isLastAssistant,
+                  imageFileResolver: state.resolveChatImageFile,
+                  onRegenerate:
+                      isLastAssistant ? state.regenerateLastReply : null,
+                  onDelete: () => state.deleteMessage(msg),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
