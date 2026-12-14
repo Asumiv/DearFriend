@@ -20,8 +20,8 @@ class AppVersionInfo {
 /// Central metadata for DearFriend's About section and release checks.
 abstract final class AppInfo {
   static const String appName = 'DearFriend';
-  static const String fallbackVersion = '1.3.6';
-  static const String fallbackBuildNumber = '9';
+  static const String fallbackVersion = '1.4.0';
+  static const String fallbackBuildNumber = '10';
 
   static const String repoOwner = 'Asumiv';
   static const String repoName = 'DearFriend';

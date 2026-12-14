@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 1.4.0
+
+### 中文更新日志
+- **连发消息合并（双向拟人聊天节奏）**：新增「设置 → 对话节奏与陪伴 → 连发消息合并」（默认开启，停顿等待 1.5 秒，支持 0.5 秒～6.0 秒微调）。在软件内或 QQ / OneBot / 微信外部 IM 通道连续发送多条短消息时，会先逐条落盘上屏并在停顿片刻后合并为一轮发送给模型；继续输入自动顺延等待，不想等也可随时点击提示条右侧的「立即回复」。
+- **图片分享与多模态视觉对话**：聊天栏新增纯图标选图按钮，支持多选最多 4 张图片（JPG / PNG / WebP / GIF），并原生支持在 Windows（含系统截屏、网页/微信复制图与本地文件）和 macOS 聊天框内直接 `Ctrl+V` / `⌘+V` 或右键粘贴图片；大图自动缩放、本地 `chat_images/` 独立托管与删消息联动清理，气泡支持自适应网格与全屏缩放灯箱，OneBot v11 通道也同步支持收图转发给视觉模型；历史老图自动降级为 `[图片]` 占位以控制 Token 开销。
+- **轻柔的主动关心与约定提醒**：新增纯本地调度的主动关心功能（每位朋友默认开启，默认 8 小时静默间隔，可在「编辑人设」中按角色调整 4 小时～3 天或点击「立即试发一条主动问候」，也可在对话页更多菜单一键触发）。严格遵守全局免打扰时段（默认 `23:00 — 08:00`）与「对方回复前绝不重复打扰」原则，结合长期记忆中的「约定」条目生成自然问候，支持桌面托盘系统通知、侧栏未读红点，以及向已绑定的微信 ClawBot、OneBot QQ 和 QQ 官方通道同步推送并反馈送达状态。
+- **修复主界面误用后台压缩模型的问题**：修正当配置了独立的「后台压缩与记忆专用模型」时，主界面正常对话错误路由至压缩模型的 Bug，确保主对话始终使用角色绑定或全局默认主模型；SQLite 本地数据库无损升级至 v5。
+
+### English Release Notes
+- **Burst Message Merging (Two-Way Humanized Pacing)**: Added **Settings → Chat Pacing & Care → Merge burst messages** (enabled by default with a 1.5s pause window, adjustable from 0.5s to 6.0s) for both in-app chat and external IM channels. Rapid consecutive short messages appear immediately as separate bubbles and coalesce into a single LLM turn once you pause typing, with typing-activity extension and an instant **Reply now** action.
+- **Image Sharing & Multimodal Vision Chat**: Added a clean icon-only image picker (up to 4 JPG/PNG/WebP/GIF images per message) plus native clipboard image pasting (`Ctrl+V` / `⌘+V` and context-menu Paste) on Windows (screenshots, copied web/WeChat images, and Explorer image files) and macOS (`NSPasteboard`). Images are stored locally with automatic downscaling, cleanup on delete, responsive bubble grids, fullscreen zoomable lightbox preview, OpenAI-compatible `image_url` assembly (gracefully degrading older photos to `[图片]` placeholders), and OneBot v11 inbound photo support.
+- **Gentle Proactive Check-ins & Commitment Reminders**: Added a 100% local proactive check-in scheduler (enabled per friend by default with an 8-hour silence interval, customizable from 4h to 3d in Edit Profile, plus one-click manual test buttons). Respects global Quiet Hours (default `23:00–08:00`) and strict anti-double-text rules, naturally referencing active commitment memories, with desktop notifications, sidebar unread indicators, and optional delivery to bound WeChat ClawBot, OneBot v11, and QQ Official channels with clear delivery status toasts.
+- **Fixed Chat Provider Routing Bug & Lossless DB v5 Migration**: Fixed in-app chat replies accidentally using the dedicated background compression/memory model when configured, restoring proper routing to the persona/default main provider; upgraded SQLite schema losslessly to v5.
+
 ## 1.3.6
 
 ### 中文更新日志
