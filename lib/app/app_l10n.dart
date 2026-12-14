@@ -454,8 +454,8 @@ class AppL10n {
       _pick('删除「$name」？', '刪除「$name」？', 'Delete "$name"?');
   String get cannotBeUndone => _pick('此操作无法撤销', '此操作無法復原', 'This action cannot be undone');
   String get deletePersonaBody => _pick(
-        '这会一并删除该角色的聊天记录和长期记忆库。如需留存，建议先在「设置 → 本地备份」导出 JSON。',
-        '這會一併刪除該角色的聊天紀錄與長期記憶庫。如需留存，建議先在「設定 → 本機備份」匯出 JSON。',
+        '这会一并删除该角色的聊天记录和长期记忆库。如需留存，建议先在「设置 → 备份与恢复」导出 JSON。',
+        '這會一併刪除該角色的聊天紀錄與長期記憶庫。如需留存，建議先在「設定 → 備份與還原」匯出 JSON。',
         'This permanently deletes all messages and memories for this persona. Consider exporting a JSON backup first.',
       );
   String get confirmDelete => _pick('确认删除', '確認刪除', 'Delete');
@@ -469,7 +469,7 @@ class AppL10n {
   String get settingsNavProviders => _pick('API 接口', 'API 介面', 'API Providers');
   String get settingsNavGeneral => _pick('通用设置', '一般設定', 'General');
   String get settingsNavChatMemory => _pick('对话与记忆', '對話與記憶', 'Chat & Memory');
-  String get settingsNavBackup => _pick('本地备份', '本機備份', 'Local Backup');
+  String get settingsNavBackup => _pick('备份与恢复', '備份與還原', 'Backup & Restore');
   String get settingsNavAbout => _pick('关于', '關於', 'About');
 
   String get settingsHeadline => _pick('设置', '設定', 'Settings');
@@ -551,11 +551,11 @@ class AppL10n {
   String get triggerInterval => _pick('触发间隔', '觸發間隔', 'Interval');
   String everyNTurns(int n) => _pick('每 $n 轮', '每 $n 輪', 'Every $n turns');
 
-  String get backupTitle => _pick('纯本地存储与迁移', '純本機儲存與遷移', 'Local Storage & Migration');
+  String get backupTitle => _pick('备份、恢复与云同步', '備份、還原與雲端同步', 'Backup, Restore & Sync');
   String get backupSub => _pick(
-        '所有对话与记忆仅存于本机 SQLite，无云端账号依赖',
-        '所有對話與記憶僅存於本機 SQLite，無雲端帳號依賴',
-        'All conversations and memories stay in local SQLite with zero cloud account required',
+        '数据默认存于本机 SQLite，可选同步至自己的 OneDrive 或自建 WebDAV，也可随时导出本地 JSON 备份',
+        '資料預設存於本機 SQLite，可選同步至自己的 OneDrive 或自建 WebDAV，也可隨時匯出本機 JSON 備份',
+        'Stored locally in SQLite by default, with optional sync to your own OneDrive or WebDAV server and local JSON export',
       );
   String get exportBackupTitle => _pick('导出 JSON 备份', '匯出 JSON 備份', 'Export JSON backup');
   String get exportBackupSub => _pick(
