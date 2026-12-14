@@ -14,6 +14,17 @@
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
  public:
+  static constexpr wchar_t kSingleInstanceMutexName[] =
+      L"Local\\DearFriend_SingleInstance_7E8C3A42-9F1B-4D6A-A8E5-2C3D4E5F6A7B";
+  static constexpr wchar_t kSingleInstanceWindowProp[] =
+      L"DearFriend_SingleInstanceWindow_7E8C3A42-9F1B-4D6A-A8E5-2C3D4E5F6A7B";
+  static constexpr wchar_t kShowExistingInstanceMessageName[] =
+      L"DearFriend_ShowExistingInstance_7E8C3A42-9F1B-4D6A-A8E5-2C3D4E5F6A7B";
+
+  // Finds an already-running DearFriend window (even if hidden in the tray)
+  // and requests it to restore and come to the foreground.
+  static void ActivateExistingInstance();
+
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
@@ -53,6 +64,7 @@ class FlutterWindow : public Win32Window {
   bool hidden_to_tray_ = false;
   bool restore_maximized_from_tray_ = false;
   UINT taskbar_created_msg_ = 0;
+  UINT show_existing_instance_msg_ = 0;
   HWND tray_hwnd_ = nullptr;
   HICON tray_icon_ = nullptr;
   bool owns_tray_icon_ = false;

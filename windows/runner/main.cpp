@@ -5,8 +5,42 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+class SingleInstanceMutexGuard {
+ public:
+  explicit SingleInstanceMutexGuard(HANDLE handle) : handle_(handle) {}
+  ~SingleInstanceMutexGuard() {
+    if (handle_) {
+      ::ReleaseMutex(handle_);
+      ::CloseHandle(handle_);
+    }
+  }
+
+  SingleInstanceMutexGuard(const SingleInstanceMutexGuard&) = delete;
+  SingleInstanceMutexGuard& operator=(const SingleInstanceMutexGuard&) = delete;
+
+ private:
+  HANDLE handle_ = nullptr;
+};
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  HANDLE single_instance_mutex = ::CreateMutexW(
+      nullptr, TRUE, FlutterWindow::kSingleInstanceMutexName);
+  const DWORD mutex_error = ::GetLastError();
+  if (!single_instance_mutex || mutex_error == ERROR_ALREADY_EXISTS ||
+      mutex_error == ERROR_ACCESS_DENIED) {
+    FlutterWindow::ActivateExistingInstance();
+    if (single_instance_mutex) {
+      ::CloseHandle(single_instance_mutex);
+    }
+    return EXIT_SUCCESS;
+  }
+  SingleInstanceMutexGuard single_instance_guard(single_instance_mutex);
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {

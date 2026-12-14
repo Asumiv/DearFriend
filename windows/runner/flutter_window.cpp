@@ -38,6 +38,57 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
 
 FlutterWindow::~FlutterWindow() {}
 
+// static
+void FlutterWindow::ActivateExistingInstance() {
+  const UINT show_msg =
+      RegisterWindowMessageW(kShowExistingInstanceMessageName);
+
+  auto find_existing_window = []() -> HWND {
+    HWND found = nullptr;
+    EnumWindows(
+        [](HWND hwnd, LPARAM lparam) -> BOOL {
+          if (GetPropW(hwnd, kSingleInstanceWindowProp) != nullptr) {
+            *reinterpret_cast<HWND*>(lparam) = hwnd;
+            return FALSE;
+          }
+          return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&found));
+    if (!found) {
+      found = FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"DearFriend");
+    }
+    return found;
+  };
+
+  // Retry briefly in case the primary instance acquired the mutex milliseconds
+  // ago and is still creating its top-level window.
+  HWND existing_hwnd = nullptr;
+  for (int attempt = 0; attempt < 15; ++attempt) {
+    existing_hwnd = find_existing_window();
+    if (existing_hwnd) {
+      break;
+    }
+    Sleep(50);
+  }
+
+  if (!existing_hwnd) {
+    return;
+  }
+
+  DWORD existing_pid = 0;
+  GetWindowThreadProcessId(existing_hwnd, &existing_pid);
+  if (existing_pid != 0) {
+    AllowSetForegroundWindow(existing_pid);
+  }
+
+  if (show_msg != 0) {
+    PostMessageW(existing_hwnd, show_msg, 0, 0);
+  } else {
+    ShowWindow(existing_hwnd, IsIconic(existing_hwnd) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(existing_hwnd);
+  }
+}
+
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
@@ -58,6 +109,15 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   taskbar_created_msg_ = RegisterWindowMessageW(L"TaskbarCreated");
+  show_existing_instance_msg_ =
+      RegisterWindowMessageW(kShowExistingInstanceMessageName);
+  if (HWND hwnd = GetHandle()) {
+    SetPropW(hwnd, kSingleInstanceWindowProp, reinterpret_cast<HANDLE>(1));
+    if (show_existing_instance_msg_ != 0) {
+      ChangeWindowMessageFilterEx(hwnd, show_existing_instance_msg_,
+                                  MSGFLT_ALLOW, nullptr);
+    }
+  }
   if (minimize_to_tray_on_close_) {
     AddOrUpdateTrayIcon();
   }
@@ -358,6 +418,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
 
+  if (show_existing_instance_msg_ != 0 &&
+      message == show_existing_instance_msg_) {
+    RestoreFromTray();
+    return 0;
+  }
+
   switch (message) {
     case kTrayCallbackMessage: {
       const UINT tray_event = LOWORD(lparam);
@@ -386,6 +452,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       break;
     case WM_DESTROY:
+      RemovePropW(hwnd, kSingleInstanceWindowProp);
       RemoveTrayIcon();
       break;
     case WM_FONTCHANGE:
