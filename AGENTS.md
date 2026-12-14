@@ -62,16 +62,16 @@ flutter build windows --debug
 ### 颜色一律走 `WarmPalette`
 
 `lib/app/theme.dart` 里的 `WarmPalette` 是 `ThemeExtension`，通过 `context.warm` 取。
-**不要在 UI 里写字面量颜色**——`Colors.white` / `Color(0xFF181715)` 这类硬编码
-在亮暗主题下不会变，换肤后会留下「没跟着变」的深色块。
+**不要在常规 UI 里写字面量颜色**——`Colors.white` / `Color(0xFF252320)` 这类硬编码
+在亮暗主题下不会变，换肤后会留下「没跟着变」的色块。
 
 ```dart
 final warm = context.warm;
 Container(color: warm.canvas)   // ✅
-Container(color: const Color(0xFF181715))  // ❌
+Container(color: const Color(0xFF252320))  // ❌
 ```
 
-例外：故意的反色元素（如错误 toast 的白字）可以硬编码，但要注释说明为什么。
+例外：刻意设计的高对比反色浮层与元素（如 Clade 深炭色 Tooltip / Toast 的 `#181715` 底与 `#FAF9F5` 字、错误 toast 的白字）可以硬编码，但要注释说明设计意图。
 
 ### 颜色不要放进 `AnimatedContainer`
 
@@ -97,7 +97,9 @@ AnimatedSize(
 )
 ```
 
-`AnimatedContainer` 留给真正的交互态（hover、聚焦、选中高亮）。
+对于同时涉及主题色与聚焦/高亮过渡的容器（如 `ChatComposer`），优先用单层
+`TweenAnimationBuilder<double>` 只动画化标量进度（`0.0 → 1.0`）并在 builder 里
+读取 `warm.*` 配色，既能保证换肤同步，也避免把无背景色的内层 `BoxShadow` 染进内容区。
 
 ### 动效时长用 `CladeMotion`
 
@@ -106,9 +108,9 @@ AnimatedSize(
 | 常量 | 值 | 用途 |
 |---|---|---|
 | `fast` | 140ms | hover、按钮反馈、小状态切换 |
-| `base` | 200ms | 面板展开、页签切换 |
+| `base` | 200ms | 面板展开、侧栏收折 |
 | `themeSwitch` | 240ms | 主题切换（`MaterialApp.themeAnimationDuration`） |
-| `page` | 260ms | 页面级转场 |
+| `page` | 260ms | 页签切换、页面级转场 |
 
 曲线统一用 `CladeMotion.editorial`（`Cubic(0.22, 1.0, 0.36, 1.0)`）。
 
@@ -127,13 +129,13 @@ Text('上下文预算')                       // ❌ 切到英文就露馅
 
 ### 页签切换的过渡
 
-`HomeScreen` 的页签用 `AnimatedSwitcher`。默认实现是两页半透明内容直接叠着淡，
-旧页文字会透到新页上，看起来像「残留」。`transitionBuilder` 里给每页套一张
-不透明底（`ColoredBox(color: warm.canvas)`）就能得到干净的溶解。
+`HomeScreen` 的页签用 `AnimatedSwitcher`（`CladeMotion.page` + `CladeMotion.editorial`）。
+默认实现是两页半透明内容直接叠着淡，旧页文字会透到新页上，看起来像「残留」。
+当前实现保持入场页与退场页完全一致的节点结构（`IgnorePointer -> FadeTransition -> ColoredBox(color: warm.canvas) -> child`），避免退场时销毁重建旧页状态：退场页固定 `kAlwaysCompleteAnimation` 静止不淡出，新页带不透明底色在 `FadeTransition` **内侧**平滑淡入覆盖。
 
-一个坑：`transitionBuilder` 拿到的 `animation` **已经套过** `switchInCurve`，
-不要再包一层 `CurvedAnimation`——那是双重缓动，而且每次 build 都会新建一个
-不会 dispose 的 `CurvedAnimation`。
+两个坑：
+- 不要把 `ColoredBox` 放到 `FadeTransition` 外侧，否则切换瞬间不透明底就会盖死旧页，先闪一下空白再淡入新页；
+- `transitionBuilder` 拿到的 `animation` **已经套过** `switchInCurve`，不要再包一层 `CurvedAnimation`——那是双重缓动，而且每次 build 都会新建一个不会 dispose 的 `CurvedAnimation`。
 
 ### 数据库改了要升版本
 
@@ -170,9 +172,9 @@ windows/flutter/generated_plugins.cmake
 macos/Flutter/GeneratedPluginRegistrant.swift
 ```
 
-**建议**：在仓库根加一个 `.gitattributes` 给它们声明 `text eol=lf`，状态就干净了。
-仓库目前还没有这个文件；没有它的时候，提交前先 `git checkout --` 掉这几个文件，
-别把假改动带进 commit。
+仓库根目录的 `.gitattributes` 已为这四个文件声明 `text eol=lf`，避免 Windows
+下 `git status` 出现假改动。如果换新环境仍偶尔遇到换行符漂移，提交前先检查 `git diff`
+并用 `git checkout --` 清理。
 
 ### 不要跑 `dart format`
 
