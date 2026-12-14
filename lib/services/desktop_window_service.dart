@@ -117,6 +117,24 @@ class DesktopWindowService {
     }
   }
 
+  Future<void> showNotification({
+    required String title,
+    required String body,
+  }) async {
+    if (!isSystemTraySupported) return;
+    final cleanTitle = title.trim();
+    final cleanBody = body.trim();
+    if (cleanTitle.isEmpty || cleanBody.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('showNotification', <String, Object>{
+        'title': cleanTitle,
+        'body': cleanBody,
+      });
+    } catch (_) {
+      // Safe no-op in tests or environments without tray notification support.
+    }
+  }
+
   Future<void> quit() async {
     if (!isSystemTraySupported) return;
     try {

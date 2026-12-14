@@ -13,6 +13,7 @@ import '../../data/models/chat_message.dart';
 import '../../data/models/im_channel_binding.dart';
 import '../../data/models/persona.dart';
 import '../../services/app_update_service.dart';
+import '../../services/chat_image_store.dart';
 import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
 import '../widgets/about_section.dart';
@@ -199,6 +200,61 @@ class _HomeScreenState extends State<HomeScreen> {
     ];
 
     showCladeCommandPalette(context: context, actions: actions);
+  }
+
+  Future<void> _handleSendFromComposer(
+    AppState state,
+    String text,
+    List<PendingChatImage> images,
+  ) async {
+    try {
+      await state.sendMessage(text, images: images);
+    } catch (e) {
+      if (!mounted) return;
+      showCladeToast(
+        context,
+        context.l10n.imagePickFailedToast(e),
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _triggerProactiveCheckin(AppState state, Persona persona) async {
+    final l10n = context.l10n;
+    if (state.isSendingProactiveFor(persona.id)) return;
+    try {
+      final outcome = await state.triggerProactiveCheckin(
+        persona.id,
+        manual: true,
+      );
+      if (!mounted) return;
+      if (outcome.sent) {
+        if (outcome.imDeliveredCount > 0) {
+          showCladeToast(
+            context,
+            l10n.proactiveSentWithImToast(
+              persona.name,
+              outcome.imDeliveredCount,
+            ),
+          );
+        } else if (outcome.imErrors.isNotEmpty) {
+          showCladeToast(
+            context,
+            l10n.proactiveSentImWarnToast(
+              persona.name,
+              outcome.imErrors.first,
+            ),
+            isError: true,
+            duration: const Duration(seconds: 5),
+          );
+        } else {
+          showCladeToast(context, l10n.proactiveSentToast(persona.name));
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showCladeToast(context, l10n.proactiveFailedToast(e), isError: true);
+    }
   }
 
   Future<void> _triggerCompressContext() async {
@@ -849,6 +905,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 persona: p,
                 selected: selected,
                 onlineImTypes: state.onlineImChannelTypesForPersona(p.id),
+                hasUnreadProactive: state.hasUnreadProactive(p.id),
                 onTap: () {
                   state.selectPersona(p.id);
                   if (closeDrawerOnSelect) Navigator.pop(context);
@@ -1013,14 +1070,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       state.isGenerating
                           ? l10n.typingNow
-                          : (state.activeProvider?.model ??
-                              l10n.unconfiguredApiLong),
+                          : (state.isSendingProactiveFor(persona.id)
+                              ? l10n.proactiveSendingStatus
+                              : (state.isWaitingDebounce
+                                  ? l10n.waitingUserContinueStatus
+                                  : (state.activeProvider?.model ??
+                                      l10n.unconfiguredApiLong))),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: CladeFonts.mono(
                         context,
                         size: 11,
-                        color: state.isGenerating
+                        color: (state.isGenerating ||
+                                state.isWaitingDebounce ||
+                                state.isSendingProactiveFor(persona.id))
                             ? warm.primary
                             : warm.mutedSoft,
                       ),
@@ -1078,6 +1141,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 onSelected: (val) {
                   switch (val) {
+                    case 'proactive':
+                      unawaited(_triggerProactiveCheckin(state, persona));
                     case 'compress':
                       _openContextStatusModal(state);
                     case 'edit':
@@ -1091,6 +1156,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   }
                 },
                 itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'proactive',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.auto_awesome_outlined, size: 17),
+                        const SizedBox(width: 10),
+                        Text(l10n.triggerProactiveMenuAction),
+                      ],
+                    ),
+                  ),
                   PopupMenuItem(
                     value: 'compress',
                     child: Row(
@@ -1256,6 +1331,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         persona: persona,
                         showAssistantHeader: showAssistantHeader,
                         isLastAssistant: isLastAssistant,
+                        imageFileResolver: state.resolveChatImageFile,
                         onRegenerate:
                             isLastAssistant ? state.regenerateLastReply : null,
                         onDelete: () => state.deleteMessage(msg),
@@ -1268,13 +1344,95 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
 
+        // Subtle debounce coalescing notice above composer when waiting
+        AnimatedSize(
+          duration: CladeMotion.fast,
+          curve: CladeMotion.editorial,
+          child: state.isWaitingDebounce
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 760),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: warm.surfaceSoft,
+                          borderRadius: BorderRadius.circular(CladeRadius.tile),
+                          border: Border.all(color: warm.hairline),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.layers_outlined,
+                              size: 14,
+                              color: warm.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                l10n.debounceWaitingHint(
+                                  state.pendingDebounceCount,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: warm.muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: state.flushPendingDebounce,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 3.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: warm.primaryWash,
+                                    borderRadius:
+                                        BorderRadius.circular(CladeRadius.tag),
+                                    border: Border.all(
+                                      color:
+                                          warm.primary.withValues(alpha: 0.32),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    l10n.replyNowButton,
+                                    style: TextStyle(
+                                      color: warm.primary,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+
         // Bottom floating Clade paper composer
         ChatComposer(
           personaName: persona.name,
           isGenerating: state.isGenerating,
           humanizedPacing: persona.humanizedPacing,
           onTogglePacing: state.toggleHumanizedPacingForActive,
-          onSend: state.sendMessage,
+          onTypingActivity: state.notifyUserTypingActivity,
+          onSend: (text, images) =>
+              unawaited(_handleSendFromComposer(state, text, images)),
           onStop: state.stopGeneration,
         ),
       ],
@@ -2105,12 +2263,14 @@ class _SidebarPersonaItem extends StatefulWidget {
     required this.selected,
     required this.onTap,
     this.onlineImTypes = const {},
+    this.hasUnreadProactive = false,
   });
 
   final Persona persona;
   final bool selected;
   final VoidCallback onTap;
   final Set<ImChannelType> onlineImTypes;
+  final bool hasUnreadProactive;
 
   @override
   State<_SidebarPersonaItem> createState() => _SidebarPersonaItemState();
@@ -2192,7 +2352,17 @@ class _SidebarPersonaItemState extends State<_SidebarPersonaItem> {
                     onlineTypes: widget.onlineImTypes,
                   ),
                 ],
-                if (widget.selected)
+                if (widget.hasUnreadProactive && !widget.selected)
+                  Container(
+                    width: 7,
+                    height: 7,
+                    margin: const EdgeInsets.only(left: 6),
+                    decoration: BoxDecoration(
+                      color: warm.primary,
+                      shape: BoxShape.circle,
+                    ),
+                  )
+                else if (widget.selected)
                   Container(
                     width: 6,
                     height: 6,

@@ -112,6 +112,8 @@ class ImChannelBinding {
     this.allowGroupAt = false,
     this.pacingMode = ImPacingMode.followPersona,
     this.minReplyIntervalMs = defaultMinReplyIntervalMs,
+    this.lastSenderId = '',
+    this.lastContextToken = '',
     required this.createdAt,
     required this.updatedAt,
   });
@@ -152,6 +154,13 @@ class ImChannelBinding {
 
   /// Minimum cooldown interval (ms) between consecutive outbound messages.
   final int minReplyIntervalMs;
+
+  /// Last private chat sender ID observed on this channel (used for proactive
+  /// outreach when IM delivery is enabled).
+  final String lastSenderId;
+
+  /// Last session context token (e.g. WeChat ClawBot `context_token`).
+  final String lastContextToken;
 
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -206,6 +215,8 @@ class ImChannelBinding {
     bool? allowGroupAt,
     ImPacingMode? pacingMode,
     int? minReplyIntervalMs,
+    String? lastSenderId,
+    String? lastContextToken,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -226,6 +237,8 @@ class ImChannelBinding {
         minAllowedReplyIntervalMs,
         maxAllowedReplyIntervalMs,
       ),
+      lastSenderId: lastSenderId ?? this.lastSenderId,
+      lastContextToken: lastContextToken ?? this.lastContextToken,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -249,6 +262,8 @@ class ImChannelBinding {
         minAllowedReplyIntervalMs,
         maxAllowedReplyIntervalMs,
       ),
+      'last_sender_id': lastSenderId.trim(),
+      'last_context_token': lastContextToken.trim(),
       'created_at': createdAt.millisecondsSinceEpoch,
       'updated_at': updatedAt.millisecondsSinceEpoch,
     };
@@ -277,6 +292,8 @@ class ImChannelBinding {
         minAllowedReplyIntervalMs,
         maxAllowedReplyIntervalMs,
       ),
+      lastSenderId: (map['last_sender_id'] as String? ?? '').trim(),
+      lastContextToken: (map['last_context_token'] as String? ?? '').trim(),
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         (map['created_at'] as num).toInt(),
       ),

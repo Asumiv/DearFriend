@@ -1,10 +1,21 @@
 #include "flutter_window.h"
 
 #include <flutter/standard_method_codec.h>
+#include <objidl.h>
 #include <shellapi.h>
 
+#include <algorithm>
+#include <fstream>
 #include <optional>
+#include <string>
 #include <variant>
+#include <vector>
+
+namespace Gdiplus {
+using std::max;
+using std::min;
+}  // namespace Gdiplus
+#include <gdiplus.h>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
@@ -29,6 +40,248 @@ std::wstring Utf8ToWide(const std::string& utf8) {
   MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
                       wide.data(), required);
   return wide;
+}
+
+std::string WideToUtf8(const std::wstring& wide) {
+  if (wide.empty()) {
+    return {};
+  }
+  const int required = WideCharToMultiByte(
+      CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0,
+      nullptr, nullptr);
+  if (required <= 0) {
+    return {};
+  }
+  std::string utf8(static_cast<size_t>(required), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                      utf8.data(), required, nullptr, nullptr);
+  return utf8;
+}
+
+bool HasSupportedImageExtension(const std::wstring& path) {
+  const auto dot = path.find_last_of(L'.');
+  if (dot == std::wstring::npos) {
+    return false;
+  }
+  std::wstring ext = path.substr(dot);
+  std::transform(ext.begin(), ext.end(), ext.begin(),
+                 [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+  return ext == L".png" || ext == L".jpg" || ext == L".jpeg" ||
+         ext == L".webp" || ext == L".gif" || ext == L".bmp";
+}
+
+bool EncodeGdiplusBitmapToPng(Gdiplus::Bitmap* bitmap,
+                              std::vector<uint8_t>* out_bytes) {
+  if (!bitmap || bitmap->GetLastStatus() != Gdiplus::Ok || !out_bytes) {
+    return false;
+  }
+  // Standard Windows GDI+ PNG encoder CLSID.
+  static const CLSID kPngClsid = {
+      0x557cf406,
+      0x1a04,
+      0x11d3,
+      {0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e}};
+
+  IStream* stream = nullptr;
+  if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
+    return false;
+  }
+  const Gdiplus::Status save_status = bitmap->Save(stream, &kPngClsid, nullptr);
+  if (save_status != Gdiplus::Ok) {
+    stream->Release();
+    return false;
+  }
+
+  HGLOBAL hglobal = nullptr;
+  bool ok = false;
+  if (SUCCEEDED(GetHGlobalFromStream(stream, &hglobal)) && hglobal) {
+    STATSTG stat{};
+    if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) &&
+        stat.cbSize.QuadPart > 0 &&
+        stat.cbSize.QuadPart <= 15 * 1024 * 1024) {
+      const size_t size = static_cast<size_t>(stat.cbSize.QuadPart);
+      if (const void* ptr = GlobalLock(hglobal)) {
+        out_bytes->assign(static_cast<const uint8_t*>(ptr),
+                          static_cast<const uint8_t*>(ptr) + size);
+        GlobalUnlock(hglobal);
+        ok = !out_bytes->empty();
+      }
+    }
+  }
+  stream->Release();
+  return ok;
+}
+
+bool ConvertDibToPng(const uint8_t* dib_data,
+                     size_t dib_size,
+                     std::vector<uint8_t>* out_bytes) {
+  if (!dib_data || dib_size < sizeof(BITMAPINFOHEADER)) {
+    return false;
+  }
+  const auto* bih = reinterpret_cast<const BITMAPINFOHEADER*>(dib_data);
+  if (bih->biSize < sizeof(BITMAPINFOHEADER) || bih->biSize > dib_size) {
+    return false;
+  }
+
+  size_t offset = bih->biSize;
+  if (bih->biCompression == BI_BITFIELDS &&
+      bih->biSize == sizeof(BITMAPINFOHEADER)) {
+    offset += 3 * sizeof(DWORD);
+  }
+  if (bih->biBitCount <= 8) {
+    const DWORD colors =
+        bih->biClrUsed != 0 ? bih->biClrUsed : (1u << bih->biBitCount);
+    offset += static_cast<size_t>(colors) * sizeof(RGBQUAD);
+  }
+  if (offset >= dib_size) {
+    return false;
+  }
+
+  Gdiplus::GdiplusStartupInput startup_input;
+  ULONG_PTR gdiplus_token = 0;
+  if (Gdiplus::GdiplusStartup(&gdiplus_token, &startup_input, nullptr) !=
+      Gdiplus::Ok) {
+    return false;
+  }
+
+  bool ok = false;
+  {
+    std::unique_ptr<Gdiplus::Bitmap> bitmap(Gdiplus::Bitmap::FromBITMAPINFO(
+        reinterpret_cast<const BITMAPINFO*>(dib_data),
+        const_cast<uint8_t*>(dib_data + offset)));
+    ok = EncodeGdiplusBitmapToPng(bitmap.get(), out_bytes);
+  }
+  Gdiplus::GdiplusShutdown(gdiplus_token);
+  return ok;
+}
+
+bool ConvertImageFileToPng(const std::wstring& path,
+                           std::vector<uint8_t>* out_bytes) {
+  Gdiplus::GdiplusStartupInput startup_input;
+  ULONG_PTR gdiplus_token = 0;
+  if (Gdiplus::GdiplusStartup(&gdiplus_token, &startup_input, nullptr) !=
+      Gdiplus::Ok) {
+    return false;
+  }
+  bool ok = false;
+  {
+    std::unique_ptr<Gdiplus::Bitmap> bitmap(
+        Gdiplus::Bitmap::FromFile(path.c_str()));
+    ok = EncodeGdiplusBitmapToPng(bitmap.get(), out_bytes);
+  }
+  Gdiplus::GdiplusShutdown(gdiplus_token);
+  return ok;
+}
+
+flutter::EncodableList ReadClipboardImagesNative(HWND hwnd) {
+  flutter::EncodableList results;
+  constexpr size_t kMaxBytes = 15 * 1024 * 1024;
+  constexpr UINT kMaxImages = 4;
+
+  if (!OpenClipboard(hwnd)) {
+    return results;
+  }
+
+  auto make_entry = [](std::vector<uint8_t> bytes,
+                       const std::string& file_name) {
+    flutter::EncodableMap map;
+    map[flutter::EncodableValue("bytes")] =
+        flutter::EncodableValue(std::move(bytes));
+    map[flutter::EncodableValue("fileName")] =
+        flutter::EncodableValue(file_name);
+    return flutter::EncodableValue(std::move(map));
+  };
+
+  // 1. Copied image files from Windows Explorer (CF_HDROP).
+  if (IsClipboardFormatAvailable(CF_HDROP)) {
+    if (HANDLE hdrop_handle = GetClipboardData(CF_HDROP)) {
+      HDROP hdrop = static_cast<HDROP>(hdrop_handle);
+      const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+      for (UINT i = 0; i < count && results.size() < kMaxImages; ++i) {
+        const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+        if (len == 0) continue;
+        std::wstring path(len + 1, L'\0');
+        DragQueryFileW(hdrop, i, path.data(), len + 1);
+        path.resize(len);
+        if (!HasSupportedImageExtension(path)) continue;
+
+        const auto slash = path.find_last_of(L"\\/");
+        const std::wstring base =
+            slash == std::wstring::npos ? path : path.substr(slash + 1);
+        const auto dot = base.find_last_of(L'.');
+        std::wstring ext = dot == std::wstring::npos ? L"" : base.substr(dot);
+        std::transform(
+            ext.begin(), ext.end(), ext.begin(),
+            [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+
+        if (ext == L".bmp") {
+          std::vector<uint8_t> png_bytes;
+          if (ConvertImageFileToPng(path, &png_bytes)) {
+            results.push_back(make_entry(std::move(png_bytes), "clipboard.png"));
+          }
+          continue;
+        }
+
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file.is_open()) continue;
+        const std::streamsize size = file.tellg();
+        if (size <= 0 || static_cast<size_t>(size) > kMaxBytes) continue;
+        file.seekg(0, std::ios::beg);
+        std::vector<uint8_t> bytes(static_cast<size_t>(size));
+        if (file.read(reinterpret_cast<char*>(bytes.data()), size)) {
+          results.push_back(make_entry(std::move(bytes), WideToUtf8(base)));
+        }
+      }
+    }
+  }
+
+  // 2. Native PNG clipboard format (browsers, WeChat, Snipaste, Discord, etc.).
+  if (results.empty()) {
+    const UINT png_formats[] = {
+        RegisterClipboardFormatW(L"PNG"),
+        RegisterClipboardFormatW(L"image/png"),
+    };
+    for (UINT fmt : png_formats) {
+      if (fmt != 0 && IsClipboardFormatAvailable(fmt)) {
+        if (HANDLE hmem = GetClipboardData(fmt)) {
+          const SIZE_T size = GlobalSize(hmem);
+          if (size > 8 && size <= kMaxBytes) {
+            if (const void* ptr = GlobalLock(hmem)) {
+              std::vector<uint8_t> bytes(
+                  static_cast<const uint8_t*>(ptr),
+                  static_cast<const uint8_t*>(ptr) + size);
+              GlobalUnlock(hmem);
+              results.push_back(make_entry(std::move(bytes), "clipboard.png"));
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Standard Win32 DIB / screenshot bitmap (Win+Shift+S, PrintScreen, Paint).
+  if (results.empty() && IsClipboardFormatAvailable(CF_DIB)) {
+    if (HANDLE hmem = GetClipboardData(CF_DIB)) {
+      const SIZE_T size = GlobalSize(hmem);
+      if (size >= sizeof(BITMAPINFOHEADER) && size <= 64 * 1024 * 1024) {
+        if (const void* ptr = GlobalLock(hmem)) {
+          std::vector<uint8_t> png_bytes;
+          const bool converted = ConvertDibToPng(
+              static_cast<const uint8_t*>(ptr), static_cast<size_t>(size),
+              &png_bytes);
+          GlobalUnlock(hmem);
+          if (converted && !png_bytes.empty()) {
+            results.push_back(
+                make_entry(std::move(png_bytes), "screenshot.png"));
+          }
+        }
+      }
+    }
+  }
+
+  CloseClipboard();
+  return results;
 }
 
 }  // namespace
@@ -209,6 +462,43 @@ void FlutterWindow::SetupWindowChannel() {
             AddOrUpdateTrayIcon();
           } else {
             RemoveTrayIcon();
+          }
+          result->Success();
+        } else if (method == "readClipboardImages") {
+          result->Success(
+              flutter::EncodableValue(ReadClipboardImagesNative(hwnd)));
+        } else if (method == "showNotification") {
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            std::wstring title = L"DearFriend";
+            std::wstring body;
+            const auto title_it = args->find(flutter::EncodableValue("title"));
+            if (title_it != args->end()) {
+              if (const auto* s = std::get_if<std::string>(&title_it->second);
+                  s && !s->empty()) {
+                title = Utf8ToWide(*s);
+              }
+            }
+            const auto body_it = args->find(flutter::EncodableValue("body"));
+            if (body_it != args->end()) {
+              if (const auto* s = std::get_if<std::string>(&body_it->second);
+                  s && !s->empty()) {
+                body = Utf8ToWide(*s);
+              }
+            }
+            if (!body.empty() && (tray_icon_added_ || AddOrUpdateTrayIcon())) {
+              NOTIFYICONDATAW nid{};
+              nid.cbSize = sizeof(nid);
+              nid.hWnd = tray_hwnd_ ? tray_hwnd_ : hwnd;
+              nid.uID = kTrayIconId;
+              nid.uFlags = NIF_INFO;
+              nid.dwInfoFlags = NIIF_INFO;
+              wcsncpy_s(nid.szInfoTitle, _countof(nid.szInfoTitle),
+                        title.c_str(), _TRUNCATE);
+              wcsncpy_s(nid.szInfo, _countof(nid.szInfo), body.c_str(),
+                        _TRUNCATE);
+              Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
           }
           result->Success();
         } else if (method == "quit") {

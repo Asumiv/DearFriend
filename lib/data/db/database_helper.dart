@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 3;
+  static const _dbVersion = 5;
 
   Database? _database;
 
@@ -89,6 +89,9 @@ class DatabaseHelper {
         turns_since_memory_extract INTEGER NOT NULL DEFAULT 0,
         compressed_until_message_id TEXT,
         compressed_until_time INTEGER,
+        proactive_enabled INTEGER NOT NULL DEFAULT 1,
+        proactive_idle_hours INTEGER NOT NULL DEFAULT 8,
+        last_proactive_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -104,6 +107,7 @@ class DatabaseHelper {
         group_id TEXT,
         is_error INTEGER NOT NULL DEFAULT 0,
         source TEXT,
+        image_paths TEXT NOT NULL DEFAULT '',
         FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
       )
     ''');
@@ -160,6 +164,46 @@ class DatabaseHelper {
       await _addColumnIfMissing(db, 'messages', 'source', 'TEXT');
       await _createImChannelsTable(db);
     }
+    if (oldVersion < 4) {
+      await _addColumnIfMissing(
+        db,
+        'messages',
+        'image_paths',
+        "TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    if (oldVersion < 5) {
+      await _addColumnIfMissing(
+        db,
+        'personas',
+        'proactive_enabled',
+        'INTEGER NOT NULL DEFAULT 1',
+      );
+      await _addColumnIfMissing(
+        db,
+        'personas',
+        'proactive_idle_hours',
+        'INTEGER NOT NULL DEFAULT 8',
+      );
+      await _addColumnIfMissing(
+        db,
+        'personas',
+        'last_proactive_at',
+        'INTEGER',
+      );
+      await _addColumnIfMissing(
+        db,
+        'im_channels',
+        'last_sender_id',
+        "TEXT NOT NULL DEFAULT ''",
+      );
+      await _addColumnIfMissing(
+        db,
+        'im_channels',
+        'last_context_token',
+        "TEXT NOT NULL DEFAULT ''",
+      );
+    }
   }
 
   Future<void> _createImChannelsTable(Database db) async {
@@ -177,6 +221,8 @@ class DatabaseHelper {
         allow_group_at INTEGER NOT NULL DEFAULT 0,
         pacing_mode TEXT NOT NULL DEFAULT 'follow_persona',
         min_reply_interval_ms INTEGER NOT NULL DEFAULT 1500,
+        last_sender_id TEXT NOT NULL DEFAULT '',
+        last_context_token TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE

@@ -37,6 +37,8 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
   String? _avatarImagePath;
   late bool _humanizedPacing;
   String? _providerId;
+  late bool _proactiveEnabled;
+  late int _proactiveIdleHours;
   bool _greetingInitialized = false;
 
   bool get _isEditing => widget.existing != null;
@@ -68,6 +70,8 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
     _avatarImagePath = e?.avatarImagePath;
     _humanizedPacing = e?.humanizedPacing ?? true;
     _providerId = e?.providerId;
+    _proactiveEnabled = e?.proactiveEnabled ?? true;
+    _proactiveIdleHours = e?.proactiveIdleHours ?? Persona.defaultProactiveIdleHours;
   }
 
   @override
@@ -137,8 +141,11 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
       userNickname: _nicknameCtrl.text.trim(),
       humanizedPacing: _humanizedPacing,
       providerId: _providerId,
+      proactiveEnabled: _proactiveEnabled,
+      proactiveIdleHours: _proactiveIdleHours,
       conversationSummary: base?.conversationSummary ?? '',
       turnsSinceMemoryExtract: base?.turnsSinceMemoryExtract ?? 0,
+      lastProactiveAt: base?.lastProactiveAt,
       createdAt: base?.createdAt ?? now,
       updatedAt: now,
     );
@@ -150,6 +157,46 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
         _isEditing ? l10n.personaSavedToast : l10n.personaCreatedToast(persona.name),
       );
       Navigator.pop(context);
+    }
+  }
+
+  Future<void> _triggerProactiveTest() async {
+    final existing = widget.existing;
+    if (existing == null) return;
+    final state = context.read<AppState>();
+    final l10n = context.l10n;
+    try {
+      final outcome = await state.triggerProactiveCheckin(
+        existing.id,
+        manual: true,
+      );
+      if (!mounted) return;
+      if (outcome.sent) {
+        if (outcome.imDeliveredCount > 0) {
+          showCladeToast(
+            context,
+            l10n.proactiveSentWithImToast(
+              existing.name,
+              outcome.imDeliveredCount,
+            ),
+          );
+        } else if (outcome.imErrors.isNotEmpty) {
+          showCladeToast(
+            context,
+            l10n.proactiveSentImWarnToast(
+              existing.name,
+              outcome.imErrors.first,
+            ),
+            isError: true,
+            duration: const Duration(seconds: 5),
+          );
+        } else {
+          showCladeToast(context, l10n.proactiveSentToast(existing.name));
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showCladeToast(context, l10n.proactiveFailedToast(e), isError: true);
     }
   }
 
@@ -555,6 +602,147 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                         setState(() => _providerId = val),
                                   ),
                                 ),
+                              ],
+                            ),
+
+                            const SizedBox(height: 22),
+
+                            // 3.5 Proactive Check-ins & Commitment Reminders
+                            Text(
+                              l10n.personaProactiveSection,
+                              style: CladeFonts.serif(context, size: 19),
+                            ),
+                            const SizedBox(height: 10),
+                            CladeSetCard(
+                              children: [
+                                CladeSetRow(
+                                  title: l10n.personaProactiveToggleTitle,
+                                  subtitle: l10n.personaProactiveToggleSub,
+                                  trailing: CladeSwitch(
+                                    value: _proactiveEnabled,
+                                    onChanged: (v) =>
+                                        setState(() => _proactiveEnabled = v),
+                                  ),
+                                ),
+                                if (_proactiveEnabled)
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      18,
+                                      12,
+                                      18,
+                                      16,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          l10n.personaProactiveIdleLabel,
+                                          style: TextStyle(
+                                            color: warm.muted,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 10),
+                                        Wrap(
+                                          spacing: 7,
+                                          runSpacing: 7,
+                                          children: Persona
+                                              .proactiveIdleHourOptions
+                                              .map((hours) {
+                                            final active =
+                                                _proactiveIdleHours == hours;
+                                            return MouseRegion(
+                                              cursor: SystemMouseCursors.click,
+                                              child: GestureDetector(
+                                                onTap: () => setState(
+                                                  () =>
+                                                      _proactiveIdleHours = hours,
+                                                ),
+                                                child: Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 11,
+                                                    vertical: 6,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: active
+                                                        ? warm.primaryWash
+                                                        : warm.surfaceSoft,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      CladeRadius.control,
+                                                    ),
+                                                    border: Border.all(
+                                                      color: active
+                                                          ? warm.primary
+                                                          : warm.hairline,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    l10n.proactiveIdleHoursOption(
+                                                      hours,
+                                                    ),
+                                                    style: CladeFonts.mono(
+                                                      context,
+                                                      size: 12,
+                                                      color: active
+                                                          ? warm.primary
+                                                          : warm.muted,
+                                                      weight: active
+                                                          ? FontWeight.w600
+                                                          : FontWeight.w400,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          }).toList(),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (_isEditing)
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      18,
+                                      10,
+                                      18,
+                                      14,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        OutlinedButton.icon(
+                                          onPressed: state
+                                                  .isSendingProactiveFor(
+                                                    widget.existing!.id,
+                                                  )
+                                              ? null
+                                              : _triggerProactiveTest,
+                                          icon: state.isSendingProactiveFor(
+                                            widget.existing!.id,
+                                          )
+                                              ? SizedBox(
+                                                  width: 13,
+                                                  height: 13,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                    strokeWidth: 1.8,
+                                                    color: warm.primary,
+                                                  ),
+                                                )
+                                              : const Icon(
+                                                  Icons.auto_awesome_outlined,
+                                                  size: 15,
+                                                ),
+                                          label: Text(
+                                            l10n.triggerProactiveNowButton,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                               ],
                             ),
 

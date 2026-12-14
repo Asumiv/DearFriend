@@ -15,9 +15,15 @@ class Persona {
     this.turnsSinceMemoryExtract = 0,
     this.compressedUntilMessageId,
     this.compressedUntilTime,
+    this.proactiveEnabled = true,
+    this.proactiveIdleHours = defaultProactiveIdleHours,
+    this.lastProactiveAt,
     required this.createdAt,
     required this.updatedAt,
   });
+
+  static const int defaultProactiveIdleHours = 8;
+  static const List<int> proactiveIdleHourOptions = [4, 8, 12, 24, 48, 72];
 
   final String id;
   final String name;
@@ -38,6 +44,17 @@ class Persona {
 
   /// Fallback watermark timestamp if `compressedUntilMessageId` was deleted.
   final DateTime? compressedUntilTime;
+
+  /// Whether this friend may proactively send gentle check-ins or commitment
+  /// follow-ups when idle (opt-in per persona).
+  final bool proactiveEnabled;
+
+  /// Silence duration in hours before a proactive check-in may trigger.
+  final int proactiveIdleHours;
+
+  /// Timestamp of the last proactive check-in sent by this persona.
+  final DateTime? lastProactiveAt;
+
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -60,6 +77,10 @@ class Persona {
     String? compressedUntilMessageId,
     DateTime? compressedUntilTime,
     bool clearCompressionWatermark = false,
+    bool? proactiveEnabled,
+    int? proactiveIdleHours,
+    DateTime? lastProactiveAt,
+    bool clearLastProactiveAt = false,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -85,6 +106,12 @@ class Persona {
       compressedUntilTime: clearCompressionWatermark
           ? null
           : (compressedUntilTime ?? this.compressedUntilTime),
+      proactiveEnabled: proactiveEnabled ?? this.proactiveEnabled,
+      proactiveIdleHours:
+          (proactiveIdleHours ?? this.proactiveIdleHours).clamp(1, 168),
+      lastProactiveAt: clearLastProactiveAt
+          ? null
+          : (lastProactiveAt ?? this.lastProactiveAt),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -107,6 +134,9 @@ class Persona {
       'turns_since_memory_extract': turnsSinceMemoryExtract,
       'compressed_until_message_id': compressedUntilMessageId,
       'compressed_until_time': compressedUntilTime?.millisecondsSinceEpoch,
+      'proactive_enabled': proactiveEnabled ? 1 : 0,
+      'proactive_idle_hours': proactiveIdleHours.clamp(1, 168),
+      'last_proactive_at': lastProactiveAt?.millisecondsSinceEpoch,
       'created_at': createdAt.millisecondsSinceEpoch,
       'updated_at': updatedAt.millisecondsSinceEpoch,
     };
@@ -134,6 +164,15 @@ class Persona {
               (map['compressed_until_time'] as num).toInt(),
             )
           : null,
+      proactiveEnabled: (map['proactive_enabled'] as int? ?? 1) == 1,
+      proactiveIdleHours: ((map['proactive_idle_hours'] as num?)?.toInt() ??
+              defaultProactiveIdleHours)
+          .clamp(1, 168),
+      lastProactiveAt: map['last_proactive_at'] != null
+          ? DateTime.fromMillisecondsSinceEpoch(
+              (map['last_proactive_at'] as num).toInt(),
+            )
+          : null,
       createdAt: DateTime.fromMillisecondsSinceEpoch(map['created_at'] as int),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(map['updated_at'] as int),
     );
@@ -159,6 +198,10 @@ class Persona {
         'compressedUntilMessageId': compressedUntilMessageId,
       if (compressedUntilTime != null)
         'compressedUntilTime': compressedUntilTime!.toIso8601String(),
+      'proactiveEnabled': proactiveEnabled,
+      'proactiveIdleHours': proactiveIdleHours,
+      if (lastProactiveAt != null)
+        'lastProactiveAt': lastProactiveAt!.toIso8601String(),
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
     };
@@ -187,6 +230,13 @@ class Persona {
       compressedUntilMessageId: json['compressedUntilMessageId'] as String?,
       compressedUntilTime: json['compressedUntilTime'] != null
           ? DateTime.tryParse(json['compressedUntilTime'] as String)
+          : null,
+      proactiveEnabled: json['proactiveEnabled'] as bool? ?? true,
+      proactiveIdleHours: ((json['proactiveIdleHours'] as num?)?.toInt() ??
+              defaultProactiveIdleHours)
+          .clamp(1, 168),
+      lastProactiveAt: json['lastProactiveAt'] != null
+          ? DateTime.tryParse(json['lastProactiveAt'] as String)
           : null,
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'] as String) ?? now

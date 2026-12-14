@@ -37,7 +37,7 @@ class MemoryExtractor {
     required List<ChatMessage> recentMessages,
   }) async {
     final validMessages = recentMessages
-        .where((m) => !m.isError && m.content.trim().isNotEmpty)
+        .where((m) => !m.isError && m.hasRenderableBody)
         .toList();
     final hasUserMessage =
         validMessages.any((m) => m.role == MessageRole.user);
@@ -49,11 +49,21 @@ class MemoryExtractor {
     // humanized replies don't crowd out earlier conversation turns.
     final mergedEntries = <(MessageRole role, String content)>[];
     for (final m in validMessages) {
+      final trimmed = m.content.trim();
+      final imgTag = m.hasImages
+          ? (m.imagePaths.length == 1
+              ? '[发送了图片]'
+              : '[发送了 ${m.imagePaths.length} 张图片]')
+          : '';
+      final piece = trimmed.isEmpty
+          ? imgTag
+          : (imgTag.isEmpty ? trimmed : '$trimmed $imgTag');
+      if (piece.isEmpty) continue;
       if (mergedEntries.isNotEmpty && mergedEntries.last.$1 == m.role) {
         final prev = mergedEntries.removeLast();
-        mergedEntries.add((prev.$1, '${prev.$2} ${m.content}'));
+        mergedEntries.add((prev.$1, '${prev.$2} $piece'));
       } else {
-        mergedEntries.add((m.role, m.content));
+        mergedEntries.add((m.role, piece));
       }
     }
 

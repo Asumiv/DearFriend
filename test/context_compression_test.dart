@@ -604,5 +604,87 @@ void main() {
       state.dispose();
       await dbHelper.close();
     });
+
+    test('in-app chat replies use persona/default provider instead of dedicated compression provider', () async {
+      SharedPreferences.setMockInitialValues({});
+      final dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
+      final store = LocalStore(dbHelper, secretStore: InMemorySecretStore());
+
+      final chatModelsUsed = <String>[];
+      final memoryModelsUsed = <String>[];
+      final mockClient = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final model = body['model'] as String;
+        final messages = body['messages'] as List<dynamic>;
+        final sysText = (messages.first as Map)['content'] as String;
+
+        if (sysText.contains('记忆整理助手')) {
+          memoryModelsUsed.add(model);
+          return http.Response(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {
+                    'content': jsonEncode({'memories': [], 'summary': '简短摘要'}),
+                  },
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+
+        chatModelsUsed.add(model);
+        return http.Response(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {'content': '主模型正常回复！'},
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final state = AppState(
+        store: store,
+        chatService: OpenAiChatService(client: mockClient),
+      );
+      await state.initialize();
+      await state.setAutoMemorySettings(enabled: false, interval: 10);
+      await state.setAutoCompressEnabled(false);
+
+      const mainProvider = ApiProviderConfig(
+        id: 'prov-main',
+        name: 'Main Chat',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-main',
+        model: 'main-chat-model',
+      );
+      const compressProvider = ApiProviderConfig(
+        id: 'prov-compress',
+        name: 'Fast Compress',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-compress',
+        model: 'fast-compress-model',
+      );
+      await state.saveProvider(mainProvider);
+      await state.saveProvider(compressProvider);
+      await state.setDefaultProvider(mainProvider.id);
+      await state.setCompressProviderId(compressProvider.id);
+
+      await state.sendMessage('你好呀');
+      expect(chatModelsUsed, ['main-chat-model']);
+      expect(state.messages.last.content, '主模型正常回复！');
+
+      await state.extractMemoriesNow(silent: false);
+      expect(memoryModelsUsed, ['fast-compress-model']);
+
+      state.dispose();
+      await dbHelper.close();
+    });
   });
 }

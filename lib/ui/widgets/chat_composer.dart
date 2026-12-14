@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
+import '../../services/chat_image_store.dart';
+import '../../services/clipboard_image_service.dart';
+import 'clade_ui.dart';
 
 class ChatComposer extends StatefulWidget {
   const ChatComposer({
@@ -16,14 +21,18 @@ class ChatComposer extends StatefulWidget {
     required this.onStop,
     this.humanizedPacing = true,
     this.onTogglePacing,
+    this.onTypingActivity,
+    this.allowImages = true,
   });
 
   final String personaName;
   final bool isGenerating;
-  final ValueChanged<String> onSend;
+  final void Function(String text, List<PendingChatImage> images) onSend;
   final VoidCallback onStop;
   final bool humanizedPacing;
   final VoidCallback? onTogglePacing;
+  final VoidCallback? onTypingActivity;
+  final bool allowImages;
 
   @override
   State<ChatComposer> createState() => _ChatComposerState();
@@ -32,11 +41,16 @@ class ChatComposer extends StatefulWidget {
 class _ChatComposerState extends State<ChatComposer> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
+  final List<PendingChatImage> _pendingImages = [];
   bool _hasText = false;
   bool _focused = false;
 
+  bool get _canSend => _hasText || _pendingImages.isNotEmpty;
+
   bool get _isDesktop =>
       !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+  bool get _isMacOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
   @override
   void initState() {
@@ -45,6 +59,9 @@ class _ChatComposerState extends State<ChatComposer> {
       final has = _controller.text.trim().isNotEmpty;
       if (has != _hasText) {
         setState(() => _hasText = has);
+      }
+      if (has) {
+        widget.onTypingActivity?.call();
       }
     });
     _focusNode.addListener(() {
@@ -63,10 +80,124 @@ class _ChatComposerState extends State<ChatComposer> {
 
   void _submit() {
     final text = _controller.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty && _pendingImages.isEmpty) return;
+    final images = List<PendingChatImage>.from(_pendingImages);
     _controller.clear();
-    widget.onSend(text);
+    if (_pendingImages.isNotEmpty) {
+      setState(() => _pendingImages.clear());
+    }
+    widget.onSend(text, images);
     _focusNode.requestFocus();
+  }
+
+  void _stageImages(List<PendingChatImage> candidates) {
+    if (candidates.isEmpty || !mounted) return;
+    final l10n = context.l10n;
+    final remaining =
+        ChatImageStore.maxImagesPerMessage - _pendingImages.length;
+    if (remaining <= 0) {
+      showCladeToast(
+        context,
+        l10n.maxImagesReachedToast(ChatImageStore.maxImagesPerMessage),
+      );
+      return;
+    }
+
+    final overflowed = candidates.length > remaining;
+    final added = <PendingChatImage>[];
+    for (final item in candidates.take(remaining)) {
+      if (item.bytes.isEmpty) continue;
+      if (item.bytes.length > ChatImageStore.maxRawFileBytes) {
+        showCladeToast(
+          context,
+          l10n.imagePickFailedToast('Max 15 MB'),
+          isError: true,
+        );
+        continue;
+      }
+      final mime = ChatImageStore.detectMimeType(
+        item.bytes,
+        fileName: item.fileName,
+      );
+      if (mime == null) continue;
+      added.add(item);
+    }
+
+    if (added.isNotEmpty) {
+      setState(() => _pendingImages.addAll(added));
+      widget.onTypingActivity?.call();
+      _focusNode.requestFocus();
+    }
+    if (overflowed) {
+      showCladeToast(
+        context,
+        l10n.maxImagesReachedToast(ChatImageStore.maxImagesPerMessage),
+      );
+    }
+  }
+
+  Future<void> _handlePasteFromClipboard() async {
+    final images = await ClipboardImageService.readClipboardImages();
+    if (!mounted) return;
+    if (images.isNotEmpty) {
+      _stageImages(images);
+      return;
+    }
+
+    // No image on clipboard: fall back to standard plain-text paste.
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final pasted = data?.text;
+    if (pasted == null || pasted.isEmpty) return;
+
+    final value = _controller.value;
+    final text = value.text;
+    final selection = value.selection;
+    final start =
+        selection.isValid ? selection.start.clamp(0, text.length) : text.length;
+    final end =
+        selection.isValid ? selection.end.clamp(start, text.length) : text.length;
+    final nextText = text.replaceRange(start, end, pasted);
+    _controller.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: start + pasted.length),
+    );
+  }
+
+  Future<void> _pickImages() async {
+    final l10n = context.l10n;
+    final remaining =
+        ChatImageStore.maxImagesPerMessage - _pendingImages.length;
+    if (remaining <= 0) {
+      showCladeToast(
+        context,
+        l10n.maxImagesReachedToast(ChatImageStore.maxImagesPerMessage),
+      );
+      return;
+    }
+
+    try {
+      final picked = await FilePicker.pickFiles(type: FileType.image);
+      if (picked.isEmpty || !mounted) return;
+
+      final candidates = <PendingChatImage>[];
+      for (final file in picked) {
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) continue;
+        candidates.add(PendingChatImage(bytes: bytes, fileName: file.name));
+      }
+      if (!mounted) return;
+      _stageImages(candidates);
+    } catch (e) {
+      if (mounted) {
+        showCladeToast(context, l10n.imagePickFailedToast(e), isError: true);
+      }
+    }
+  }
+
+  void _removePendingImage(int index) {
+    if (index < 0 || index >= _pendingImages.length) return;
+    setState(() => _pendingImages.removeAt(index));
   }
 
   @override
@@ -130,14 +261,56 @@ class _ChatComposerState extends State<ChatComposer> {
             },
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                AnimatedSize(
+                  duration: CladeMotion.fast,
+                  curve: CladeMotion.editorial,
+                  alignment: Alignment.topLeft,
+                  child: _pendingImages.isNotEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: SizedBox(
+                            height: 68,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: _pendingImages.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 8),
+                              itemBuilder: (ctx, i) {
+                                final img = _pendingImages[i];
+                                return _PendingImageThumbnail(
+                                  bytes: img.bytes,
+                                  removeTooltip: l10n.removeImageTooltip,
+                                  onRemove: () => _removePendingImage(i),
+                                );
+                              },
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
                 Focus(
                   onKeyEvent: (node, event) {
-                    if (!_isDesktop) return KeyEventResult.ignored;
-                    if (event is KeyDownEvent &&
-                        event.logicalKey == LogicalKeyboardKey.enter &&
+                    if (!_isDesktop || event is! KeyDownEvent) {
+                      return KeyEventResult.ignored;
+                    }
+                    if (event.logicalKey == LogicalKeyboardKey.enter &&
                         !HardwareKeyboard.instance.isShiftPressed) {
                       _submit();
+                      return KeyEventResult.handled;
+                    }
+                    final isPasteShortcut = widget.allowImages &&
+                        event.logicalKey == LogicalKeyboardKey.keyV &&
+                        (_isMacOS
+                            ? (HardwareKeyboard.instance.isMetaPressed &&
+                                !HardwareKeyboard.instance.isControlPressed &&
+                                !HardwareKeyboard.instance.isAltPressed)
+                            : (HardwareKeyboard.instance.isControlPressed &&
+                                !HardwareKeyboard.instance.isMetaPressed &&
+                                !HardwareKeyboard.instance.isAltPressed));
+                    if (isPasteShortcut) {
+                      unawaited(_handlePasteFromClipboard());
                       return KeyEventResult.handled;
                     }
                     return KeyEventResult.ignored;
@@ -148,6 +321,29 @@ class _ChatComposerState extends State<ChatComposer> {
                     minLines: 1,
                     maxLines: 6,
                     textInputAction: TextInputAction.newline,
+                    contextMenuBuilder: widget.allowImages
+                        ? (ctx, editableTextState) {
+                            final items = editableTextState
+                                .contextMenuButtonItems
+                                .map((item) {
+                              if (item.type == ContextMenuButtonType.paste) {
+                                return ContextMenuButtonItem(
+                                  label: item.label,
+                                  type: item.type,
+                                  onPressed: () {
+                                    ContextMenuController.removeAny();
+                                    unawaited(_handlePasteFromClipboard());
+                                  },
+                                );
+                              }
+                              return item;
+                            }).toList();
+                            return AdaptiveTextSelectionToolbar.buttonItems(
+                              anchors: editableTextState.contextMenuAnchors,
+                              buttonItems: items,
+                            );
+                          }
+                        : null,
                     style: TextStyle(
                       color: warm.ink,
                       fontSize: 14.5,
@@ -171,65 +367,41 @@ class _ChatComposerState extends State<ChatComposer> {
                 ),
                 Row(
                   children: [
-                    if (widget.onTogglePacing != null)
-                      Tooltip(
-                        message: widget.humanizedPacing
-                            ? l10n.pacingHumanizedTooltip
-                            : l10n.pacingStreamTooltip,
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            onTap: widget.onTogglePacing,
-                            child: AnimatedContainer(
-                              duration: CladeMotion.fast,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 4,
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (widget.allowImages) ...[
+                              _ComposerIconButton(
+                                tooltip: l10n.attachImageTooltip,
+                                active: _pendingImages.isNotEmpty,
+                                icon: Icons.image_outlined,
+                                onTap: _pickImages,
                               ),
-                              decoration: BoxDecoration(
-                                color: widget.humanizedPacing
-                                    ? warm.primaryWash
-                                    : warm.surfaceSoft,
-                                borderRadius:
-                                    BorderRadius.circular(CladeRadius.tag),
-                                border: Border.all(
-                                  color: widget.humanizedPacing
-                                      ? warm.primary.withValues(alpha: 0.30)
-                                      : warm.hairline,
-                                ),
+                              if (widget.onTogglePacing != null)
+                                const SizedBox(width: 6),
+                            ],
+                            if (widget.onTogglePacing != null)
+                              _ComposerTogglePill(
+                                tooltip: widget.humanizedPacing
+                                    ? l10n.pacingHumanizedTooltip
+                                    : l10n.pacingStreamTooltip,
+                                active: widget.humanizedPacing,
+                                icon: widget.humanizedPacing
+                                    ? Icons.forum_outlined
+                                    : Icons.subject_rounded,
+                                label: widget.humanizedPacing
+                                    ? l10n.pacingHumanized
+                                    : l10n.pacingStream,
+                                onTap: widget.onTogglePacing!,
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    widget.humanizedPacing
-                                        ? Icons.forum_outlined
-                                        : Icons.subject_rounded,
-                                    size: 13,
-                                    color: widget.humanizedPacing
-                                        ? warm.primary
-                                        : warm.muted,
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    widget.humanizedPacing
-                                        ? l10n.pacingHumanized
-                                        : l10n.pacingStream,
-                                    style: TextStyle(
-                                      color: widget.humanizedPacing
-                                          ? warm.primary
-                                          : warm.muted,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
+                          ],
                         ),
                       ),
-                    const Spacer(),
+                    ),
+                    const SizedBox(width: 8),
                     if (_isDesktop && MediaQuery.sizeOf(context).width >= 540) ...[
                       Text(
                         l10n.composerDesktopHint,
@@ -254,15 +426,194 @@ class _ChatComposerState extends State<ChatComposer> {
                         tooltip: _isDesktop
                             ? l10n.sendDesktopTooltip
                             : l10n.sendMobileTooltip,
-                        onTap: _hasText ? _submit : null,
-                        background: _hasText
+                        onTap: _canSend ? _submit : null,
+                        background: _canSend
                             ? warm.primary
                             : warm.primaryDisabled,
                         foreground:
-                            _hasText ? warm.onPrimary : warm.mutedSoft,
+                            _canSend ? warm.onPrimary : warm.mutedSoft,
                         icon: Icons.arrow_upward_rounded,
                       ),
                   ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PendingImageThumbnail extends StatelessWidget {
+  const _PendingImageThumbnail({
+    required this.bytes,
+    required this.removeTooltip,
+    required this.onRemove,
+  });
+
+  final Uint8List bytes;
+  final String removeTooltip;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          width: 64,
+          height: 64,
+          margin: const EdgeInsets.only(top: 4, right: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(CladeRadius.tile),
+            border: Border.all(color: warm.hairline),
+            color: warm.surfaceSoft,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Image.memory(
+            bytes,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => Center(
+              child: Icon(
+                Icons.broken_image_outlined,
+                size: 20,
+                color: warm.mutedSoft,
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 0,
+          right: 0,
+          child: Tooltip(
+            message: removeTooltip,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: onRemove,
+                child: Container(
+                  width: 19,
+                  height: 19,
+                  decoration: const BoxDecoration(
+                    // Intentional Clade high-contrast inverted scrim badge (#181715 / #FAF9F5)
+                    // so the dismiss icon stays legible over bright photos in both themes.
+                    color: Color(0xDD181715),
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: const Icon(
+                    Icons.close_rounded,
+                    size: 12,
+                    color: Color(0xFFFAF9F5),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ComposerIconButton extends StatelessWidget {
+  const _ComposerIconButton({
+    required this.tooltip,
+    required this.active,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final bool active;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    return Tooltip(
+      message: tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4.5),
+            decoration: BoxDecoration(
+              color: active ? warm.primaryWash : warm.surfaceSoft,
+              borderRadius: BorderRadius.circular(CladeRadius.tag),
+              border: Border.all(
+                color: active
+                    ? warm.primary.withValues(alpha: 0.30)
+                    : warm.hairline,
+              ),
+            ),
+            child: Icon(
+              icon,
+              size: 15,
+              color: active ? warm.primary : warm.muted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ComposerTogglePill extends StatelessWidget {
+  const _ComposerTogglePill({
+    required this.tooltip,
+    required this.active,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final bool active;
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    return Tooltip(
+      message: tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: active ? warm.primaryWash : warm.surfaceSoft,
+              borderRadius: BorderRadius.circular(CladeRadius.tag),
+              border: Border.all(
+                color: active
+                    ? warm.primary.withValues(alpha: 0.30)
+                    : warm.hairline,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 13,
+                  color: active ? warm.primary : warm.muted,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: active ? warm.primary : warm.muted,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ],
             ),

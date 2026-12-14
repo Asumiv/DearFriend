@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:intl/intl.dart';
@@ -64,6 +66,7 @@ class MessageBubble extends StatefulWidget {
     required this.persona,
     this.showAssistantHeader = true,
     this.isLastAssistant = false,
+    this.imageFileResolver,
     this.onRegenerate,
     this.onDelete,
   });
@@ -72,6 +75,7 @@ class MessageBubble extends StatefulWidget {
   final Persona persona;
   final bool showAssistantHeader;
   final bool isLastAssistant;
+  final File? Function(String storedPath)? imageFileResolver;
   final VoidCallback? onRegenerate;
   final VoidCallback? onDelete;
 
@@ -124,15 +128,16 @@ class _MessageBubbleState extends State<MessageBubble> {
                 const SizedBox(height: 10),
                 CladeSetCard(
                   children: [
-                    CladeSetRow(
-                      leading: Icon(Icons.copy_rounded,
-                          size: 18, color: warm.muted),
-                      title: ctx.l10n.copyContent,
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _copyContent();
-                      },
-                    ),
+                    if (widget.message.content.trim().isNotEmpty)
+                      CladeSetRow(
+                        leading: Icon(Icons.copy_rounded,
+                            size: 18, color: warm.muted),
+                        title: ctx.l10n.copyContent,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _copyContent();
+                        },
+                      ),
                     if (widget.isLastAssistant && widget.onRegenerate != null)
                       CladeSetRow(
                         leading: Icon(Icons.refresh_rounded,
@@ -178,6 +183,8 @@ class _MessageBubbleState extends State<MessageBubble> {
 
   Widget _buildUserBubble(BuildContext context) {
     final warm = context.warm;
+    final hasText = widget.message.content.trim().isNotEmpty;
+    final hasImages = widget.message.hasImages;
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 3),
       child: Column(
@@ -193,7 +200,9 @@ class _MessageBubbleState extends State<MessageBubble> {
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+              padding: hasImages && !hasText
+                  ? const EdgeInsets.all(6)
+                  : const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
               decoration: BoxDecoration(
                 color: warm.userBubble,
                 borderRadius: const BorderRadius.only(
@@ -204,13 +213,26 @@ class _MessageBubbleState extends State<MessageBubble> {
                 ),
                 border: Border.all(color: warm.hairline),
               ),
-              child: SelectableText(
-                widget.message.content,
-                style: TextStyle(
-                  color: warm.ink,
-                  fontSize: 14.5,
-                  height: 1.58,
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (hasImages)
+                    _BubbleImageGrid(
+                      imagePaths: widget.message.imagePaths,
+                      imageFileResolver: widget.imageFileResolver,
+                    ),
+                  if (hasImages && hasText) const SizedBox(height: 8),
+                  if (hasText)
+                    SelectableText(
+                      widget.message.content,
+                      style: TextStyle(
+                        color: warm.ink,
+                        fontSize: 14.5,
+                        height: 1.58,
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -256,7 +278,13 @@ class _MessageBubbleState extends State<MessageBubble> {
                       color: warm.mutedSoft,
                     ),
                   ),
-                  if (widget.message.isFromExternalIm) ...[
+                  if (widget.message.isProactive) ...[
+                    const SizedBox(width: 6),
+                    _MessageSourceChip(
+                      label: context.l10n.proactiveBadgeLabel,
+                      accent: true,
+                    ),
+                  ] else if (widget.message.isFromExternalIm) ...[
                     const SizedBox(width: 6),
                     _MessageSourceChip(
                       label: _resolveSourceLabel(context, widget.message.source),
@@ -307,17 +335,32 @@ class _MessageBubbleState extends State<MessageBubble> {
                       ),
                     ],
                   )
-                // Use material_ui's SelectionArea instead of MarkdownBody(selectable: true):
-                // flutter_markdown_plus imports legacy package:flutter/material.dart, whose
-                // SelectableText context menu fails to find legacy MaterialLocalizations
-                // inside a material_ui MaterialApp (rendering a full-screen ErrorWidget in
-                // release builds) and falls back to default purple selection handles.
-                : SelectionArea(
-                    child: MarkdownBody(
-                      data: widget.message.content,
-                      selectable: false,
-                      styleSheet: _markdownStyle(context),
-                    ),
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (widget.message.hasImages) ...[
+                        _BubbleImageGrid(
+                          imagePaths: widget.message.imagePaths,
+                          imageFileResolver: widget.imageFileResolver,
+                        ),
+                        if (widget.message.content.trim().isNotEmpty)
+                          const SizedBox(height: 8),
+                      ],
+                      if (widget.message.content.trim().isNotEmpty)
+                        // Use material_ui's SelectionArea instead of MarkdownBody(selectable: true):
+                        // flutter_markdown_plus imports legacy package:flutter/material.dart, whose
+                        // SelectableText context menu fails to find legacy MaterialLocalizations
+                        // inside a material_ui MaterialApp (rendering a full-screen ErrorWidget in
+                        // release builds) and falls back to default purple selection handles.
+                        SelectionArea(
+                          child: MarkdownBody(
+                            data: widget.message.content,
+                            selectable: false,
+                            styleSheet: _markdownStyle(context),
+                          ),
+                        ),
+                    ],
                   ),
           ),
           _buildHoverActions(context, alignEnd: false),
@@ -340,7 +383,13 @@ class _MessageBubbleState extends State<MessageBubble> {
             mainAxisAlignment:
                 alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
             children: [
-              if (widget.message.isFromExternalIm) ...[
+              if (widget.message.isProactive) ...[
+                _MessageSourceChip(
+                  label: context.l10n.proactiveBadgeLabel,
+                  accent: true,
+                ),
+                const SizedBox(width: 6),
+              ] else if (widget.message.isFromExternalIm) ...[
                 _MessageSourceChip(
                   label: _resolveSourceLabel(context, widget.message.source),
                 ),
@@ -355,11 +404,12 @@ class _MessageBubbleState extends State<MessageBubble> {
                 ),
               ),
               const SizedBox(width: 6),
-              _TinyActionButton(
-                icon: Icons.copy_rounded,
-                tooltip: context.l10n.copy,
-                onTap: _copyContent,
-              ),
+              if (widget.message.content.trim().isNotEmpty)
+                _TinyActionButton(
+                  icon: Icons.copy_rounded,
+                  tooltip: context.l10n.copy,
+                  onTap: _copyContent,
+                ),
               if (widget.isLastAssistant && widget.onRegenerate != null)
                 _TinyActionButton(
                   icon: Icons.refresh_rounded,
@@ -485,10 +535,181 @@ String _resolveSourceLabel(BuildContext context, String? source) {
   return context.l10n.imSourceBadgeQq;
 }
 
+class _BubbleImageGrid extends StatelessWidget {
+  const _BubbleImageGrid({
+    required this.imagePaths,
+    required this.imageFileResolver,
+  });
+
+  final List<String> imagePaths;
+  final File? Function(String storedPath)? imageFileResolver;
+
+  File? _resolve(String path) {
+    if (imageFileResolver != null) return imageFileResolver!(path);
+    final file = File(path);
+    return file.existsSync() ? file : null;
+  }
+
+  void _openLightbox(BuildContext context, File file) {
+    final l10n = context.l10n;
+    showDialog<void>(
+      context: context,
+      // Intentional Clade dark photo lightbox scrim for clear image viewing
+      // across both light and dark themes.
+      barrierColor: const Color(0xE0181715),
+      builder: (ctx) {
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () => Navigator.of(ctx).pop(),
+                behavior: HitTestBehavior.opaque,
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: InteractiveViewer(
+                      minScale: 0.7,
+                      maxScale: 4.0,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(CladeRadius.tile),
+                        child: Image.file(
+                          file,
+                          fit: BoxFit.contain,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 18,
+              right: 18,
+              child: Tooltip(
+                message: l10n.closeImagePreviewTooltip,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => Navigator.of(ctx).pop(),
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: const BoxDecoration(
+                        // Intentional inverted lightbox control (#181715 / #FAF9F5)
+                        color: Color(0xCC181715),
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: Color(0xFFFAF9F5),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    final l10n = context.l10n;
+    final isSingle = imagePaths.length == 1;
+
+    Widget buildTile(String path) {
+      final file = _resolve(path);
+      final exists = file != null && file.existsSync();
+      if (!exists) {
+        return Container(
+          width: isSingle ? 180 : 116,
+          height: isSingle ? 110 : 116,
+          decoration: BoxDecoration(
+            color: warm.surfaceSoft,
+            borderRadius: BorderRadius.circular(CladeRadius.tile),
+            border: Border.all(color: warm.hairline),
+          ),
+          alignment: Alignment.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.broken_image_outlined,
+                size: 20,
+                color: warm.mutedSoft,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                l10n.imageUnavailableLabel,
+                style: TextStyle(color: warm.mutedSoft, fontSize: 11),
+              ),
+            ],
+          ),
+        );
+      }
+
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () => _openLightbox(context, file),
+          child: Container(
+            constraints: isSingle
+                ? const BoxConstraints(
+                    minWidth: 120,
+                    minHeight: 88,
+                    maxWidth: 260,
+                    maxHeight: 260,
+                  )
+                : const BoxConstraints.tightFor(width: 120, height: 120),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(CladeRadius.tile),
+              border: Border.all(color: warm.hairlineSoft),
+              color: warm.surfaceSoft,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Image.file(
+              file,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => Container(
+                width: 120,
+                height: 100,
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.broken_image_outlined,
+                  size: 20,
+                  color: warm.mutedSoft,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (isSingle) {
+      return buildTile(imagePaths.first);
+    }
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [for (final p in imagePaths) buildTile(p)],
+    );
+  }
+}
+
 class _MessageSourceChip extends StatelessWidget {
-  const _MessageSourceChip({required this.label});
+  const _MessageSourceChip({
+    required this.label,
+    this.accent = false,
+  });
 
   final String label;
+  final bool accent;
 
   @override
   Widget build(BuildContext context) {
@@ -496,16 +717,20 @@ class _MessageSourceChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
       decoration: BoxDecoration(
-        color: warm.surfaceCard,
+        color: accent ? warm.primaryWash : warm.surfaceCard,
         borderRadius: BorderRadius.circular(CladeRadius.tag),
-        border: Border.all(color: warm.hairline),
+        border: Border.all(
+          color: accent
+              ? warm.primary.withValues(alpha: 0.32)
+              : warm.hairline,
+        ),
       ),
       child: Text(
         label,
         style: CladeFonts.mono(
           context,
           size: 9.5,
-          color: warm.muted,
+          color: accent ? warm.primary : warm.muted,
           weight: FontWeight.w600,
         ),
       ),

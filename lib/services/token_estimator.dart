@@ -23,14 +23,35 @@ class TokenEstimator {
     return units.ceil();
   }
 
-  /// Estimates tokens for a single OpenAI chat message object.
-  static int estimateMessage(Map<String, String> message) {
-    final content = message['content'] ?? '';
-    return 4 + estimateText(content);
+  /// Conservative token estimate for a single image attachment sent via Vision API.
+  static const int estimatedTokensPerImage = 765;
+
+  /// Estimates tokens for a single OpenAI chat message object (plain text or
+  /// multimodal content parts).
+  static int estimateMessage(Map<String, dynamic> message) {
+    final content = message['content'];
+    if (content is String) {
+      return 4 + estimateText(content);
+    }
+    if (content is List) {
+      var total = 4;
+      for (final part in content) {
+        if (part is Map) {
+          final type = part['type']?.toString();
+          if (type == 'image_url') {
+            total += estimatedTokensPerImage;
+          } else if (part['text'] is String) {
+            total += estimateText(part['text'] as String);
+          }
+        }
+      }
+      return total;
+    }
+    return 4;
   }
 
   /// Estimates total prompt tokens for an OpenAI `messages` payload.
-  static int estimateMessages(List<Map<String, String>> messages) {
+  static int estimateMessages(List<Map<String, dynamic>> messages) {
     if (messages.isEmpty) return 0;
     var total = 3; // assistant reply priming overhead
     for (final msg in messages) {

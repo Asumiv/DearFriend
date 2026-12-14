@@ -103,6 +103,56 @@ class OneBotV11Adapter implements ImChannelAdapter {
         .trim();
   }
 
+  static final RegExp _cqImageUrlPattern = RegExp(
+    r'\[CQ:image,[^\]]*?\burl=([^,\]]+)',
+    caseSensitive: false,
+  );
+
+  /// Extracts safe HTTP(S) image URLs from OneBot v11 message segments or
+  /// legacy `[CQ:image,...]` tags.
+  static List<String> extractImageUrls({
+    dynamic rawMessage,
+    dynamic fallbackRaw,
+  }) {
+    final urls = <String>[];
+    void addIfHttp(String? raw) {
+      if (raw == null) return;
+      final unescaped = raw
+          .trim()
+          .replaceAll('&amp;', '&')
+          .replaceAll('&#44;', ',')
+          .replaceAll('&#91;', '[')
+          .replaceAll('&#93;', ']');
+      final uri = Uri.tryParse(unescaped);
+      if (uri == null || !uri.hasAuthority) return;
+      final scheme = uri.scheme.toLowerCase();
+      if ((scheme == 'https' || scheme == 'http') && !urls.contains(unescaped)) {
+        urls.add(unescaped);
+      }
+    }
+
+    if (rawMessage is List) {
+      for (final seg in rawMessage) {
+        if (seg is Map && seg['type']?.toString() == 'image') {
+          final data = seg['data'];
+          if (data is Map) {
+            addIfHttp(data['url']?.toString() ?? data['file']?.toString());
+          }
+        }
+      }
+      return urls;
+    }
+
+    final rawStr = (rawMessage is String && rawMessage.isNotEmpty)
+        ? rawMessage
+        : (fallbackRaw is String ? fallbackRaw : '');
+    if (rawStr.isEmpty) return const [];
+    for (final m in _cqImageUrlPattern.allMatches(rawStr)) {
+      addIfHttp(m.group(1));
+    }
+    return urls;
+  }
+
   /// Checks whether a group message explicitly `@` mentions [selfId].
   static bool isMentioningSelf({
     dynamic rawMessage,
@@ -330,7 +380,11 @@ class OneBotV11Adapter implements ImChannelAdapter {
       rawMessage: packet['message'],
       fallbackRaw: packet['raw_message'],
     );
-    if (text.isEmpty) return;
+    final imageUrls = extractImageUrls(
+      rawMessage: packet['message'],
+      fallbackRaw: packet['raw_message'],
+    );
+    if (text.isEmpty && imageUrls.isEmpty) return;
 
     if (!_inboundController.isClosed) {
       _inboundController.add(
@@ -340,6 +394,7 @@ class OneBotV11Adapter implements ImChannelAdapter {
           channelType: ImChannelType.oneBotV11,
           messageId: msgId,
           text: text,
+          imageUrls: imageUrls,
           target: ImReplyTarget(
             senderId: senderId,
             groupId: groupId,

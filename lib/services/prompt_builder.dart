@@ -14,16 +14,55 @@ class LogicalTurn {
     required this.role,
     required this.content,
     required this.messages,
+    this.imagePaths = const [],
   });
 
   final String role;
   final String content;
   final List<ChatMessage> messages;
+  final List<String> imagePaths;
+
+  bool get hasImages => imagePaths.isNotEmpty;
 
   ChatMessage get firstMessage => messages.first;
   ChatMessage get lastMessage => messages.last;
 
-  Map<String, String> toApiMessage() => {'role': role, 'content': content};
+  String get textWithImageFallback {
+    final trimmed = content.trim();
+    if (imagePaths.isEmpty) return trimmed;
+    final tag =
+        imagePaths.length == 1 ? '[图片]' : '[${imagePaths.length} 张图片]';
+    if (trimmed.isEmpty) return tag;
+    return '$trimmed\n$tag';
+  }
+
+  /// Builds an OpenAI-compatible message object.
+  ///
+  /// When [resolvedImageDataUrls] is non-empty, emits a multimodal content
+  /// array (`text` + `image_url` parts); otherwise emits a plain string
+  /// `content` for maximum compatibility with text-only models.
+  Map<String, dynamic> toApiMessage({
+    List<String> resolvedImageDataUrls = const [],
+  }) {
+    if (resolvedImageDataUrls.isEmpty) {
+      return {'role': role, 'content': textWithImageFallback};
+    }
+    final trimmed = content.trim();
+    return {
+      'role': role,
+      'content': <Map<String, dynamic>>[
+        {
+          'type': 'text',
+          'text': trimmed.isNotEmpty ? trimmed : '（发送了图片）',
+        },
+        for (final url in resolvedImageDataUrls)
+          {
+            'type': 'image_url',
+            'image_url': {'url': url, 'detail': 'auto'},
+          },
+      ],
+    };
+  }
 }
 
 /// Real-time diagnostics for the prompt payload that will be sent to the LLM.
@@ -165,7 +204,7 @@ class PromptBuilder {
     Persona persona,
   ) {
     final valid = history
-        .where((m) => !m.isError && m.content.trim().isNotEmpty)
+        .where((m) => !m.isError && m.hasRenderableBody)
         .toList();
     if (valid.isEmpty) return const [];
 
@@ -194,24 +233,30 @@ class PromptBuilder {
     final merged = <LogicalTurn>[];
     for (final msg in validMessages) {
       final role = msg.role == MessageRole.user ? 'user' : 'assistant';
+      final msgText = msg.content.trim();
       if (merged.isNotEmpty && merged.last.role == role) {
         final prev = merged.removeLast();
         final sep = role == 'assistant' && humanizedPacing
             ? ' $splitDelimiter '
             : '\n';
+        final nextContent = prev.content.isEmpty
+            ? msgText
+            : (msgText.isEmpty ? prev.content : '${prev.content}$sep$msgText');
         merged.add(
           LogicalTurn(
             role: role,
-            content: '${prev.content}$sep${msg.content}',
+            content: nextContent,
             messages: [...prev.messages, msg],
+            imagePaths: [...prev.imagePaths, ...msg.imagePaths],
           ),
         );
       } else {
         merged.add(
           LogicalTurn(
             role: role,
-            content: msg.content,
+            content: msgText,
             messages: [msg],
+            imagePaths: List<String>.from(msg.imagePaths),
           ),
         );
       }
@@ -219,7 +264,11 @@ class PromptBuilder {
     return merged;
   }
 
-  static List<Map<String, String>> buildRequestMessages({
+  /// Max number of recent image attachments encoded as base64 `image_url` in a
+  /// single API payload; older image turns stay in history as `[图片]` text.
+  static const int defaultMaxVisionImages = 6;
+
+  static List<Map<String, dynamic>> buildRequestMessages({
     required Persona persona,
     required List<MemoryItem> memories,
     required List<ChatMessage> history,
@@ -228,6 +277,8 @@ class PromptBuilder {
     int? contextTokenLimit,
     int? maxOutputTokens,
     DateTime? now,
+    String? Function(String storedPath)? imageDataUrlResolver,
+    int maxVisionImages = defaultMaxVisionImages,
   }) {
     return _assemblePayload(
       persona: persona,
@@ -238,6 +289,8 @@ class PromptBuilder {
       contextTokenLimit: contextTokenLimit,
       maxOutputTokens: maxOutputTokens,
       now: now,
+      imageDataUrlResolver: imageDataUrlResolver,
+      maxVisionImages: maxVisionImages,
     ).messages;
   }
 
@@ -252,6 +305,7 @@ class PromptBuilder {
     int? contextTokenLimit,
     int? maxOutputTokens,
     DateTime? now,
+    int maxVisionImages = defaultMaxVisionImages,
   }) {
     final assembled = _assemblePayload(
       persona: persona,
@@ -262,6 +316,10 @@ class PromptBuilder {
       contextTokenLimit: contextTokenLimit,
       maxOutputTokens: maxOutputTokens,
       now: now,
+      // Use lightweight synthetic placeholder URLs for token estimation so
+      // diagnostics stay fast without reading base64 image files from disk.
+      imageDataUrlResolver: (_) => 'image://estimate',
+      maxVisionImages: maxVisionImages,
     );
 
     final summaryTokens = contextSummaries.fold<int>(
@@ -269,7 +327,7 @@ class PromptBuilder {
       (sum, chunk) => sum + TokenEstimator.estimateText(chunk.summary),
     );
     final totalValid = history
-        .where((m) => !m.isError && m.content.trim().isNotEmpty)
+        .where((m) => !m.isError && m.hasRenderableBody)
         .length;
     final uncompressedMsgCount = assembled.uncompressedMessages.length;
 
@@ -298,8 +356,10 @@ class PromptBuilder {
     int? contextTokenLimit,
     int? maxOutputTokens,
     DateTime? now,
+    String? Function(String storedPath)? imageDataUrlResolver,
+    int maxVisionImages = defaultMaxVisionImages,
   }) {
-    final systemMessage = <String, String>{
+    final systemMessage = <String, dynamic>{
       'role': 'system',
       'content': buildSystemPrompt(
         persona: persona,
@@ -320,6 +380,42 @@ class PromptBuilder {
         ? mergedTurns.sublist(mergedTurns.length - limit)
         : List<LogicalTurn>.from(mergedTurns);
 
+    // Resolve up to [maxVisionImages] most recent images (scanning newest to
+    // oldest) so older photo turns stay concise as `[图片]` placeholders.
+    List<Map<String, dynamic>> buildTurnPayloads(List<LogicalTurn> turns) {
+      final resolvedPerTurn = List<List<String>>.generate(
+        turns.length,
+        (_) => const <String>[],
+      );
+      if (imageDataUrlResolver != null && maxVisionImages > 0) {
+        var remaining = maxVisionImages;
+        for (var i = turns.length - 1; i >= 0 && remaining > 0; i--) {
+          final paths = turns[i].imagePaths;
+          if (paths.isEmpty) continue;
+          final urls = <String>[];
+          // Prefer latest images inside the turn if the turn alone exceeds cap.
+          final startIdx =
+              paths.length > remaining ? paths.length - remaining : 0;
+          for (var j = startIdx; j < paths.length; j++) {
+            final url = imageDataUrlResolver(paths[j]);
+            if (url != null && url.isNotEmpty) {
+              urls.add(url);
+            }
+          }
+          if (urls.isNotEmpty) {
+            resolvedPerTurn[i] = urls;
+            remaining -= urls.length;
+          }
+        }
+      }
+      return [
+        for (var i = 0; i < turns.length; i++)
+          turns[i].toApiMessage(resolvedImageDataUrls: resolvedPerTurn[i]),
+      ];
+    }
+
+    var turnPayloads = buildTurnPayloads(sliced);
+
     // Enforce estimated token budget while always preserving at least the most
     // recent 2 turns (so the active user message is never dropped).
     if (contextTokenLimit != null && contextTokenLimit > 0 && sliced.length > 2) {
@@ -328,8 +424,7 @@ class PromptBuilder {
 
       final systemTokens = TokenEstimator.estimateMessage(systemMessage) + 3;
       final turnTokens = [
-        for (final turn in sliced)
-          TokenEstimator.estimateMessage(turn.toApiMessage()),
+        for (final msg in turnPayloads) TokenEstimator.estimateMessage(msg),
       ];
       var totalTokens = systemTokens;
       for (final t in turnTokens) {
@@ -343,12 +438,13 @@ class PromptBuilder {
       }
       if (dropCount > 0) {
         sliced = sliced.sublist(dropCount);
+        turnPayloads = turnPayloads.sublist(dropCount);
       }
     }
 
-    final payload = <Map<String, String>>[
+    final payload = <Map<String, dynamic>>[
       systemMessage,
-      for (final turn in sliced) turn.toApiMessage(),
+      ...turnPayloads,
     ];
 
     return _AssembledPayload(
@@ -368,7 +464,7 @@ class _AssembledPayload {
     required this.includedTurnsCount,
   });
 
-  final List<Map<String, String>> messages;
+  final List<Map<String, dynamic>> messages;
   final List<ChatMessage> uncompressedMessages;
   final int allRawTurnsCount;
   final int includedTurnsCount;

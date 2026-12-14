@@ -674,6 +674,8 @@ class _ImChannelEditorFormState extends State<_ImChannelEditorForm> {
       allowGroupAt: _type == ImChannelType.wechatClawBot ? false : _allowGroupAt,
       pacingMode: _pacingMode,
       minReplyIntervalMs: _minReplyIntervalMs,
+      lastSenderId: e?.lastSenderId ?? '',
+      lastContextToken: e?.lastContextToken ?? '',
       createdAt: e?.createdAt ?? now,
       updatedAt: now,
     );

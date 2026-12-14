@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -14,6 +17,7 @@ import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
 import '../services/app_update_service.dart';
+import '../services/chat_image_store.dart';
 import '../services/context_compressor.dart';
 import '../services/desktop_window_service.dart';
 import '../services/im/im_channel_adapter.dart';
@@ -22,6 +26,7 @@ import '../services/im/im_pacing_scheduler.dart';
 import '../services/memory_extractor.dart';
 import '../services/openai_chat_service.dart';
 import '../services/pacing_engine.dart';
+import '../services/proactive_checkin_service.dart';
 import '../services/prompt_builder.dart';
 import '../services/token_estimator.dart';
 import 'app_info.dart';
@@ -43,21 +48,42 @@ class ContextCompressionOutcome {
   bool get didCompress => compressedTurns > 0;
 }
 
+class ProactiveCheckinOutcome {
+  const ProactiveCheckinOutcome({
+    required this.sent,
+    this.imDeliveredCount = 0,
+    this.imErrors = const [],
+  });
+
+  final bool sent;
+  final int imDeliveredCount;
+  final List<String> imErrors;
+}
+
 class AppState extends ChangeNotifier {
   AppState({
     required this._store,
     required this._chatService,
     ImChannelManager? imChannelManager,
     AppUpdateService? updateService,
+    ChatImageStore? imageStore,
+    this.remoteImageDownloader,
     Future<AppVersionInfo> Function()? versionLoader,
     this.autoUpdateCheckEnabled = false,
     this.updateCheckInterval = defaultUpdateCheckInterval,
+    this.defaultMessageDebounceEnabled = false,
+    this.debounceDelayOverride,
+    this.proactiveSchedulerEnabled = false,
+    this.proactiveCheckInterval = defaultProactiveCheckInterval,
+    this.clock = DateTime.now,
   })  : _memoryExtractor = MemoryExtractor(_chatService),
         _contextCompressor = ContextCompressor(_chatService),
         _imManager = imChannelManager ?? ImChannelManager(),
         _updateService = updateService ?? AppUpdateService(),
         _ownsUpdateService = updateService == null,
-        _versionLoader = versionLoader ?? AppInfo.loadVersion {
+        _imageStore = imageStore ?? ChatImageStore(),
+        _versionLoader = versionLoader ?? AppInfo.loadVersion,
+        _messageDebounceEnabled = defaultMessageDebounceEnabled {
     _imManager.onInboundMessage = _handleIncomingImMessage;
     _imManager.onStatusChanged = _safeNotifyListeners;
     _imManager.onChannelAutoDisabled = _handleImChannelAutoDisabled;
@@ -70,9 +96,16 @@ class AppState extends ChangeNotifier {
   final ImChannelManager _imManager;
   final AppUpdateService _updateService;
   final bool _ownsUpdateService;
+  final ChatImageStore _imageStore;
+  final Future<Uint8List?> Function(String url)? remoteImageDownloader;
   final Future<AppVersionInfo> Function() _versionLoader;
   final bool autoUpdateCheckEnabled;
   final Duration updateCheckInterval;
+  final bool defaultMessageDebounceEnabled;
+  final Duration? debounceDelayOverride;
+  final bool proactiveSchedulerEnabled;
+  final Duration proactiveCheckInterval;
+  final DateTime Function() clock;
   final _uuid = const Uuid();
 
   static const _prefThemeMode = 'theme_mode';
@@ -84,9 +117,21 @@ class AppState extends ChangeNotifier {
   static const _prefAutoCompressEnabled = 'auto_compress_enabled';
   static const _prefCompressProviderId = 'compress_provider_id';
   static const _prefMinimizeToTrayOnClose = 'minimize_to_tray_on_close';
+  static const _prefMessageDebounceEnabled = 'message_debounce_enabled';
+  static const _prefMessageDebounceMs = 'message_debounce_ms';
+  static const _prefProactiveEnabled = 'proactive_checkin_enabled';
+  static const _prefQuietHoursEnabled = 'proactive_quiet_hours_enabled';
+  static const _prefQuietHoursStart = 'proactive_quiet_hours_start';
+  static const _prefQuietHoursEnd = 'proactive_quiet_hours_end';
+  static const _prefProactiveDeliverToIm = 'proactive_deliver_to_im';
   static const _prefMigratedDefaultDaFeiYu = 'migrated_default_dafeiyu_v1';
 
   static const int defaultAutoMemoryInterval = 6;
+  static const int defaultMessageDebounceMs = 1500;
+  static const int minMessageDebounceMs = 500;
+  static const int maxMessageDebounceMs = 6000;
+  static const Duration _maxDebounceTypingExtension = Duration(seconds: 12);
+  static const Duration defaultProactiveCheckInterval = Duration(minutes: 15);
   static const int maxSummaryChunksBeforeArchive = 6;
   static const int archiveMergeBatchSize = 4;
   static const int maxTurnsPerCompressionBatch = 60;
@@ -101,6 +146,13 @@ class AppState extends ChangeNotifier {
   bool _autoCompressEnabled = true;
   String? _compressProviderId;
   bool _minimizeToTrayOnClose = true;
+  bool _messageDebounceEnabled;
+  int _messageDebounceMs = defaultMessageDebounceMs;
+  bool _proactiveCheckinEnabled = true;
+  bool _quietHoursEnabled = true;
+  int _quietHoursStart = ProactiveCheckinService.defaultQuietHoursStart;
+  int _quietHoursEnd = ProactiveCheckinService.defaultQuietHoursEnd;
+  bool _proactiveDeliverToIm = true;
 
   List<ApiProviderConfig> _providers = [];
   String? _defaultProviderId;
@@ -127,6 +179,20 @@ class AppState extends ChangeNotifier {
   List<String> _pendingPacingSegments = <String>[];
   StreamSubscription<String>? _streamSub;
   Completer<void>? _skipPacingCompleter;
+
+  // Consecutive user message debounce state (in-app & external IM)
+  Timer? _debounceTimer;
+  String? _debouncePersonaId;
+  int _debounceMessageCount = 0;
+  DateTime? _debounceLastSentAt;
+  Completer<void>? _debounceDoneCompleter;
+  final Map<String, _PendingImDebounce> _pendingImDebounces = {};
+  final Map<String, Future<void>> _imReplyQueues = {};
+
+  // Proactive check-in scheduler & unread state
+  Timer? _proactiveTimer;
+  final Set<String> _runningProactivePersonaIds = <String>{};
+  final Set<String> _unreadProactivePersonaIds = <String>{};
 
   // App update check state
   AppVersionInfo _appVersion = AppInfo.fallback;
@@ -167,6 +233,24 @@ class AppState extends ChangeNotifier {
   bool get autoCompressEnabled => _autoCompressEnabled;
   String? get compressProviderId => _compressProviderId;
   bool get minimizeToTrayOnClose => _minimizeToTrayOnClose;
+  bool get messageDebounceEnabled => _messageDebounceEnabled;
+  int get messageDebounceMs => _messageDebounceMs;
+  bool get proactiveCheckinEnabled => _proactiveCheckinEnabled;
+  bool get quietHoursEnabled => _quietHoursEnabled;
+  int get quietHoursStart => _quietHoursStart;
+  int get quietHoursEnd => _quietHoursEnd;
+  bool get proactiveDeliverToIm => _proactiveDeliverToIm;
+  bool hasUnreadProactive(String personaId) =>
+      _unreadProactivePersonaIds.contains(personaId);
+  bool isSendingProactiveFor(String personaId) =>
+      _runningProactivePersonaIds.contains(personaId);
+  bool get isWaitingDebounce =>
+      _debounceTimer != null &&
+      _debouncePersonaId != null &&
+      _debouncePersonaId == _activePersonaId;
+  int get pendingDebounceCount =>
+      isWaitingDebounce ? _debounceMessageCount : 0;
+  Future<void>? get pendingDebounceFuture => _debounceDoneCompleter?.future;
 
   List<ApiProviderConfig> get providers => List.unmodifiable(_providers);
   String? get defaultProviderId => _defaultProviderId;
@@ -205,6 +289,10 @@ class AppState extends ChangeNotifier {
   bool get isGenerating => _isGenerating;
   bool get isPacingBubbles => _isPacingBubbles;
   String get streamingContent => _streamingContent;
+  ChatImageStore get imageStore => _imageStore;
+
+  File? resolveChatImageFile(String storedPath) =>
+      _imageStore.resolveFileSync(storedPath);
   bool get isExtractingMemory =>
       _activePersonaId != null &&
       _extractingPersonaIds.contains(_activePersonaId);
@@ -277,6 +365,11 @@ class AppState extends ChangeNotifier {
   // Lifecycle
   // ---------------------------------------------------------------------------
   Future<void> initialize() async {
+    try {
+      await _imageStore.ensureRootDir();
+    } catch (_) {
+      // Safe fallback in environments without platform path_provider bindings.
+    }
     await _store.seedDefaultsIfEmpty();
 
     final prefs = await SharedPreferences.getInstance();
@@ -309,6 +402,20 @@ class AppState extends ChangeNotifier {
     _autoCompressEnabled = prefs.getBool(_prefAutoCompressEnabled) ?? true;
     _compressProviderId = prefs.getString(_prefCompressProviderId);
     _minimizeToTrayOnClose = prefs.getBool(_prefMinimizeToTrayOnClose) ?? true;
+    _messageDebounceEnabled = prefs.getBool(_prefMessageDebounceEnabled) ??
+        defaultMessageDebounceEnabled;
+    _messageDebounceMs =
+        (prefs.getInt(_prefMessageDebounceMs) ?? defaultMessageDebounceMs)
+            .clamp(minMessageDebounceMs, maxMessageDebounceMs);
+    _proactiveCheckinEnabled = prefs.getBool(_prefProactiveEnabled) ?? true;
+    _quietHoursEnabled = prefs.getBool(_prefQuietHoursEnabled) ?? true;
+    _quietHoursStart = (prefs.getInt(_prefQuietHoursStart) ??
+            ProactiveCheckinService.defaultQuietHoursStart)
+        .clamp(0, 23);
+    _quietHoursEnd = (prefs.getInt(_prefQuietHoursEnd) ??
+            ProactiveCheckinService.defaultQuietHoursEnd)
+        .clamp(0, 23);
+    _proactiveDeliverToIm = prefs.getBool(_prefProactiveDeliverToIm) ?? true;
     unawaited(_syncDesktopTray());
 
     await _reloadAll();
@@ -319,6 +426,9 @@ class AppState extends ChangeNotifier {
       _startAutoUpdateChecks();
     } else {
       unawaited(ensureAppVersionLoaded());
+    }
+    if (proactiveSchedulerEnabled) {
+      _startProactiveScheduler();
     }
   }
 
@@ -578,6 +688,54 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> setMessageDebounceSettings({
+    required bool enabled,
+    required int delayMs,
+  }) async {
+    final clampedDelay = delayMs.clamp(
+      minMessageDebounceMs,
+      maxMessageDebounceMs,
+    );
+    _messageDebounceEnabled = enabled;
+    _messageDebounceMs = clampedDelay;
+    _safeNotifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefMessageDebounceEnabled, _messageDebounceEnabled);
+    await prefs.setInt(_prefMessageDebounceMs, _messageDebounceMs);
+    if (!enabled && _debounceTimer != null) {
+      unawaited(flushPendingDebounce());
+    }
+  }
+
+  Future<void> toggleMessageDebounce() {
+    return setMessageDebounceSettings(
+      enabled: !_messageDebounceEnabled,
+      delayMs: _messageDebounceMs,
+    );
+  }
+
+  Future<void> setProactiveSettings({
+    bool? enabled,
+    bool? quietHoursEnabled,
+    int? quietHoursStart,
+    int? quietHoursEnd,
+    bool? deliverToIm,
+  }) async {
+    if (enabled != null) _proactiveCheckinEnabled = enabled;
+    if (quietHoursEnabled != null) _quietHoursEnabled = quietHoursEnabled;
+    if (quietHoursStart != null) _quietHoursStart = quietHoursStart.clamp(0, 23);
+    if (quietHoursEnd != null) _quietHoursEnd = quietHoursEnd.clamp(0, 23);
+    if (deliverToIm != null) _proactiveDeliverToIm = deliverToIm;
+    _safeNotifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefProactiveEnabled, _proactiveCheckinEnabled);
+    await prefs.setBool(_prefQuietHoursEnabled, _quietHoursEnabled);
+    await prefs.setInt(_prefQuietHoursStart, _quietHoursStart);
+    await prefs.setInt(_prefQuietHoursEnd, _quietHoursEnd);
+    await prefs.setBool(_prefProactiveDeliverToIm, _proactiveDeliverToIm);
+  }
+
   // ---------------------------------------------------------------------------
   // API Providers
   // ---------------------------------------------------------------------------
@@ -636,9 +794,11 @@ class AppState extends ChangeNotifier {
 
     // Persist any already-generated bubbles or streamed partial text before
     // leaving the current persona so nothing is lost on switch.
+    _cancelInAppDebounce();
     await _flushAndStopGeneration(savePartial: true, recordTurn: true);
 
     _activePersonaId = personaId;
+    _unreadProactivePersonaIds.remove(personaId);
     await _loadActivePersonaData();
     _safeNotifyListeners();
 
@@ -662,6 +822,7 @@ class AppState extends ChangeNotifier {
           turnsSinceMemoryExtract: latest.turnsSinceMemoryExtract,
           compressedUntilMessageId: latest.compressedUntilMessageId,
           compressedUntilTime: latest.compressedUntilTime,
+          lastProactiveAt: latest.lastProactiveAt,
         );
       }
     }
@@ -701,10 +862,16 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deletePersona(String personaId) async {
+    if (_debouncePersonaId == personaId) {
+      _cancelInAppDebounce();
+    }
+    _unreadProactivePersonaIds.remove(personaId);
+    _cancelImDebouncesWhere((entry) => entry.binding.personaId == personaId);
     if (_activePersonaId == personaId) {
       await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     }
     await _store.deletePersona(personaId);
+    unawaited(_imageStore.deletePersonaImages(personaId));
     _personas = await _store.getPersonas();
     _imChannels = await _store.getImChannels();
     await _imManager.syncBindings(_imChannels);
@@ -723,10 +890,26 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Chatting & Humanized Pacing
   // ---------------------------------------------------------------------------
-  Future<void> sendMessage(String rawText) async {
+  Future<void> sendMessage(
+    String rawText, {
+    List<PendingChatImage> images = const [],
+  }) async {
     final text = rawText.trim();
     final persona = activePersona;
-    if (text.isEmpty || persona == null) return;
+    if ((text.isEmpty && images.isEmpty) || persona == null) return;
+
+    final storedImagePaths = <String>[];
+    if (images.isNotEmpty) {
+      final capped = images.take(ChatImageStore.maxImagesPerMessage);
+      for (final img in capped) {
+        final stored = await _imageStore.saveImageBytes(
+          personaId: persona.id,
+          bytes: img.bytes,
+          originalFileName: img.fileName,
+        );
+        storedImagePaths.add(stored);
+      }
+    }
 
     // If previous bubbles are still pacing in or streaming, flush already
     // received text cleanly into SQLite before appending the new user turn.
@@ -739,6 +922,7 @@ class AppState extends ChangeNotifier {
       personaId: persona.id,
       role: MessageRole.user,
       content: text,
+      imagePaths: storedImagePaths,
       createdAt: DateTime.now(),
     );
 
@@ -753,12 +937,109 @@ class AppState extends ChangeNotifier {
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
 
+    if (_messageDebounceEnabled) {
+      _scheduleInAppDebounce(touchedPersona.id);
+      return;
+    }
+
     await _generateAssistantReply(touchedPersona);
+  }
+
+  Duration get _effectiveDebounceDelay =>
+      debounceDelayOverride ?? Duration(milliseconds: _messageDebounceMs);
+
+  /// Extends the active debounce countdown while the user is actively typing a
+  /// follow-up bubble, capped at [_maxDebounceTypingExtension] after the last
+  /// sent message so an abandoned draft never stalls replies forever.
+  void notifyUserTypingActivity() {
+    if (!isWaitingDebounce || _debouncePersonaId == null) return;
+    final lastSent = _debounceLastSentAt;
+    if (lastSent != null &&
+        DateTime.now().difference(lastSent) >= _maxDebounceTypingExtension) {
+      return;
+    }
+    final personaId = _debouncePersonaId!;
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(
+      _effectiveDebounceDelay,
+      () => unawaited(_fireInAppDebounce(personaId)),
+    );
+  }
+
+  /// Immediately fires the pending debounced reply without waiting for the
+  /// pause timer to expire.
+  Future<void> flushPendingDebounce() async {
+    final personaId = _debouncePersonaId;
+    if (personaId == null || _debounceTimer == null) return;
+    await _fireInAppDebounce(personaId);
+  }
+
+  void _scheduleInAppDebounce(String personaId) {
+    if (_debouncePersonaId != personaId) {
+      _cancelInAppDebounce(notify: false);
+      _debouncePersonaId = personaId;
+      _debounceMessageCount = 0;
+    }
+    _debounceMessageCount++;
+    _debounceLastSentAt = DateTime.now();
+    _debounceDoneCompleter ??= Completer<void>();
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(
+      _effectiveDebounceDelay,
+      () => unawaited(_fireInAppDebounce(personaId)),
+    );
+    _safeNotifyListeners();
+  }
+
+  Future<void> _fireInAppDebounce(String personaId) async {
+    if (_disposed || _debouncePersonaId != personaId) return;
+    final completer = _debounceDoneCompleter;
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _debouncePersonaId = null;
+    _debounceMessageCount = 0;
+    _debounceLastSentAt = null;
+    _debounceDoneCompleter = null;
+    _safeNotifyListeners();
+
+    try {
+      if (_activePersonaId != personaId) return;
+      final freshPersona = await _store.getPersona(personaId);
+      if (_disposed || freshPersona == null) return;
+      final freshMessages = await _store.getMessages(personaId);
+      final valid = freshMessages
+          .where((m) => !m.isError && m.hasRenderableBody)
+          .toList();
+      if (valid.isEmpty || valid.last.role != MessageRole.user) return;
+      await _generateAssistantReply(freshPersona);
+    } finally {
+      if (completer != null && !completer.isCompleted) {
+        completer.complete();
+      }
+    }
+  }
+
+  void _cancelInAppDebounce({bool notify = true}) {
+    final hadPending = _debounceTimer != null || _debouncePersonaId != null;
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _debouncePersonaId = null;
+    _debounceMessageCount = 0;
+    _debounceLastSentAt = null;
+    final completer = _debounceDoneCompleter;
+    _debounceDoneCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+    if (hadPending && notify) {
+      _safeNotifyListeners();
+    }
   }
 
   Future<void> regenerateLastReply() async {
     final persona = activePersona;
     if (persona == null || _messages.isEmpty || _isGenerating) return;
+    _cancelInAppDebounce();
 
     // Remove trailing assistant messages belonging to the last turn.
     final lastMsg = _messages.last;
@@ -779,6 +1060,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> deleteMessage(ChatMessage message) async {
     await _store.deleteMessage(message.id);
+    if (message.hasImages) {
+      unawaited(_imageStore.deleteImages(message.imagePaths));
+    }
     _messages = _messages.where((m) => m.id != message.id).toList();
     _safeNotifyListeners();
   }
@@ -786,8 +1070,11 @@ class AppState extends ChangeNotifier {
   Future<void> clearCurrentConversation() async {
     final persona = activePersona;
     if (persona == null) return;
+    _cancelInAppDebounce();
+    _cancelImDebouncesWhere((entry) => entry.binding.personaId == persona.id);
     await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     await _store.clearMessages(persona.id);
+    unawaited(_imageStore.deletePersonaImages(persona.id));
     await _store.clearContextSummaries(persona.id);
     final latest = await _store.getPersona(persona.id) ?? persona;
     final updated = latest.copyWith(
@@ -906,7 +1193,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _generateAssistantReply(Persona persona) async {
-    final provider = resolveCompressionProviderFor(persona);
+    final provider = resolveProviderFor(persona);
     if (provider == null) {
       final errMsg = ChatMessage(
         id: _uuid.v4(),
@@ -937,7 +1224,7 @@ class AppState extends ChangeNotifier {
     // Always read the freshest persona summary, memories, compressed chunks,
     // and history from SQLite so context stays 100% consistent across persona
     // switches and background tasks.
-    Future<List<Map<String, String>>> buildFreshPayload() async {
+    Future<List<Map<String, dynamic>>> buildFreshPayload() async {
       final freshPersona = await _store.getPersona(persona.id) ?? persona;
       final freshMemories = await _store.getMemories(persona.id);
       final freshHistory = await _store.getMessages(persona.id);
@@ -954,6 +1241,7 @@ class AppState extends ChangeNotifier {
         contextSummaries: freshSummaries,
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
+        imageDataUrlResolver: _imageStore.encodeAsDataUrlSync,
       );
     }
 
@@ -961,7 +1249,9 @@ class AppState extends ChangeNotifier {
     var payload = await buildFreshPayload();
     if (token != _generationToken || _disposed) return;
 
-    Future<void> executeRequest(List<Map<String, String>> requestPayload) async {
+    Future<void> executeRequest(
+      List<Map<String, dynamic>> requestPayload,
+    ) async {
       if (latestPersona.humanizedPacing) {
         final fullText = await _chatService.completeChat(
           provider: provider,
@@ -1085,11 +1375,16 @@ class AppState extends ChangeNotifier {
       await _recordTurnAndMaybeExtractMemory(persona.id, provider);
     } catch (e) {
       if (token != _generationToken || _disposed) return;
+      final l10n = AppL10n.of(_language);
+      final errorContent = _payloadHasImagePart(payload) &&
+              ChatImageStore.isVisionUnsupportedError(e)
+          ? '${l10n.visionModelUnsupportedHint}\n\n${l10n.replyFailedPrefix(e)}'
+          : l10n.replyFailedPrefix(e);
       final errorBubble = ChatMessage(
         id: _uuid.v4(),
         personaId: persona.id,
         role: MessageRole.assistant,
-        content: AppL10n.of(_language).replyFailedPrefix(e),
+        content: errorContent,
         createdAt: DateTime.now(),
         groupId: groupId,
         isError: true,
@@ -1564,7 +1859,22 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   Future<void> saveImChannel(ImChannelBinding binding) async {
     _imManager.clearChannelError(binding.id);
-    await _store.upsertImChannel(binding);
+    var toSave = binding;
+    final existingIdx = _imChannels.indexWhere((c) => c.id == binding.id);
+    if (existingIdx >= 0) {
+      final existing = _imChannels[existingIdx];
+      if (existing.type == binding.type) {
+        toSave = binding.copyWith(
+          lastSenderId: binding.lastSenderId.trim().isNotEmpty
+              ? binding.lastSenderId
+              : existing.lastSenderId,
+          lastContextToken: binding.lastContextToken.trim().isNotEmpty
+              ? binding.lastContextToken
+              : existing.lastContextToken,
+        );
+      }
+    }
+    await _store.upsertImChannel(toSave);
     _imChannels = await _store.getImChannels();
     await _imManager.syncBindings(_imChannels);
     _safeNotifyListeners();
@@ -1600,10 +1910,41 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deleteImChannel(String channelId) async {
+    _cancelImDebouncesWhere((entry) => entry.binding.id == channelId);
     await _store.deleteImChannel(channelId);
     _imChannels = await _store.getImChannels();
     await _imManager.syncBindings(_imChannels);
     _safeNotifyListeners();
+  }
+
+  void _cancelImDebouncesWhere(bool Function(_PendingImDebounce entry) test) {
+    final toRemove = <String>[];
+    for (final entry in _pendingImDebounces.entries) {
+      if (test(entry.value)) {
+        entry.value.timer.cancel();
+        toRemove.add(entry.key);
+      }
+    }
+    for (final key in toRemove) {
+      _pendingImDebounces.remove(key);
+    }
+  }
+
+  Future<void> _enqueueImReply(
+    String personaId,
+    Future<void> Function() task,
+  ) {
+    final prev = _imReplyQueues[personaId] ?? Future<void>.value();
+    final next = prev.then((_) async {
+      if (_disposed) return;
+      try {
+        await task();
+      } catch (_) {
+        // Errors are already surfaced safely inside _processIncomingImReply.
+      }
+    });
+    _imReplyQueues[personaId] = next;
+    return next;
   }
 
   Future<ImConnectionTestResult> testImChannelConnection(
@@ -1619,10 +1960,30 @@ class AppState extends ChangeNotifier {
   ) async {
     if (_disposed) return;
     final text = message.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty && !message.hasImages) return;
 
     final persona = await _store.getPersona(message.personaId);
     if (persona == null || _disposed) return;
+
+    final storedImagePaths = <String>[];
+    if (message.hasImages) {
+      for (final url
+          in message.imageUrls.take(ChatImageStore.maxImagesPerMessage)) {
+        final bytes = await _downloadRemoteImageSafely(url);
+        if (bytes == null || bytes.isEmpty || _disposed) continue;
+        try {
+          final stored = await _imageStore.saveImageBytes(
+            personaId: persona.id,
+            bytes: bytes,
+            originalFileName: Uri.tryParse(url)?.pathSegments.lastOrNull,
+          );
+          storedImagePaths.add(stored);
+        } catch (_) {
+          // Skip unsupported or corrupt external images without failing chat.
+        }
+      }
+    }
+    if (text.isEmpty && storedImagePaths.isEmpty) return;
 
     // If the user is actively chatting with this exact persona inside the app,
     // flush any in-progress local reply first so turns remain strictly ordered.
@@ -1637,6 +1998,7 @@ class AppState extends ChangeNotifier {
       personaId: persona.id,
       role: MessageRole.user,
       content: text,
+      imagePaths: storedImagePaths,
       createdAt: message.receivedAt,
       source: sourceTag,
     );
@@ -1650,6 +2012,64 @@ class AppState extends ChangeNotifier {
     await _store.upsertPersona(touchedPersona);
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
+
+    // Persist the latest private chat sender & context token so proactive
+    // outreach can deliver to this IM conversation even after app restarts.
+    if (!message.target.isGroup) {
+      await _recordLatestImTarget(
+        channelId: binding.id,
+        senderId: message.target.senderId,
+        contextToken: message.target.contextToken,
+      );
+    }
+
+    if (_messageDebounceEnabled) {
+      final key =
+          '${binding.id}|${message.target.senderId}|${message.target.groupId ?? ''}';
+      _pendingImDebounces.remove(key)?.timer.cancel();
+      final timer = Timer(
+        _effectiveDebounceDelay,
+        () {
+          final pending = _pendingImDebounces.remove(key);
+          if (pending == null || _disposed) return;
+          unawaited(
+            _enqueueImReply(
+              pending.binding.personaId,
+              () => _processIncomingImReply(
+                binding: pending.binding,
+                adapter: pending.adapter,
+                message: pending.message,
+              ),
+            ),
+          );
+        },
+      );
+      _pendingImDebounces[key] = _PendingImDebounce(
+        binding: binding,
+        adapter: adapter,
+        message: message,
+        timer: timer,
+      );
+      return;
+    }
+
+    await _processIncomingImReply(
+      binding: binding,
+      adapter: adapter,
+      message: message,
+    );
+  }
+
+  Future<void> _processIncomingImReply({
+    required ImChannelBinding binding,
+    required ImChannelAdapter adapter,
+    required ImInboundMessage message,
+  }) async {
+    if (_disposed) return;
+    final persona = await _store.getPersona(message.personaId);
+    if (persona == null || _disposed) return;
+    final sourceTag = message.channelType.messageSource;
+    final touchedPersona = persona;
 
     final provider = resolveProviderFor(touchedPersona);
     if (provider == null) {
@@ -1680,7 +2100,7 @@ class AppState extends ChangeNotifier {
       return;
     }
 
-    Future<List<Map<String, String>>> buildFreshPayload() async {
+    Future<List<Map<String, dynamic>>> buildFreshPayload() async {
       final freshPersona = await _store.getPersona(persona.id) ?? touchedPersona;
       final freshMemories = await _store.getMemories(persona.id);
       final freshHistory = await _store.getMessages(persona.id);
@@ -1697,6 +2117,7 @@ class AppState extends ChangeNotifier {
         contextSummaries: freshSummaries,
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
+        imageDataUrlResolver: _imageStore.encodeAsDataUrlSync,
       );
     }
 
@@ -1803,6 +2224,277 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  bool _payloadHasImagePart(List<Map<String, dynamic>> payload) {
+    for (final msg in payload) {
+      final content = msg['content'];
+      if (content is List) {
+        for (final part in content) {
+          if (part is Map && part['type'] == 'image_url') return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  Future<Uint8List?> _downloadRemoteImageSafely(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasAuthority) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'https' && scheme != 'http') return null;
+
+    if (remoteImageDownloader != null) {
+      try {
+        final data = await remoteImageDownloader!(url);
+        if (data != null &&
+            data.isNotEmpty &&
+            data.length <= ChatImageStore.maxRawFileBytes) {
+          return data;
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    final client = http.Client();
+    try {
+      final resp = await client.get(uri).timeout(const Duration(seconds: 15));
+      if (resp.statusCode >= 200 &&
+          resp.statusCode < 300 &&
+          resp.bodyBytes.isNotEmpty &&
+          resp.bodyBytes.length <= ChatImageStore.maxRawFileBytes) {
+        return resp.bodyBytes;
+      }
+    } catch (_) {
+      // Ignore failed external media downloads without breaking chat.
+    } finally {
+      client.close();
+    }
+    return null;
+  }
+
+  Future<void> _recordLatestImTarget({
+    required String channelId,
+    required String senderId,
+    String? contextToken,
+  }) async {
+    final cleanSender = senderId.trim();
+    final cleanToken = (contextToken ?? '').trim();
+    if (cleanSender.isEmpty && cleanToken.isEmpty) return;
+
+    final idx = _imChannels.indexWhere((c) => c.id == channelId);
+    if (idx < 0) return;
+    final current = _imChannels[idx];
+    final nextSender =
+        cleanSender.isNotEmpty ? cleanSender : current.lastSenderId;
+    final nextToken =
+        cleanToken.isNotEmpty ? cleanToken : current.lastContextToken;
+    if (nextSender == current.lastSenderId &&
+        nextToken == current.lastContextToken) {
+      return;
+    }
+
+    final updated = current.copyWith(
+      lastSenderId: nextSender,
+      lastContextToken: nextToken,
+    );
+    await _store.upsertImChannel(updated);
+    if (_disposed) return;
+    _imChannels = await _store.getImChannels();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Proactive Check-ins & Commitment Reminders (Local Scheduler)
+  // ---------------------------------------------------------------------------
+  void _startProactiveScheduler() {
+    if (_disposed) return;
+    _proactiveTimer?.cancel();
+    if (proactiveCheckInterval <= Duration.zero) return;
+    // Slight initial delay after launch so startup stays responsive.
+    _proactiveTimer = Timer(const Duration(seconds: 30), () {
+      if (_disposed) return;
+      unawaited(runProactiveCheckCycle());
+      _proactiveTimer = Timer.periodic(proactiveCheckInterval, (_) {
+        if (_disposed) {
+          _proactiveTimer?.cancel();
+          _proactiveTimer = null;
+          return;
+        }
+        unawaited(runProactiveCheckCycle());
+      });
+    });
+  }
+
+  /// Evaluates all opted-in personas and triggers gentle proactive check-ins
+  /// for those due outside quiet hours. Returns how many check-ins were sent.
+  Future<int> runProactiveCheckCycle({DateTime? now}) async {
+    if (_disposed || !_proactiveCheckinEnabled) return 0;
+    final current = now ?? clock();
+    if (ProactiveCheckinService.isInQuietHours(
+      now: current,
+      enabled: _quietHoursEnabled,
+      startHour: _quietHoursStart,
+      endHour: _quietHoursEnd,
+    )) {
+      return 0;
+    }
+
+    final personas = await _store.getPersonas();
+    var triggered = 0;
+    for (final persona in personas) {
+      if (_disposed || triggered >= 2) break;
+      if (!persona.proactiveEnabled) continue;
+      if (_runningProactivePersonaIds.contains(persona.id)) continue;
+      if (_generatingPersonaId == persona.id ||
+          _debouncePersonaId == persona.id) {
+        continue;
+      }
+
+      final history = await _store.getMessages(persona.id);
+      if (!ProactiveCheckinService.shouldTriggerAutoCheckin(
+        persona: persona,
+        history: history,
+        now: current,
+      )) {
+        continue;
+      }
+
+      final outcome = await triggerProactiveCheckin(
+        persona.id,
+        manual: false,
+        now: current,
+      );
+      if (outcome.sent) triggered++;
+    }
+    return triggered;
+  }
+
+  /// Generates and delivers a single gentle proactive check-in for [personaId].
+  ///
+  /// When [manual] is `true` (user tapped "Send a check-in now"), quiet hours
+  /// and idle cooldown checks are bypassed and errors are rethrown for UI toast.
+  Future<ProactiveCheckinOutcome> triggerProactiveCheckin(
+    String personaId, {
+    bool manual = false,
+    DateTime? now,
+  }) async {
+    if (_disposed || _runningProactivePersonaIds.contains(personaId)) {
+      return const ProactiveCheckinOutcome(sent: false);
+    }
+
+    final persona = await _store.getPersona(personaId);
+    if (persona == null || _disposed) {
+      return const ProactiveCheckinOutcome(sent: false);
+    }
+
+    final provider = resolveProviderFor(persona);
+    if (provider == null) {
+      if (manual) {
+        throw OpenAiApiException(AppL10n.of(_language).noApiRuntimeError);
+      }
+      return const ProactiveCheckinOutcome(sent: false);
+    }
+
+    _runningProactivePersonaIds.add(personaId);
+    _safeNotifyListeners();
+
+    try {
+      final current = now ?? clock();
+      final memories = await _store.getMemories(personaId);
+      final history = await _store.getMessages(personaId);
+      final summaries = await _store.getContextSummaries(personaId);
+
+      final payload = ProactiveCheckinService.buildProactivePayload(
+        persona: persona,
+        memories: memories,
+        history: history,
+        contextLimit: provider.contextMessageLimit,
+        contextSummaries: summaries,
+        contextTokenLimit: provider.contextTokenLimit,
+        maxOutputTokens: math.min(provider.maxTokens, 512),
+        now: current,
+      );
+
+      final rawReply = await _chatService.completeChat(
+        provider: provider,
+        messages: payload,
+        maxTokens: math.min(provider.maxTokens, 512),
+      );
+      if (_disposed) return const ProactiveCheckinOutcome(sent: false);
+
+      final split = PacingEngine.splitReply(
+        rawReply,
+        enabled: persona.humanizedPacing,
+      );
+      if (split.isEmpty) return const ProactiveCheckinOutcome(sent: false);
+      final segments = split.length > 2
+          ? [split.first, split.sublist(1).join('\n')]
+          : split;
+
+      final latestPersona = await _store.getPersona(personaId);
+      if (latestPersona == null || _disposed) {
+        return const ProactiveCheckinOutcome(sent: false);
+      }
+
+      final groupId = _uuid.v4();
+      final inserted = <ChatMessage>[];
+      for (var i = 0; i < segments.length; i++) {
+        final msg = ChatMessage(
+          id: _uuid.v4(),
+          personaId: personaId,
+          role: MessageRole.assistant,
+          content: segments[i],
+          createdAt: current.add(Duration(milliseconds: i * 10)),
+          groupId: groupId,
+          source: ChatMessage.proactiveSource,
+        );
+        await _store.insertMessage(msg);
+        inserted.add(msg);
+      }
+
+      final updatedPersona = latestPersona.copyWith(
+        lastProactiveAt: current,
+        updatedAt: current,
+      );
+      await _store.upsertPersona(updatedPersona);
+      _personas = await _store.getPersonas();
+
+      if (_activePersonaId == personaId) {
+        _messages = [..._messages, ...inserted];
+      } else {
+        _unreadProactivePersonaIds.add(personaId);
+      }
+      _safeNotifyListeners();
+
+      final preview = segments.join(' ');
+      unawaited(
+        DesktopWindowService.instance.showNotification(
+          title: updatedPersona.name,
+          body: preview,
+        ),
+      );
+
+      ProactiveImDeliveryResult imResult = const ProactiveImDeliveryResult();
+      if (_proactiveDeliverToIm) {
+        imResult = await _imManager.sendProactiveSegmentsForPersona(
+          personaId: personaId,
+          bindings: _imChannels,
+          segments: segments,
+        );
+      }
+
+      return ProactiveCheckinOutcome(
+        sent: true,
+        imDeliveredCount: imResult.deliveredCount,
+        imErrors: imResult.errors,
+      );
+    } catch (_) {
+      if (manual) rethrow;
+      return const ProactiveCheckinOutcome(sent: false);
+    } finally {
+      _runningProactivePersonaIds.remove(personaId);
+      _safeNotifyListeners();
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Backup Import / Export
   // ---------------------------------------------------------------------------
@@ -1815,6 +2507,8 @@ class AppState extends ChangeNotifier {
     ImportMode mode = ImportMode.merge,
     bool importProviders = false,
   }) async {
+    _cancelInAppDebounce();
+    _cancelImDebouncesWhere((_) => true);
     await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     final res = await _store.importBackup(
       bundle,
@@ -1829,6 +2523,11 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelInAppDebounce(notify: false);
+    _cancelImDebouncesWhere((_) => true);
+    _imReplyQueues.clear();
+    _proactiveTimer?.cancel();
+    _proactiveTimer = null;
     _updateCheckTimer?.cancel();
     _updateCheckTimer = null;
     if (_ownsUpdateService) {
@@ -1845,4 +2544,18 @@ class AppState extends ChangeNotifier {
     unawaited(_imManager.dispose());
     super.dispose();
   }
+}
+
+class _PendingImDebounce {
+  const _PendingImDebounce({
+    required this.binding,
+    required this.adapter,
+    required this.message,
+    required this.timer,
+  });
+
+  final ImChannelBinding binding;
+  final ImChannelAdapter adapter;
+  final ImInboundMessage message;
+  final Timer timer;
 }

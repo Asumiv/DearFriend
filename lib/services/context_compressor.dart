@@ -74,7 +74,7 @@ class ContextCompressor {
     bool extractMemories = true,
   }) async {
     final valid = messagesToCompress
-        .where((m) => !m.isError && m.content.trim().isNotEmpty)
+        .where((m) => !m.isError && m.hasRenderableBody)
         .toList();
     if (valid.isEmpty) {
       return const ContextCompressionResult(summary: '', parsedJson: false);
@@ -295,13 +295,15 @@ $transcript
     // Merge consecutive bubbles from the same speaker for a cleaner transcript.
     final merged = <(MessageRole role, DateTime time, String content)>[];
     for (final m in messages) {
+      final text = _formatMessageForTranscript(m);
+      if (text.isEmpty) continue;
       if (merged.isNotEmpty &&
           merged.last.$1 == m.role &&
           m.createdAt.difference(merged.last.$2).inMinutes.abs() <= 5) {
         final prev = merged.removeLast();
-        merged.add((prev.$1, prev.$2, '${prev.$3} ${m.content.trim()}'));
+        merged.add((prev.$1, prev.$2, '${prev.$3} $text'));
       } else {
-        merged.add((m.role, m.createdAt, m.content.trim()));
+        merged.add((m.role, m.createdAt, text));
       }
     }
 
@@ -315,6 +317,16 @@ $transcript
       buf.writeln('[${timeFmt.format(entry.$2)}] $speaker: ${entry.$3}');
     }
     return buf.toString().trim();
+  }
+
+  String _formatMessageForTranscript(ChatMessage m) {
+    final trimmed = m.content.trim();
+    if (!m.hasImages) return trimmed;
+    final tag = m.imagePaths.length == 1
+        ? '[发送了图片]'
+        : '[发送了 ${m.imagePaths.length} 张图片]';
+    if (trimmed.isEmpty) return tag;
+    return '$trimmed $tag';
   }
 
   String _stripThinkBlocks(String raw) {

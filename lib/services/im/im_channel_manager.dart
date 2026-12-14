@@ -23,6 +23,19 @@ typedef ImAutoDisableHandler = Future<void> Function(
   String? reason,
 );
 
+/// Outcome of delivering a proactive check-in across bound external IM channels.
+class ProactiveImDeliveryResult {
+  const ProactiveImDeliveryResult({
+    this.deliveredCount = 0,
+    this.attemptedCount = 0,
+    this.errors = const [],
+  });
+
+  final int deliveredCount;
+  final int attemptedCount;
+  final List<String> errors;
+}
+
 /// Manages lifecycle, status tracking, and per-persona serialized message
 /// dispatch across all configured external IM channels.
 class ImChannelManager {
@@ -239,6 +252,117 @@ class ImChannelManager {
 
     await adapter.sendText(target, text, sequence: sequence);
     _lastOutboundAt[binding.id] = DateTime.now();
+  }
+
+  /// Sends proactive check-in segments to any enabled external IM channel bound
+  /// to [personaId] (WeChat ClawBot, OneBot v11, and QQ Official Bot).
+  ///
+  /// For QQ Official Bot, multiple segments are combined into a single message
+  /// to respect Tencent's proactive quota. For HTTP-based channels (WeChat
+  /// ClawBot and QQ Official), sending is allowed even while the receive loop
+  /// is still in `connecting` / `reconnecting` state.
+  Future<ProactiveImDeliveryResult> sendProactiveSegmentsForPersona({
+    required String personaId,
+    required List<ImChannelBinding> bindings,
+    required List<String> segments,
+  }) async {
+    if (_disposed || segments.isEmpty) {
+      return const ProactiveImDeliveryResult();
+    }
+
+    var delivered = 0;
+    var attempted = 0;
+    final errors = <String>[];
+
+    for (final binding in bindings) {
+      if (binding.personaId != personaId || !binding.enabled) continue;
+      final managed = _active[binding.id];
+      final status = statusFor(binding.id);
+      if (managed == null) continue;
+
+      final isHttpOutbound = binding.type == ImChannelType.wechatClawBot ||
+          binding.type == ImChannelType.qqOfficial;
+      final canSendNow = status.isOnline ||
+          (isHttpOutbound &&
+              (status.state == ImConnectionState.connecting ||
+                  status.state == ImConnectionState.reconnecting));
+      if (!canSendNow) {
+        errors.add('${_channelLabel(binding)}：通道尚未连接');
+        continue;
+      }
+
+      final target = _resolveProactiveTarget(binding, status);
+      if (target == null) {
+        errors.add('${_channelLabel(binding)}：尚未记录接收者 ID，请先在外部 IM 发一条消息或在通道里填写白名单');
+        continue;
+      }
+
+      attempted++;
+      final toSend = binding.type == ImChannelType.qqOfficial && segments.length > 1
+          ? <String>[segments.join('\n')]
+          : segments;
+
+      try {
+        for (var i = 0; i < toSend.length; i++) {
+          if (_disposed) break;
+          await sendThrottledSegment(
+            binding: binding,
+            adapter: managed.adapter,
+            target: target,
+            text: toSend[i],
+            sequence: i + 1,
+            plannedDelay: i == 0
+                ? Duration.zero
+                : Duration(milliseconds: binding.minReplyIntervalMs),
+          );
+        }
+        delivered++;
+      } catch (e) {
+        final safe = ImSecretSanitizer.redact(e, secrets: [binding.secret]);
+        errors.add('${_channelLabel(binding)}：$safe');
+      }
+    }
+    return ProactiveImDeliveryResult(
+      deliveredCount: delivered,
+      attemptedCount: attempted,
+      errors: errors,
+    );
+  }
+
+  String _channelLabel(ImChannelBinding binding) {
+    final name = binding.displayName.trim();
+    if (name.isNotEmpty) return name;
+    return switch (binding.type) {
+      ImChannelType.wechatClawBot => '微信 ClawBot',
+      ImChannelType.oneBotV11 => 'OneBot QQ',
+      ImChannelType.qqOfficial => 'QQ 官方机器人',
+    };
+  }
+
+  ImReplyTarget? _resolveProactiveTarget(
+    ImChannelBinding binding,
+    ImChannelRuntimeStatus status,
+  ) {
+    final senderId = binding.lastSenderId.trim().isNotEmpty
+        ? binding.lastSenderId.trim()
+        : ((status.lastSeenSenderId ?? '').trim().isNotEmpty
+            ? status.lastSeenSenderId!.trim()
+            : (binding.allowedSenderIds.isNotEmpty
+                ? binding.allowedSenderIds.first
+                : ''));
+    if (senderId.isEmpty) return null;
+
+    if (binding.type == ImChannelType.wechatClawBot) {
+      final token = binding.lastContextToken.trim();
+      // Pass null when not yet persisted so WechatClawBotAdapter can also
+      // fall back to its in-memory `_contextTokens[senderId]` cache.
+      return ImReplyTarget(
+        senderId: senderId,
+        contextToken: token.isNotEmpty ? token : null,
+      );
+    }
+
+    return ImReplyTarget(senderId: senderId);
   }
 
   /// Runs a one-shot connection check without disturbing active adapters.

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 enum MessageRole {
   user,
   assistant,
@@ -13,6 +15,7 @@ class ChatMessage {
     this.groupId,
     this.isError = false,
     this.source,
+    this.imagePaths = const [],
   });
 
   final String id;
@@ -26,11 +29,24 @@ class ChatMessage {
   final String? groupId;
   final bool isError;
 
-  /// Optional origin channel tag (`null` = in-app local chat; e.g.
-  /// `'qq_official'` or `'onebot_v11'` for messages synced via external IM).
+  /// Optional origin tag (`null` = in-app local chat; `'proactive'` for
+  /// friend-initiated check-ins; e.g. `'qq_official'`, `'onebot_v11'`,
+  /// `'wechat_clawbot'` for external IM).
   final String? source;
 
-  bool get isFromExternalIm => source != null && source!.trim().isNotEmpty;
+  /// Optional local relative/file paths to attached images for multimodal chat.
+  final List<String> imagePaths;
+
+  static const String proactiveSource = 'proactive';
+
+  bool get isProactive => source == proactiveSource;
+
+  bool get isFromExternalIm =>
+      source != null && source!.trim().isNotEmpty && !isProactive;
+
+  bool get hasImages => imagePaths.isNotEmpty;
+
+  bool get hasRenderableBody => content.trim().isNotEmpty || hasImages;
 
   ChatMessage copyWith({
     String? id,
@@ -42,6 +58,7 @@ class ChatMessage {
     bool? isError,
     String? source,
     bool clearSource = false,
+    List<String>? imagePaths,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -52,7 +69,32 @@ class ChatMessage {
       groupId: groupId ?? this.groupId,
       isError: isError ?? this.isError,
       source: clearSource ? null : (source ?? this.source),
+      imagePaths: imagePaths ?? this.imagePaths,
     );
+  }
+
+  static List<String> _decodeImagePaths(dynamic raw) {
+    if (raw == null) return const [];
+    if (raw is List) {
+      return raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    }
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return const [];
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          return decoded
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false);
+        }
+      } catch (_) {}
+    }
+    return const [];
   }
 
   Map<String, dynamic> toDbMap() {
@@ -65,6 +107,7 @@ class ChatMessage {
       'group_id': groupId,
       'is_error': isError ? 1 : 0,
       'source': source,
+      'image_paths': imagePaths.isEmpty ? '' : jsonEncode(imagePaths),
     };
   }
 
@@ -81,6 +124,7 @@ class ChatMessage {
       groupId: map['group_id'] as String?,
       isError: (map['is_error'] as int? ?? 0) == 1,
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
+      imagePaths: _decodeImagePaths(map['image_paths']),
     );
   }
 
@@ -94,6 +138,7 @@ class ChatMessage {
       'groupId': groupId,
       'isError': isError,
       if (source != null && source!.isNotEmpty) 'source': source,
+      if (imagePaths.isNotEmpty) 'imagePaths': imagePaths,
     };
   }
 
@@ -112,6 +157,7 @@ class ChatMessage {
       groupId: json['groupId'] as String?,
       isError: json['isError'] as bool? ?? false,
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
+      imagePaths: _decodeImagePaths(json['imagePaths']),
     );
   }
 }

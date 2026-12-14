@@ -23,6 +23,8 @@ void main() {
         store: store,
         chatService: chatService,
         autoUpdateCheckEnabled: true,
+        defaultMessageDebounceEnabled: true,
+        proactiveSchedulerEnabled: true,
       )..initialize(),
       child: const DearFriendApp(),
     ),

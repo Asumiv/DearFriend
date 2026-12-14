@@ -77,6 +77,7 @@ enum _SettingsSection {
   appearance,
   language,
   window,
+  companion,
   memory,
   backup,
   about,
@@ -99,6 +100,7 @@ class _SettingsViewState extends State<SettingsView> {
     _SettingsSection.appearance: GlobalKey(),
     _SettingsSection.language: GlobalKey(),
     _SettingsSection.window: GlobalKey(),
+    _SettingsSection.companion: GlobalKey(),
     _SettingsSection.memory: GlobalKey(),
     _SettingsSection.backup: GlobalKey(),
     _SettingsSection.about: GlobalKey(),
@@ -482,6 +484,12 @@ class _SettingsViewState extends State<SettingsView> {
                         onTap: () => _jumpToSection(_SettingsSection.window),
                       ),
                     _SettingsNavItem(
+                      icon: Icons.forum_outlined,
+                      label: l10n.settingsNavCompanion,
+                      active: _activeSection == _SettingsSection.companion,
+                      onTap: () => _jumpToSection(_SettingsSection.companion),
+                    ),
+                    _SettingsNavItem(
                       icon: Icons.auto_awesome_outlined,
                       label: l10n.settingsNavMemory,
                       active: _activeSection == _SettingsSection.memory,
@@ -771,7 +779,218 @@ class _SettingsViewState extends State<SettingsView> {
 
                       const SizedBox(height: 32),
 
-                      // 5. Auto Memory Extraction
+                      // 5. Chat Pacing & Companionship (Debounce + Proactive)
+                      _SectionHeader(
+                        key: _sectionKeys[_SettingsSection.companion],
+                        title: l10n.companionSectionTitle,
+                        subtitle: l10n.companionSectionSub,
+                      ),
+                      const SizedBox(height: 12),
+                      CladeSetCard(
+                        children: [
+                          CladeSetRow(
+                            title: l10n.debounceToggleTitle,
+                            subtitle: l10n.debounceToggleSub,
+                            trailing: CladeSwitch(
+                              value: state.messageDebounceEnabled,
+                              onChanged: (v) => state.setMessageDebounceSettings(
+                                enabled: v,
+                                delayMs: state.messageDebounceMs,
+                              ),
+                            ),
+                          ),
+                          if (state.messageDebounceEnabled)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(18, 12, 18, 14),
+                              child: isCompact
+                                  ? Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Text(
+                                              l10n.debounceDelayLabel,
+                                              style: TextStyle(
+                                                color: warm.ink,
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                            const Spacer(),
+                                            CladeMonoTag(
+                                              label: l10n.debounceDelayValue(
+                                                state.messageDebounceMs,
+                                              ),
+                                              highlight: true,
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Slider(
+                                          value: state.messageDebounceMs
+                                              .clamp(
+                                                AppState.minMessageDebounceMs,
+                                                AppState.maxMessageDebounceMs,
+                                              )
+                                              .toDouble(),
+                                          min: AppState.minMessageDebounceMs
+                                              .toDouble(),
+                                          max: AppState.maxMessageDebounceMs
+                                              .toDouble(),
+                                          divisions: 11,
+                                          onChanged: (val) =>
+                                              state.setMessageDebounceSettings(
+                                            enabled: true,
+                                            delayMs: (val / 500).round() * 500,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Row(
+                                      children: [
+                                        Text(
+                                          l10n.debounceDelayLabel,
+                                          style: TextStyle(
+                                            color: warm.ink,
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        CladeMonoTag(
+                                          label: l10n.debounceDelayValue(
+                                            state.messageDebounceMs,
+                                          ),
+                                          highlight: true,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Slider(
+                                            value: state.messageDebounceMs
+                                                .clamp(
+                                                  AppState.minMessageDebounceMs,
+                                                  AppState.maxMessageDebounceMs,
+                                                )
+                                                .toDouble(),
+                                            min: AppState.minMessageDebounceMs
+                                                .toDouble(),
+                                            max: AppState.maxMessageDebounceMs
+                                                .toDouble(),
+                                            divisions: 11,
+                                            onChanged: (val) => state
+                                                .setMessageDebounceSettings(
+                                              enabled: true,
+                                              delayMs:
+                                                  (val / 500).round() * 500,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      CladeSetCard(
+                        children: [
+                          CladeSetRow(
+                            title: l10n.proactiveMasterTitle,
+                            subtitle: l10n.proactiveMasterSub,
+                            trailing: CladeSwitch(
+                              value: state.proactiveCheckinEnabled,
+                              onChanged: (v) =>
+                                  state.setProactiveSettings(enabled: v),
+                            ),
+                          ),
+                          if (state.proactiveCheckinEnabled) ...[
+                            CladeSetRow(
+                              title: l10n.quietHoursTitle,
+                              subtitle: l10n.quietHoursSub,
+                              trailing: CladeSwitch(
+                                value: state.quietHoursEnabled,
+                                onChanged: (v) => state.setProactiveSettings(
+                                  quietHoursEnabled: v,
+                                ),
+                              ),
+                            ),
+                            if (state.quietHoursEnabled)
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 10, 18, 14),
+                                child: Wrap(
+                                  spacing: 12,
+                                  runSpacing: 10,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    _HourDropdown(
+                                      label: l10n.quietHoursStartLabel,
+                                      value: state.quietHoursStart,
+                                      onChanged: (h) =>
+                                          state.setProactiveSettings(
+                                        quietHoursStart: h,
+                                      ),
+                                    ),
+                                    Text(
+                                      '—',
+                                      style: CladeFonts.mono(
+                                        context,
+                                        size: 12.5,
+                                        color: warm.mutedSoft,
+                                      ),
+                                    ),
+                                    _HourDropdown(
+                                      label: l10n.quietHoursEndLabel,
+                                      value: state.quietHoursEnd,
+                                      onChanged: (h) =>
+                                          state.setProactiveSettings(
+                                        quietHoursEnd: h,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            CladeSetRow(
+                              title: l10n.proactiveDeliverImTitle,
+                              subtitle: l10n.proactiveDeliverImSub,
+                              trailing: CladeSwitch(
+                                value: state.proactiveDeliverToIm,
+                                onChanged: (v) =>
+                                    state.setProactiveSettings(deliverToIm: v),
+                              ),
+                            ),
+                            Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(18, 10, 18, 12),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 14,
+                                    color: warm.mutedSoft,
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      l10n.proactivePerPersonaHint,
+                                      style: TextStyle(
+                                        color: warm.muted,
+                                        fontSize: 12,
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+
+                      const SizedBox(height: 32),
+
+                      // 6. Auto Memory Extraction
                       _SectionHeader(
                         key: _sectionKeys[_SettingsSection.memory],
                         title: l10n.autoMemoryTitle,
@@ -1000,6 +1219,82 @@ class _SettingsViewState extends State<SettingsView> {
             ),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _HourDropdown extends StatelessWidget {
+  const _HourDropdown({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final int value;
+  final ValueChanged<int> onChanged;
+
+  static String _formatHour(int h) => '${h.toString().padLeft(2, '0')}:00';
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    final clamped = value.clamp(0, 23);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            color: warm.muted,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(width: 8),
+        PopupMenuButton<int>(
+          initialValue: clamped,
+          onSelected: onChanged,
+          itemBuilder: (_) => [
+            for (var h = 0; h < 24; h++)
+              PopupMenuItem<int>(
+                value: h,
+                child: Text(
+                  _formatHour(h),
+                  style: CladeFonts.mono(
+                    context,
+                    size: 12.5,
+                    color: h == clamped ? warm.primary : warm.ink,
+                    weight: h == clamped ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+          ],
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: warm.inputBg,
+              borderRadius: BorderRadius.circular(CladeRadius.control),
+              border: Border.all(color: warm.hairline),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _formatHour(clamped),
+                  style: CladeFonts.mono(context, size: 12.5, color: warm.ink),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: warm.muted,
+                ),
+              ],
+            ),
+          ),
         ),
       ],
     );

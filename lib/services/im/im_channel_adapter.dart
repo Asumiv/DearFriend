@@ -53,7 +53,7 @@ class ImReplyTarget {
   bool get isGroup => groupId != null && groupId!.isNotEmpty;
 }
 
-/// Normalized inbound text message produced by any [ImChannelAdapter].
+/// Normalized inbound message produced by any [ImChannelAdapter].
 class ImInboundMessage {
   const ImInboundMessage({
     required this.channelId,
@@ -63,6 +63,7 @@ class ImInboundMessage {
     required this.text,
     required this.target,
     required this.receivedAt,
+    this.imageUrls = const [],
   });
 
   final String channelId;
@@ -72,6 +73,11 @@ class ImInboundMessage {
   final String text;
   final ImReplyTarget target;
   final DateTime receivedAt;
+
+  /// Optional remote image URLs attached to this inbound IM message.
+  final List<String> imageUrls;
+
+  bool get hasImages => imageUrls.isNotEmpty;
 }
 
 /// Unified contract for external IM channels (QQ Official, OneBot v11, and

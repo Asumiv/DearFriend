@@ -49,7 +49,7 @@ class OpenAiChatService {
   /// Streams assistant text chunks via Server-Sent Events (SSE).
   Stream<String> streamChatCompletion({
     required ApiProviderConfig provider,
-    required List<Map<String, String>> messages,
+    required List<Map<String, dynamic>> messages,
     double? temperature,
     int? maxTokens,
   }) async* {
@@ -144,7 +144,7 @@ class OpenAiChatService {
   /// Non-streaming chat completion (used for memory extraction & humanized pacing).
   Future<String> completeChat({
     required ApiProviderConfig provider,
-    required List<Map<String, String>> messages,
+    required List<Map<String, dynamic>> messages,
     double? temperature,
     int? maxTokens,
   }) async {

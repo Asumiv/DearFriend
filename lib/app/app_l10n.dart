@@ -1127,6 +1127,145 @@ class AppL10n {
       _pick('微信在线', '微信線上', 'WeChat Live');
   String get imChannelMultiOnlineBadge =>
       _pick('QQ · 微信', 'QQ · 微信', 'QQ · WeChat');
+
+  // --- Consecutive message debounce merging ---
+  String get settingsNavCompanion =>
+      _pick('对话与陪伴', '對話與陪伴', 'Chat & Care');
+  String get companionSectionTitle =>
+      _pick('对话节奏与陪伴', '對話節奏與陪伴', 'Chat Pacing & Care');
+  String get companionSectionSub => _pick(
+        '让聊天更贴近真人微信的呼吸感，并按需开启轻柔的主动问候。',
+        '讓聊天更貼近真人微信的呼吸感，並按需開啟輕柔的主動問候。',
+        'Make conversations feel natural like real messaging, with optional gentle check-ins.',
+      );
+  String get debounceToggleTitle =>
+      _pick('连发消息合并', '連發訊息合併', 'Merge burst messages');
+  String get debounceToggleSub => _pick(
+        '连续发送多条短消息时短暂等待停顿，再合并为一轮发给模型（软件内与外部 IM 均生效）',
+        '連續發送多則短訊息時短暫等待停頓，再合併為一輪發給模型（軟體內與外部 IM 均生效）',
+        'Wait briefly while you send multiple short messages in a row, then reply once (in-app & IM)',
+      );
+  String get debounceDelayLabel =>
+      _pick('停顿等待时长', '停頓等待時長', 'Pause wait window');
+  String debounceDelayValue(int ms) {
+    final sec = (ms / 1000).toStringAsFixed(1);
+    return _pick('$sec 秒', '$sec 秒', '${sec}s');
+  }
+
+  String get waitingUserContinueStatus =>
+      _pick('等待你继续说…', '等待你繼續說…', 'Waiting for more…');
+  String debounceWaitingHint(int count) => count > 1
+      ? _pick(
+          '已收到 $count 条连续消息，停顿片刻后一起回复…',
+          '已收到 $count 則連續訊息，停頓片刻後一起回覆…',
+          '$count messages queued — waiting briefly before replying…',
+        )
+      : _pick(
+          '等待你继续补充，停顿片刻后回复…',
+          '等待你繼續補充，停頓片刻後回覆…',
+          'Waiting briefly in case you add more…',
+        );
+  String get replyNowButton => _pick('立即回复', '立即回覆', 'Reply now');
+
+  // --- Image sharing / Multimodal vision ---
+  String get attachImageTooltip => _pick(
+        '添加图片（也可直接在输入框粘贴）',
+        '加入圖片（也可直接在輸入框貼上）',
+        'Attach images (or paste directly)',
+      );
+  String maxImagesReachedToast(int maxCount) => _pick(
+        '单条消息最多发送 $maxCount 张图片',
+        '單則訊息最多傳送 $maxCount 張圖片',
+        'You can attach up to $maxCount images per message',
+      );
+  String imagePickFailedToast(Object err) => _pick(
+        '无法添加图片：$err',
+        '無法加入圖片：$err',
+        'Could not attach image: $err',
+      );
+  String get removeImageTooltip => _pick('移除图片', '移除圖片', 'Remove image');
+  String get imageUnavailableLabel =>
+      _pick('图片已失效', '圖片已失效', 'Image unavailable');
+  String get closeImagePreviewTooltip =>
+      _pick('关闭预览', '關閉預覽', 'Close preview');
+  String get visionModelUnsupportedHint => _pick(
+        '当前模型可能不支持识图（多模态视觉），请切换到支持图片的模型（如 GPT-4o、Gemini、Claude 等）后再试。',
+        '目前模型可能不支援識圖（多模態視覺），請切換到支援圖片的模型（如 GPT-4o、Gemini、Claude 等）後再試。',
+        'This model may not support image inputs. Switch to a vision-capable model (e.g. GPT-4o, Gemini, Claude) and try again.',
+      );
+
+  // --- Proactive check-ins & commitment reminders ---
+  String get proactiveMasterTitle =>
+      _pick('主动关心与约定提醒', '主動關心與約定提醒', 'Proactive check-ins & reminders');
+  String get proactiveMasterSub => _pick(
+        '完全本地调度：开启后，已授权的朋友会在久未联系或有「约定」记忆时轻柔地发来问候（对方回复前不重复打扰）',
+        '完全本機排程：開啟後，已授權的朋友會在久未聯繫或有「約定」記憶時輕柔地發來問候（對方回覆前不重複打擾）',
+        '100% local schedule: opted-in friends gently check in after silence or follow up on commitments (never double-texts)',
+      );
+  String get quietHoursTitle => _pick('免打扰时段', '勿擾時段', 'Quiet hours');
+  String get quietHoursSub => _pick(
+        '在此时间段内暂停自动主动问候，避免深夜或休息时间打扰',
+        '在此時間段內暫停自動主動問候，避免深夜或休息時間打擾',
+        'Pause automatic check-ins during rest hours',
+      );
+  String get quietHoursStartLabel => _pick('开始', '開始', 'From');
+  String get quietHoursEndLabel => _pick('结束', '結束', 'Until');
+  String get proactiveDeliverImTitle => _pick(
+        '同步推送至在线外部 IM',
+        '同步推送至線上外部 IM',
+        'Also push to online external IM',
+      );
+  String get proactiveDeliverImSub => _pick(
+        '若该朋友已绑定并开启微信 ClawBot、OneBot 或 QQ 官方通道，主动问候也会同步发到你的聊天软件里',
+        '若該朋友已綁定並開啟微信 ClawBot、OneBot 或 QQ 官方通道，主動問候也會同步發到你的聊天軟體裡',
+        'When bound to an active WeChat ClawBot, OneBot, or QQ Official channel, also send the check-in there',
+      );
+  String get proactivePerPersonaHint => _pick(
+        '具体允许哪位朋友主动找你，请在「朋友 → 编辑人设」中单独开启。',
+        '具體允許哪位朋友主動找你，請在「朋友 → 編輯人設」中單獨開啟。',
+        'Enable proactive check-ins per friend inside Friends → Edit Profile.',
+      );
+  String get personaProactiveSection =>
+      _pick('主动关心与约定', '主動關心與約定', 'Proactive Check-in');
+  String get personaProactiveToggleTitle =>
+      _pick('允许这位朋友主动联系我', '允許這位朋友主動聯繫我', 'Allow proactive check-ins');
+  String get personaProactiveToggleSub => _pick(
+        '久未对话或有「约定」记忆时，在非免打扰时段主动发来一条轻柔问候',
+        '久未對話或有「約定」記憶時，在非勿擾時段主動發來一條輕柔問候',
+        'Gently reaches out outside quiet hours when idle or following up on commitments',
+      );
+  String get personaProactiveIdleLabel =>
+      _pick('久未联系触发间隔', '久未聯繫觸發間隔', 'Silence threshold');
+  String proactiveIdleHoursOption(int hours) => hours >= 24 && hours % 24 == 0
+      ? _pick('${hours ~/ 24} 天', '${hours ~/ 24} 天', '${hours ~/ 24}d')
+      : _pick('$hours 小时', '$hours 小時', '${hours}h');
+  String get triggerProactiveNowButton =>
+      _pick('立即试发一条主动问候', '立即試發一條主動問候', 'Send a check-in now');
+  String get triggerProactiveMenuAction =>
+      _pick('让 TA 主动发来问候', '讓 TA 主動發來問候', 'Trigger a proactive check-in');
+  String get proactiveSendingStatus =>
+      _pick('正在酝酿一条主动问候…', '正在醞釀一條主動問候…', 'Thinking of a check-in…');
+  String proactiveSentToast(String name) => _pick(
+        '$name 给你发来了一条主动问候',
+        '$name 給你發來了一條主動問候',
+        '$name just sent you a check-in',
+      );
+  String proactiveSentWithImToast(String name, int imCount) => _pick(
+        '$name 给你发来了一条主动问候（已同步推送至 $imCount 个外部 IM）',
+        '$name 給你發來了一條主動問候（已同步推送至 $imCount 個外部 IM）',
+        '$name sent a check-in (synced to $imCount IM channel${imCount > 1 ? 's' : ''})',
+      );
+  String proactiveSentImWarnToast(String name, String reason) => _pick(
+        '$name 已在软件内发来问候，但外部 IM 未送达：$reason',
+        '$name 已在軟體內發來問候，但外部 IM 未送達：$reason',
+        '$name checked in locally, but IM push failed: $reason',
+      );
+  String proactiveFailedToast(Object err) => _pick(
+        '主动问候生成失败：$err',
+        '主動問候產生失敗：$err',
+        'Could not send check-in: $err',
+      );
+  String get proactiveBadgeLabel => _pick('主动问候', '主動問候', 'Check-in');
 }
 
 /// InheritedWidget providing [AppL10n] down the widget tree.

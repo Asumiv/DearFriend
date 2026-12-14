@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import UserNotifications
 
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private static let frameAutosaveName: NSWindow.FrameAutosaveName =
@@ -72,6 +73,16 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
           }
         }
         self.syncStatusItem()
+        result(nil)
+      case "readClipboardImages":
+        result(self.readClipboardImages())
+      case "showNotification":
+        if let args = call.arguments as? [String: Any],
+           let title = args["title"] as? String,
+           let body = args["body"] as? String,
+           !body.isEmpty {
+          self.showDesktopNotification(title: title, body: body)
+        }
         result(nil)
       case "quit":
         self.prepareForQuit()
@@ -168,5 +179,69 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       NSStatusBar.system.removeStatusItem(item)
       statusItem = nil
     }
+  }
+
+  private func showDesktopNotification(title: String, body: String) {
+    let center = UNUserNotificationCenter.current()
+    center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+      guard granted else { return }
+      let content = UNMutableNotificationContent()
+      content.title = title
+      content.body = body
+      content.sound = .default
+      let request = UNNotificationRequest(
+        identifier: UUID().uuidString,
+        content: content,
+        trigger: nil
+      )
+      center.add(request, withCompletionHandler: nil)
+    }
+  }
+
+  private func readClipboardImages() -> [[String: Any]] {
+    let pasteboard = NSPasteboard.general
+    let maxBytes = 15 * 1024 * 1024
+    let maxImages = 4
+    let allowedExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif"]
+    var results: [[String: Any]] = []
+
+    // 1. Copied image files from Finder.
+    if let urls = pasteboard.readObjects(
+      forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]
+    ) as? [URL] {
+      for url in urls where results.count < maxImages {
+        let ext = url.pathExtension.lowercased()
+        guard allowedExts.contains(ext) else { continue }
+        if let data = try? Data(contentsOf: url), !data.isEmpty, data.count <= maxBytes {
+          results.append([
+            "bytes": FlutterStandardTypedData(bytes: data),
+            "fileName": url.lastPathComponent,
+          ])
+        }
+      }
+    }
+
+    // 2. Raw PNG on pasteboard.
+    if results.isEmpty, let pngData = pasteboard.data(forType: .png),
+       !pngData.isEmpty, pngData.count <= maxBytes {
+      results.append([
+        "bytes": FlutterStandardTypedData(bytes: pngData),
+        "fileName": "clipboard.png",
+      ])
+    }
+
+    // 3. TIFF image on pasteboard (macOS screenshots / Preview) -> convert to PNG.
+    if results.isEmpty, let tiffData = pasteboard.data(forType: .tiff),
+       let rep = NSBitmapImageRep(data: tiffData),
+       let pngData = rep.representation(using: .png, properties: [:]),
+       !pngData.isEmpty, pngData.count <= maxBytes {
+      results.append([
+        "bytes": FlutterStandardTypedData(bytes: pngData),
+        "fileName": "screenshot.png",
+      ])
+    }
+
+    return results
   }
 }
