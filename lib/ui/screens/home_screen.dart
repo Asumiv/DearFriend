@@ -460,26 +460,29 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   Expanded(
                     child: AnimatedSwitcher(
-                      // 页签切换要慢一点才看得出：240ms 以下在深色背景上
-                      // 几乎不可见（实测 420ms 是「能感知但不拖沓」的档位）。
-                      duration: CladeMotion.pageSlow,
-                      switchInCurve: Curves.easeInOutCubic,
-                      switchOutCurve: Curves.easeInOutCubic,
-                      // 覆盖式过渡，试过三种都不对，记下来免得绕回去：
-                      // 1) 两层直接淡 → 旧页文字透出来，重影。
-                      // 2) 不透明底放进 FadeTransition 里 → 底色一起变半透明，等于没盖。
-                      // 3) 不透明底放外面、内容跟着淡 → 中间一段是空底再浮出内容，像闪一下。
-                      // 结论：新页的不透明底始终盖住旧页，旧页不需要淡出；
-                      // 只有新页内容淡入。别再加上浮位移，那版被反馈"不好看"。
-                      //
-                      // 注意 transitionBuilder 拿到的 animation 已经套过
-                      // switchInCurve 了，不要再包一层 CurvedAnimation：
-                      // 那是双重缓动，而且每次 build 都会新建一个不 dispose 的
-                      // CurvedAnimation。
-                      transitionBuilder: (child, animation) => ColoredBox(
-                        color: warm.canvas,
-                        child: FadeTransition(opacity: animation, child: child),
-                      ),
+                      duration: CladeMotion.page,
+                      switchInCurve: CladeMotion.editorial,
+                      switchOutCurve: CladeMotion.editorial,
+                      // Keep an identical widget tree shape for incoming and
+                      // outgoing tabs so outgoing state (scroll position,
+                      // backdrops) stays intact while the incoming tab fades in
+                      // with an opaque canvas backing over the stationary old tab.
+                      transitionBuilder: (child, animation) {
+                        final isIncoming =
+                            child.key == ValueKey(_activeTab);
+                        return IgnorePointer(
+                          ignoring: !isIncoming,
+                          child: FadeTransition(
+                            opacity: isIncoming
+                                ? animation
+                                : kAlwaysCompleteAnimation,
+                            child: ColoredBox(
+                              color: warm.canvas,
+                              child: child,
+                            ),
+                          ),
+                        );
+                      },
                       child: KeyedSubtree(
                         key: ValueKey(_activeTab),
                         child: switch (_activeTab) {
@@ -727,9 +730,8 @@ class _HomeScreenState extends State<HomeScreen> {
     return Row(
       children: [
         if (isWide)
-          // 只有宽度做动画，颜色交给 Theme 统一补间。把 decoration 也塞进
-          // AnimatedContainer 会让它在 Theme 的 240ms 补间之上再跑一次自己的
-          // 颜色补间，切主题时侧栏总比别处慢半拍。
+          // Animate width only; keep colors static so MaterialApp's Theme
+          // transition drives theme switches in lockstep with the rest of UI.
           AnimatedSize(
             duration: CladeMotion.base,
             curve: CladeMotion.editorial,

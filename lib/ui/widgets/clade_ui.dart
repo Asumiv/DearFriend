@@ -5,8 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
 
-/// Shows a Clade-style floating toast — 底色与文字跟随当前主题（亮色主题下
-/// 不再是深色方块；错误态仍用 `--error` 底色 + 白字以保证对比）。
+/// Shows a Clade-style dark floating toast (`#181715` bg, `#FAF9F5` text, hairline border;
+/// or `--error` bg when [isError] is true).
 void showCladeToast(
   BuildContext context,
   String message, {
@@ -17,15 +17,14 @@ void showCladeToast(
   final warm = context.warm;
   final messenger = ScaffoldMessenger.of(context);
   messenger.hideCurrentSnackBar();
-  final fg = isError ? Colors.white : warm.ink;
   messenger.showSnackBar(
     SnackBar(
       duration: duration,
-      backgroundColor: isError ? warm.danger : warm.surfaceStrong,
+      backgroundColor: isError ? warm.danger : const Color(0xFF181715),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(CladeRadius.tooltip),
         side: BorderSide(
-          color: isError ? warm.danger : warm.hairline,
+          color: isError ? warm.danger : const Color(0xFF2D2B27),
         ),
       ),
       content: Row(
@@ -43,8 +42,8 @@ void showCladeToast(
           Flexible(
             child: Text(
               message,
-              style: TextStyle(
-                color: fg,
+              style: const TextStyle(
+                color: Color(0xFFFAF9F5),
                 fontSize: 13,
               ),
             ),

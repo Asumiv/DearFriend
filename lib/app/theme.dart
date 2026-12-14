@@ -26,10 +26,6 @@ abstract final class CladeMotion {
   static const Duration base = Duration(milliseconds: 200);
   static const Duration themeSwitch = Duration(milliseconds: 240);
   static const Duration page = Duration(milliseconds: 260);
-
-  /// 页面级内容切换（页签之间）。比 [page] 慢，因为纯淡入在深色画布上
-  /// 240ms 以下几乎看不出来——用户实测反馈"没有过渡"后才调到这个档位。
-  static const Duration pageSlow = Duration(milliseconds: 420);
 }
 
 /// Editorial font stacks (serif display, crisp UI sans, monospace technical metadata).
@@ -424,12 +420,12 @@ class AppTheme {
       ),
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(
-          color: palette.surfaceStrong,
+          color: const Color(0xFF181715),
           borderRadius: BorderRadius.circular(CladeRadius.tooltip),
-          border: Border.all(color: palette.hairline),
+          border: Border.all(color: const Color(0xFF2D2B27)),
         ),
         textStyle: TextStyle(
-          color: palette.ink,
+          color: const Color(0xFFFAF9F5),
           fontSize: 12,
           fontFamily: fontFamily,
           fontFamilyFallback: fontFallback,
@@ -592,9 +588,9 @@ class AppTheme {
         ),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: palette.surfaceStrong,
+        backgroundColor: const Color(0xFF181715),
         contentTextStyle: TextStyle(
-          color: palette.ink,
+          color: const Color(0xFFFAF9F5),
           fontSize: 13.5,
           fontFamily: fontFamily,
           fontFamilyFallback: fontFallback,
@@ -603,7 +599,7 @@ class AppTheme {
         elevation: 4,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(CladeRadius.tooltip),
-          side: BorderSide(color: palette.hairline),
+          side: const BorderSide(color: Color(0xFF2D2B27)),
         ),
       ),
       sliderTheme: SliderThemeData(

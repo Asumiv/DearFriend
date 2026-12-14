@@ -91,47 +91,43 @@ class _ChatComposerState extends State<ChatComposer> {
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
-          child: Container(
-            // 底色与常态描边放在静态层，由 Theme 统一补间；下层 AnimatedContainer
-            // 只负责聚焦高亮，免得换肤时输入框比别处慢半拍。
-            //
-            // 注意：描边只在这一层画。之前内外两层各画一条，等于给输入框
-            // 加了 2px 边框、聚焦时还会在主色线外面再夹一圈灰线。
-            decoration: BoxDecoration(
-              color: warm.inputBg,
-              borderRadius: BorderRadius.circular(CladeRadius.card),
-              border: Border.all(
-                color: _focused ? warm.primary : warm.hairline,
-              ),
-              // 常态的微弱投影也留在这里。拆层时漏掉过一次，
-              // 输入框会变得「贴」在背景上、没有悬浮感。
-              boxShadow: _focused
-                  ? const []
-                  : [
+          // Animate only the scalar focus progress so theme colors follow
+          // MaterialApp's Theme transition without lagging behind.
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: _focused ? 1.0 : 0.0),
+            duration: CladeMotion.fast,
+            curve: CladeMotion.editorial,
+            builder: (context, focusT, child) {
+              final borderColor =
+                  Color.lerp(warm.hairline, warm.primary, focusT)!;
+              return Container(
+                padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+                decoration: BoxDecoration(
+                  color: warm.inputBg,
+                  borderRadius: BorderRadius.circular(CladeRadius.card),
+                  border: Border.all(color: borderColor, width: 1),
+                  boxShadow: [
+                    if (focusT > 0)
                       BoxShadow(
-                        color: warm.hoverShadow,
+                        color: warm.primaryRing.withValues(
+                          alpha: warm.primaryRing.a * focusT,
+                        ),
+                        blurRadius: 0,
+                        spreadRadius: 3 * focusT,
+                      ),
+                    if (focusT < 1)
+                      BoxShadow(
+                        color: warm.hoverShadow.withValues(
+                          alpha: warm.hoverShadow.a * (1.0 - focusT),
+                        ),
                         blurRadius: 6,
                         offset: const Offset(0, 2),
                       ),
-                    ],
-            ),
-            child: AnimatedContainer(
-              duration: CladeMotion.fast,
-              curve: CladeMotion.editorial,
-              padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(CladeRadius.card),
-                // 聚焦光晕画在内层，它是纯装饰、不占位，不会和外面的描边叠加。
-                boxShadow: _focused
-                    ? [
-                        BoxShadow(
-                          color: warm.primaryRing,
-                          blurRadius: 0,
-                          spreadRadius: 3,
-                        ),
-                      ]
-                    : const [],
-              ),
+                  ],
+                ),
+                child: child,
+              );
+            },
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -269,7 +265,6 @@ class _ChatComposerState extends State<ChatComposer> {
                   ],
                 ),
               ],
-            ),
             ),
           ),
         ),

@@ -37,17 +37,6 @@ class _CladeBackdropState extends State<CladeBackdrop>
   late final AnimationController _enterCtrl;
   late final AnimationController _ambientCtrl;
 
-  /// 哪些背景需要「持续」动效（而非只在入场时动一下）。
-  ///
-  /// 四个都用同一个 ambient 控制器驱动，但幅度各不相同：
-  /// gears 转一整圈、cardDeck 极缓慢开合、shanshui 起伏流动。
-  /// starburst 是聊天页空态，页面上还有轮播文案，背景再动会抢戏，故不动。
-  static bool _hasAmbient(CladeBackdropKind kind) {
-    return kind == CladeBackdropKind.gears ||
-        kind == CladeBackdropKind.cardDeck ||
-        kind == CladeBackdropKind.shanshui;
-  }
-
   @override
   void initState() {
     super.initState();
@@ -58,11 +47,10 @@ class _CladeBackdropState extends State<CladeBackdrop>
 
     _ambientCtrl = AnimationController(
       vsync: this,
-      // 18 秒一圈：36 秒时山脊和卡片的变化太慢，人眼几乎察觉不到。
-      // 齿轮跟着快一倍也还好，本来就在转。
-      duration: const Duration(seconds: 18),
+      duration: const Duration(seconds: 36),
     );
-    if (_hasAmbient(widget.kind)) {
+    if (widget.kind == CladeBackdropKind.gears ||
+        widget.kind == CladeBackdropKind.shanshui) {
       _ambientCtrl.repeat();
     }
   }
@@ -74,7 +62,8 @@ class _CladeBackdropState extends State<CladeBackdrop>
       _enterCtrl
         ..reset()
         ..forward();
-      if (_hasAmbient(widget.kind)) {
+      if (widget.kind == CladeBackdropKind.gears ||
+          widget.kind == CladeBackdropKind.shanshui) {
         if (!_ambientCtrl.isAnimating) _ambientCtrl.repeat();
       } else {
         _ambientCtrl.stop();
@@ -200,17 +189,10 @@ class _BackdropPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.6;
 
-    // 扇面开合：18 秒一个来回（与 _ambientCtrl 周期一致）。
-    // 幅度是 ±0.18 弧度——注意这里的单位是弧度不是百分比：spread 在
-    // 0.06~0.42 之间摆动，最外两张卡的角度差从约 7° 张到约 48°。
-    // 最早用 ±0.042 弧度，实测截图有变化但人眼完全感知不到。
-    final breathe = math.sin(ambient * 2 * math.pi) * 0.18;
-    final spread = 0.24 + breathe;
-
     const count = 5;
     for (var i = 0; i < count; i++) {
       final t = (i - 2) / 2.0; // -1.0 .. 1.0
-      final angle = (-0.34 + t * spread) * enter;
+      final angle = (-0.34 + t * 0.24) * enter;
       canvas.save();
       canvas.translate(pivot.dx, pivot.dy);
       canvas.rotate(angle);
@@ -276,14 +258,11 @@ class _BackdropPainter extends CustomPainter {
     }
 
     // Distant, mid, and near minimalist contour ridges
-    //
-    // 相位漂移幅度放大过：原来只有 0.08/0.06，配 36 秒周期等于几乎不动，
-    // 用户会说"记忆页没有持续动效"。现在山脊会缓慢起伏，像水面在呼吸。
     drawRidge(
       yFactor: 0.80,
       amp: 28 * enter,
       freq: 2.2,
-      phase: 0.4 + math.sin(drift) * 1.15,
+      phase: 0.4 + math.sin(drift) * 0.08,
       strokeWidth: 1.1,
       alphaScale: 0.65,
     );
@@ -291,7 +270,7 @@ class _BackdropPainter extends CustomPainter {
       yFactor: 0.86,
       amp: 22 * enter,
       freq: 2.8,
-      phase: 1.9 + math.cos(drift) * 0.92,
+      phase: 1.9 + math.cos(drift) * 0.06,
       strokeWidth: 1.25,
       alphaScale: 0.85,
     );
@@ -299,8 +278,7 @@ class _BackdropPainter extends CustomPainter {
       yFactor: 0.92,
       amp: 14 * enter,
       freq: 3.4,
-      // 最近的一道也要动，只是幅度最小（近处的水面本就不该大幅晃动）。
-      phase: 3.1 + math.sin(drift + 0.9) * 0.62,
+      phase: 3.1,
       strokeWidth: 1.4,
       alphaScale: 1.0,
     );
