@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 1.5.0
+
+### 中文更新日志
+- **新增 iOS 版本支持（iOS 15.0+）**：补齐基于 Swift Package Manager 的 iOS 原生工程、`com.dearfriend.app` 标识、全套应用图标、亮暗自适应暖纸/炭黑启动屏与 Apple 隐私清单；适配 iOS Keychain 本机隔离存储（不随 iCloud 同步密钥）、苹果字体栈、相册 HEIC 图片自动兼容转码以及自定义头像相对路径持久化；同步接入 GitHub Actions 自动产出未签名 IPA（`DearFriend-1.5.0-ios-unsigned.ipa`）。
+- **多端云同步（OneDrive & WebDAV）与可选端到端加密（E2EE）**：新增 OneDrive 直连（支持 OAuth 2.0 PKCE 浏览器登录与设备码登录，隔离存于 AppFolder）以及 WebDAV（内置坚果云 / Nextcloud / Alist / 自建 NAS 预设）双后端云同步；支持不可变版本快照、`If-Match` 乐观锁冲突重试、最近 5 版云端历史回滚、聊天图片增量同步、可选 AES-256-GCM 端到端加密，以及启动静默拉取与对话后自动防抖推送；SQLite 数据库无损升级至 v7（新增 `updated_at` 与 `sync_tombstones` 防删后复活）。
+- **多协议模型接口支持（OpenAI / Anthropic / Google Gemini）**：在 API 接口配置中原生支持 OpenAI 兼容、Anthropic Claude（Messages API）与 Google Gemini 原生协议及快捷预设，完整覆盖流式输出、模型列表拉取与多模态图片对话，SQLite 数据库无损升级至 v6。
+- **设置页重组、滚动性能大幅优化与体验修复**：将设置侧栏由 9 项精简整合为 6 项并更新「备份与恢复」文案；通过 `ValueNotifier` 导航高亮、`RepaintBoundary` 图层缓存与局部旋转齿轮重绘消除设置页滚动卡顿；修复切回对话、切换朋友及长记录下消息列表未能自动停在最新消息的问题；GitHub Releases 同步新增 Windows x64 便携版压缩包（`DearFriend-1.5.0-windows-x64.zip`）。
+
+### English Release Notes
+- **iOS Platform Support (iOS 15.0+)**: Added a Swift Package Manager-based iOS Runner project (`com.dearfriend.app`), full AppIcon set, adaptive light/dark LaunchScreen, and Apple Privacy Manifest; configured device-only iOS Keychain secret storage (no iCloud Keychain sync), Apple font stacks, compatible image transcoding for HEIC photos, and portable relative-path custom avatar persistence; integrated automated unsigned IPA builds (`DearFriend-1.5.0-ios-unsigned.ipa`) into GitHub Actions.
+- **Cross-Device Cloud Sync (OneDrive & WebDAV) with Optional E2EE**: Added dual-backend cloud sync via OneDrive (OAuth 2.0 PKCE loopback & Device Code sign-in, isolated in AppFolder) and WebDAV (presets for Jianguoyun, Nextcloud, Alist, and custom NAS), featuring immutable version snapshots, `If-Match` optimistic locking, 5-version cloud rollback history, incremental chat image sync, optional AES-256-GCM end-to-end encryption, silent startup pull, and debounced post-chat push; upgraded SQLite losslessly to v7 with `updated_at` and `sync_tombstones`.
+- **Multi-Protocol API Support (OpenAI / Anthropic / Google Gemini)**: Added native Anthropic Messages and Google Gemini protocol support alongside OpenAI-compatible endpoints, complete with quick presets, streaming replies, model fetching, and multimodal image attachments (lossless DB v6 migration).
+- **Settings Reorganization, Scroll Performance & UX Fixes**: Consolidated Settings navigation from 9 to 6 sections with updated Backup & Restore labels; eliminated Settings scroll jank via `ValueNotifier` active-section tracking, `RepaintBoundary` layer caching, and localized gear repainting; fixed chat view always anchoring to the latest messages on open, tab return, and friend switch; added a Windows x64 portable archive (`DearFriend-1.5.0-windows-x64.zip`) to releases.
+
 ## 1.4.0
 
 ### 中文更新日志
