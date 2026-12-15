@@ -23,12 +23,12 @@ Multi-Protocol BYOK · Two-Way Humanized Pacing · Multimodal Vision · Transpar
 ### Chat Workspace
 A calm, distraction-free chat canvas. Switch friends or inspect your active API on the left, toggle **Humanized** reply pacing or attach/paste images from the composer, and jump straight to the active friend's memory bank, context compression, or persona editor from the top-right bar.
 
-![Chat Workspace Preview](docs/images/preview-chat.png)
+![Chat Workspace Preview](docs/images/preview-chat.jpg)
 
-### Friends Gallery
-Every friend has an independent personality, avatar, reply rhythm, proactive check-in cadence, bound model, external IM bindings, and an isolated long-term memory bank. Create new companions or switch between them anytime.
+### Memory & Context Compression
+Every friend has an isolated, fully transparent memory bank: automatically or manually compress long threads into editable story chunks by time range, inspect and refine the rolling conversation summary, and manage or distill itemized memories by category.
 
-![Friends Gallery Preview](docs/images/preview-friends.png)
+![Memory Workspace Preview](docs/images/preview-memory.jpg)
 
 ### Settings & API Configuration
 Manage OpenAI / Anthropic / Gemini API providers, external IM channels, Warm Paper Light and Warm Charcoal Dark themes, display languages, chat pacing & memory distillation, OneDrive / WebDAV E2EE cloud sync, and app updates all in one place.
