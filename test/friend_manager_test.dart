@@ -9,7 +9,9 @@ import 'package:dear_friend/data/models/chat_message.dart';
 import 'package:dear_friend/data/models/history_search.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
 import 'package:dear_friend/services/prompt_builder.dart';
+import 'package:dear_friend/ui/screens/home/friends_gallery.dart';
 import 'package:dear_friend/ui/screens/home_screen.dart';
+import 'package:dear_friend/ui/screens/persona_editor_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -127,6 +129,59 @@ void main() {
     await h.state.sendMessage('ordinary chat');
     expect((await h.store.getMessages(id)).any((m)=>m.content=='ordinary chat'),isTrue);
     expect(h.requests,0);
+  });
+
+  testWidgets('Friends hero keeps the actions together on desktop and compact layouts', (tester) async {
+    final h = Harness(inMemoryDatabasePath);
+    await tester.runAsync(h.open);
+    tester.view.physicalSize = const Size(1320, 950);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final l = AppL10n.zhHans;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+      value: h.state,
+      child: AppL10nScope(
+        l10n: l,
+        child: MaterialApp(theme: AppTheme.build(Brightness.light), home: const HomeScreen()),
+      ),
+    ));
+    await tester.tap(find.text(l.navFriends).first);
+    await tester.pumpAndSettle();
+
+    final manage = find.byKey(const ValueKey('manage-friends'));
+    final create = find.byKey(const ValueKey('create-friend-hero'));
+    void expectGroup({required bool sameRow}) {
+      final bounds = tester.getRect(find.byType(FriendsGallery));
+      final left = tester.getRect(manage);
+      final right = tester.getRect(create);
+      final extra = bounds.width > 1120 ? (bounds.width - 1120) / 2 : 0.0;
+      expect(right.right, closeTo(bounds.right - 28 - extra, 0.5));
+      expect(left.left, greaterThanOrEqualTo(bounds.left));
+      if (sameRow) {
+        expect(right.left - left.right, closeTo(10, 0.5));
+        expect(right.center.dy, closeTo(left.center.dy, 0.5));
+        expect(right.height, closeTo(left.height, 0.5));
+      } else if ((right.center.dy - left.center.dy).abs() > 0.5) {
+        expect(right.top, greaterThanOrEqualTo(left.bottom));
+        expect(right.right, closeTo(left.right, 0.5));
+      } else {
+        expect(right.left - left.right, closeTo(10, 0.5));
+      }
+      expect(tester.takeException(), isNull);
+    }
+
+    expectGroup(sameRow: true);
+    tester.view.physicalSize = const Size(360, 800);
+    await tester.pumpAndSettle();
+    expectGroup(sameRow: false);
+
+    await tester.tap(create);
+    await tester.pumpAndSettle();
+    expect(find.byType(PersonaEditorScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(h.close);
   });
 
   testWidgets('Home → Friends → manage: drag, file, mute, pin, archive and restore', (tester) async {

@@ -65,13 +65,9 @@ class _FriendsGalleryState extends State<FriendsGallery> {
               padding: EdgeInsets.fromLTRB(sidePad, 32, sidePad, 64),
               children: [
                 // Interactive Clade hero greeting bar
-                Wrap(
-                  spacing: 16,
-                  runSpacing: 14,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.end,
-                  children: [
-                    Column(
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final greeting = Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         MouseRegion(
@@ -102,20 +98,50 @@ class _FriendsGalleryState extends State<FriendsGallery> {
                           style: TextStyle(color: warm.muted, fontSize: 13.5),
                         ),
                       ],
-                    ),
-                    OutlinedButton.icon(
-                      key: const ValueKey('manage-friends'),
-                      onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => FriendManagerScreen(state: state))),
-                      icon: const Icon(Icons.tune_rounded, size: 18),
-                      label: Text(l10n.friendsManage),
-                    ),
-                    FilledButton.icon(
-                      onPressed: widget.onNewFriend,
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: Text(l10n.createNewFriend),
-                    ),
-                  ],
+                    );
+                    final actions = Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const ValueKey('manage-friends'),
+                          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                            builder: (_) => FriendManagerScreen(state: state))),
+                          icon: const Icon(Icons.tune_rounded, size: 18),
+                          label: Text(l10n.friendsManage),
+                        ),
+                        FilledButton.icon(
+                          key: const ValueKey('create-friend-hero'),
+                          onPressed: widget.onNewFriend,
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: Text(l10n.createNewFriend),
+                        ),
+                      ],
+                    );
+                    if (constraints.maxWidth < 600) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          greeting,
+                          const SizedBox(height: 14),
+                          Align(alignment: Alignment.centerRight, child: actions),
+                        ],
+                      );
+                    }
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(child: greeting),
+                        const SizedBox(width: 16),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.58),
+                          child: actions,
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 28),
 
