@@ -80,14 +80,21 @@ class ProviderPolicyStore {
   Future<void> savePrice(String fingerprint, ProviderTokenPrice? value) =>
       _save('prices', fingerprint, value?.toJson());
 
-  Future<void> forgetRoutesFor(String providerId) => _mutate((next) {
-    final routes = _rows(next, 'routes');
-    routes.removeWhere((key, json) =>
-        key == _routeKey(providerId, ProviderRouteKind.fallback) ||
-        key == _routeKey(providerId, ProviderRouteKind.vision) ||
-        ApprovedProviderRoute.fromJson(json)?.destinationId == providerId);
-    next['routes'] = routes;
-  });
+  Future<void> forgetRoutesFor(String providerId) => forgetRoutesForIds({providerId});
+
+  Future<void> forgetRoutesForIds(Set<String> providerIds) {
+    if (providerIds.isEmpty) return Future.value();
+    final sourceKeys = {
+      for (final id in providerIds)
+        for (final kind in ProviderRouteKind.values) _routeKey(id, kind),
+    };
+    return _mutate((next) {
+      final routes = _rows(next, 'routes');
+      routes.removeWhere((key, json) => sourceKeys.contains(key) ||
+          providerIds.contains(ApprovedProviderRoute.fromJson(json)?.destinationId));
+      next['routes'] = routes;
+    });
+  }
 
   Object? _row(String group, String key) {
     final rows = _policy[group];

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:dear_friend/app/app_state.dart';
 import 'package:dear_friend/data/db/database_helper.dart';
 import 'package:dear_friend/data/models/api_provider.dart';
+import 'package:dear_friend/data/models/backup_bundle.dart';
 import 'package:dear_friend/data/models/chat_message.dart';
 import 'package:dear_friend/data/models/provider_routing.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
@@ -276,6 +277,26 @@ void main() {
     expect(h.state.resolveProviderFor(h.state.activePersona)?.contextTokenLimit, 24000);
     expect(h.requests, hasLength(1));
     expect(h.state.providerUsage.modelListAttempts, 1);
+  });
+
+  test('importing a new credential at the same destination invalidates both route grants', () async {
+    final h = Harness((_) => failed(503, 'Provider unavailable'));
+    await h.open();
+    addTearDown(h.close);
+    await h.state.setProviderRoute(primary, backup, kind: ProviderRouteKind.fallback);
+    await h.state.setProviderRoute(primary, backup, kind: ProviderRouteKind.vision);
+    await h.state.restoreBackup(
+      BackupBundle(
+        exportedAt: DateTime.now(), personas: const [], messages: const [],
+        memories: const [], providers: [backup.copyWith(apiKey: 'new-account-fake')],
+      ),
+      importProviders: true,
+    );
+    expect(h.state.providerRoute(primary, ProviderRouteKind.fallback), isNull);
+    expect(h.state.providerRoute(primary, ProviderRouteKind.vision), isNull);
+    await h.state.sendMessage('do not give this to the newly imported account');
+    expect(h.hosts, ['alpha.example']);
+    expect(h.state.providers.firstWhere((p) => p.id == backup.id).apiKey, 'new-account-fake');
   });
 
   test('revoking consent while the primary is pending blocks the alternate route', () async {

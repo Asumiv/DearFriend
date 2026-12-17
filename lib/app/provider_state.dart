@@ -11,6 +11,7 @@ extension _ProviderActions on AppState {
       _ProviderRoutingActions(this)._effectiveProvider(_providerRegistry.compressionProvider) ?? resolveProviderFor(persona);
 
   Future<void> _saveProviderImpl(ApiProviderConfig provider) async {
+    if (_providerRegistry.importing) throw StateError('Provider import in progress');
     final previous = _providerRegistry.byId(provider.id);
     if (previous != null && !_ProviderRoutingActions(this)._providerStillMatches(previous, provider)) {
       await _providerPolicy.forgetRoutesFor(provider.id);
@@ -45,6 +46,7 @@ extension _ProviderActions on AppState {
   }
 
   Future<void> _deleteProviderImpl(String id) async {
+    if (_providerRegistry.importing) throw StateError('Provider import in progress');
     await _providerPolicy.forgetRoutesFor(id);
     _providerRegistry.modelCatalogs.remove(id);
     await _store.deleteProvider(id);
@@ -91,6 +93,7 @@ class _ProviderRegistry {
   List<ApiProviderConfig> entries = [];
   String? defaultId;
   String? compressionId;
+  bool importing = false;
   final modelCatalogs = <String, (ApiProviderConfig, List<ProviderModelCapabilities>)>{};
 
   void rememberCatalog(ApiProviderConfig provider, List<ProviderModelCapabilities> models) {

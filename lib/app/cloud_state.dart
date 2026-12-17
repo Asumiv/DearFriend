@@ -133,16 +133,40 @@ extension _CloudActions on AppState {
     ImportMode mode = ImportMode.merge,
     bool importProviders = false,
   }) async {
-    _cancelInAppDebounce();
-    _cancelImDebouncesWhere((_) => true);
-    await _flushAndStopGeneration(savePartial: false, recordTurn: false);
-    final res = await _store.importBackup(
-      bundle,
-      mode: mode,
-      importProviders: importProviders,
-    );
-    await _reloadAll();
-    _safeNotifyListeners();
-    return res;
+    final writesProviders = importProviders && bundle.providers.isNotEmpty;
+    if (_providerRegistry.importing) throw StateError('Provider import in progress');
+    if (writesProviders) _providerRegistry.importing = true;
+    try {
+      _cancelInAppDebounce();
+      _cancelImDebouncesWhere((_) => true);
+      await _flushAndStopGeneration(savePartial: false, recordTurn: false);
+      if (writesProviders) {
+        // Revoke destination approvals before any restored API credential is
+        // written. The suspend flag also prevents concurrently granting/using
+        // old approval while the provider registry is being reloaded.
+        final incoming = {for (final provider in bundle.providers) provider.id: provider};
+        final changes = <String>{
+          for (final provider in incoming.values)
+            if (!_ProviderRoutingActions(this)._providerStillMatches(
+              provider, _providerRegistry.byId(provider.id),
+            )) provider.id,
+          if (mode == ImportMode.replace)
+            for (final provider in _providerRegistry.entries)
+              if (!incoming.containsKey(provider.id)) provider.id,
+        };
+        await _providerPolicy.forgetRoutesForIds(changes);
+        _providerRegistry.modelCatalogs.removeWhere((id, _) => changes.contains(id));
+      }
+      final res = await _store.importBackup(
+        bundle,
+        mode: mode,
+        importProviders: importProviders,
+      );
+      await _reloadAll();
+      return res;
+    } finally {
+      if (writesProviders) _providerRegistry.importing = false;
+      _safeNotifyListeners();
+    }
   }
 }
