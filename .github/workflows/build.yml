@@ -3,14 +3,6 @@ name: Build Windows, macOS, Android & iOS
 on:
   workflow_dispatch:
     inputs:
-      apple_runner:
-        description: 'Apple runner: auto tries Apple Silicon, then Intel only for a confirmed capacity failure'
-        type: choice
-        default: auto
-        options:
-          - auto
-          - intel
-          - arm64
       release_tag:
         description: 'Release 版本号（例如 v1.1.0 或 1.1.0，留空则自动按时间生成）'
         required: false
@@ -238,14 +230,9 @@ jobs:
 
   build-macos:
     needs: meta
-    permissions:
-      contents: read
-      actions: read
-      checks: read
     uses: ./.github/workflows/build-apple.yml
     with:
       platform: macos
-      runner_policy: ${{ inputs.apple_runner || 'auto' }}
       mode: release
       version: ${{ needs.meta.outputs.version }}
       numeric_version: ${{ needs.meta.outputs.numeric_version }}
@@ -254,14 +241,9 @@ jobs:
 
   build-ios:
     needs: meta
-    permissions:
-      contents: read
-      actions: read
-      checks: read
     uses: ./.github/workflows/build-apple.yml
     with:
       platform: ios
-      runner_policy: ${{ inputs.apple_runner || 'auto' }}
       mode: release
       version: ${{ needs.meta.outputs.version }}
       numeric_version: ${{ needs.meta.outputs.numeric_version }}
@@ -270,10 +252,11 @@ jobs:
 
   publish-release:
     needs: [meta, test, build-android, build-windows, build-macos, build-ios]
-    # Only a final, verified upload enables publication, including after a capacity retry.
+    # Both Intel jobs must finish successfully and confirm their verified uploads.
     if: >-
       ${{ !cancelled() && needs.meta.result == 'success' && needs.test.result == 'success' &&
           needs.build-android.result == 'success' && needs.build-windows.result == 'success' &&
+          needs.build-macos.result == 'success' && needs.build-ios.result == 'success' &&
           needs.build-macos.outputs.artifact_id != '' && needs.build-ios.outputs.artifact_id != '' }}
     runs-on: ubuntu-latest
     permissions:

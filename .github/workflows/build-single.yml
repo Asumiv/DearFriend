@@ -3,14 +3,6 @@ name: Build Single Platform (Windows / macOS / Android v8a / iOS)
 on:
   workflow_dispatch:
     inputs:
-      apple_runner:
-        description: 'Apple runner: auto tries Apple Silicon, then Intel only for a confirmed capacity failure'
-        type: choice
-        default: auto
-        options:
-          - auto
-          - intel
-          - arm64
       target:
         description: '选择要打包的目标（仅打包所选项，不发布 Release）'
         type: choice
@@ -177,14 +169,9 @@ jobs:
 
   build-macos-universal:
     if: ${{ inputs.target == 'macos-universal' }}
-    permissions:
-      contents: read
-      actions: read
-      checks: read
     uses: ./.github/workflows/build-apple.yml
     with:
       platform: macos
-      runner_policy: ${{ inputs.apple_runner || 'auto' }}
       mode: standalone
       version: ${{ inputs.version }}
       run_tests: ${{ inputs.run_tests }}
@@ -307,14 +294,9 @@ jobs:
 
   build-ios-unsigned:
     if: ${{ inputs.target == 'ios-unsigned' }}
-    permissions:
-      contents: read
-      actions: read
-      checks: read
     uses: ./.github/workflows/build-apple.yml
     with:
       platform: ios
-      runner_policy: ${{ inputs.apple_runner || 'auto' }}
       mode: standalone
       version: ${{ inputs.version }}
       run_tests: ${{ inputs.run_tests }}
