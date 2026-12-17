@@ -8,8 +8,10 @@ class TokenEstimator {
   /// Uses slightly conservative multipliers (~0.68 tokens per CJK/fullwidth
   /// rune, ~0.27 tokens per ASCII/Latin rune) so context budgeting errs on the
   /// safe side of model window limits.
-  static int estimateText(String text) {
-    if (text.isEmpty) return 0;
+  static int estimateText(String text) => estimateTextUnits(text).ceil();
+
+  /// Additive form for streaming text; only round once at the end.
+  static double estimateTextUnits(String text) {
     var units = 0.0;
     for (final rune in text.runes) {
       if (rune >= 0x2E80) {
@@ -20,7 +22,7 @@ class TokenEstimator {
         units += 0.27;
       }
     }
-    return units.ceil();
+    return units;
   }
 
   /// Conservative token estimate for a single image attachment sent via Vision API.

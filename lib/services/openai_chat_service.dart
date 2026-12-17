@@ -1,16 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/models/api_provider.dart';
+import '../data/models/api_request_usage.dart';
+import '../data/models/provider_capabilities.dart';
+import 'token_estimator.dart';
 
 class OpenAiApiException implements Exception {
-  const OpenAiApiException(this.message, {this.statusCode});
+  const OpenAiApiException(this.message, {this.statusCode, this.beforeResponse = false});
 
   final String message;
   final int? statusCode;
+  final bool beforeResponse;
 
   @override
   String toString() =>
@@ -42,6 +47,7 @@ class ConnectionTestResult {
 class OpenAiChatService {
   OpenAiChatService({
     http.Client? client,
+    this.onRequestUsage,
     this.streamIdleTimeout = const Duration(seconds: 45),
     this.errorBodyTimeout = const Duration(seconds: 15),
   }) : _client = client ?? http.Client();
@@ -59,6 +65,22 @@ class OpenAiChatService {
   );
 
   final http.Client _client;
+  void Function(ApiRequestUsage)? onRequestUsage;
+  static final _connectionTest = Object();
+
+  _UsageAttempt _usage(ApiProviderConfig provider, ApiRequestKind kind,
+      [List<Map<String, dynamic>>? messages]) => _UsageAttempt(
+    provider, Zone.current[_connectionTest] == true
+        ? ApiRequestKind.connectionTest : kind,
+    onRequestUsage,
+    messages == null || onRequestUsage == null
+        ? null : TokenEstimator.estimateMessages(messages),
+  );
+
+  /// Runs the same local endpoint/consent guard used immediately before HTTP.
+  Future<void> validateEndpoint(ApiProviderConfig provider) =>
+      _validateEndpoint(provider);
+
   final Duration streamIdleTimeout;
   final Duration errorBodyTimeout;
 
@@ -120,97 +142,91 @@ class OpenAiChatService {
       ),
     );
 
-    http.StreamedResponse response;
+    final attempt = _usage(provider, ApiRequestKind.stream, messages);
     try {
-      response = await _client
-          .send(request)
-          .timeout(const Duration(seconds: 60));
-    } on http.RequestAbortedException {
-      return;
-    } on TimeoutException {
-      throw const OpenAiApiException('请求超时，请检查网络或 API 地址是否可达');
-    } catch (e) {
-      throw OpenAiApiException(
-        '网络请求失败：${_redactSecret(e.toString(), provider.apiKey)}',
-      );
-    }
-
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      String body;
+      http.StreamedResponse response;
       try {
-        body = await _readStreamLimitedUtf8(
-          response.stream,
-          maxChars: _maxErrorBodyChars,
-          timeout: errorBodyTimeout,
-        );
+        attempt.attempted = true;
+        response = await _client
+            .send(request)
+            .timeout(const Duration(seconds: 60));
       } on http.RequestAbortedException {
         return;
       } on TimeoutException {
-        body = '';
+        throw const OpenAiApiException('请求超时，请检查网络或 API 地址是否可达', beforeResponse: true);
       } catch (e) {
-        body = e.toString();
+        throw OpenAiApiException(
+          '网络请求失败：${_redactSecret(e.toString(), provider.apiKey)}',
+          beforeResponse: e is SocketException,
+        );
       }
-      throw OpenAiApiException(
-        _redactSecret(
-          _extractErrorMessage(body, response.statusCode),
-          provider.apiKey,
-        ),
-        statusCode: response.statusCode,
-      );
-    }
 
-    await onAccepted?.call();
-
-    final lineStream = response.stream
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter())
-        .timeout(streamIdleTimeout);
-
-    var yieldedAny = false;
-    String? geminiBlockReason;
-    final nonSseBuffer = StringBuffer();
-
-    try {
-      await for (final rawLine in lineStream) {
-        final line = rawLine.trim();
-        if (line.isEmpty || line.startsWith(':')) continue;
-
-        if (line.startsWith('event:')) {
-          // SSE event headers (used by Anthropic); data payloads already carry
-          // the `type` discriminator, so skip event lines from nonSseBuffer.
-          continue;
+      attempt.statusCode = response.statusCode;
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        String body;
+        try {
+          body = await _readStreamLimitedUtf8(
+            response.stream,
+            maxChars: _maxErrorBodyChars,
+            timeout: errorBodyTimeout,
+          );
+        } on http.RequestAbortedException {
+          return;
+        } on TimeoutException {
+          body = '';
+        } catch (e) {
+          body = e.toString();
         }
+        throw OpenAiApiException(
+          _redactSecret(
+            _extractErrorMessage(body, response.statusCode),
+            provider.apiKey,
+          ),
+          statusCode: response.statusCode,
+        );
+      }
 
-        if (line.startsWith('data:')) {
-          final payload = line.substring(5).trim();
-          if (payload == '[DONE]') {
-            break;
-          }
-          if (payload.isEmpty) continue;
+      await onAccepted?.call();
 
-          dynamic decoded;
-          try {
-            decoded = jsonDecode(payload);
-          } catch (_) {
-            // Ignore malformed keepalive or partial SSE lines safely.
+      final lineStream = response.stream
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .timeout(streamIdleTimeout);
+
+      var yieldedAny = false;
+      String? geminiBlockReason;
+      final nonSseBuffer = StringBuffer();
+
+      try {
+        await for (final rawLine in lineStream) {
+          final line = rawLine.trim();
+          if (line.isEmpty || line.startsWith(':')) continue;
+
+          if (line.startsWith('event:')) {
+            // SSE event headers (used by Anthropic); data payloads already carry
+            // the `type` discriminator, so skip event lines from nonSseBuffer.
             continue;
           }
 
-          switch (provider.protocol) {
-            case ApiProtocol.openAi:
-              final chunk = _extractOpenAiStreamDelta(decoded);
-              if (chunk != null && chunk.isNotEmpty) {
-                yieldedAny = true;
-                yield chunk;
-              }
+          if (line.startsWith('data:')) {
+            final payload = line.substring(5).trim();
+            if (payload == '[DONE]') {
+              break;
+            }
+            if (payload.isEmpty) continue;
 
-            case ApiProtocol.anthropic:
-              if (decoded is Map<String, dynamic>) {
-                final eventType = decoded['type'] as String?;
-                if (eventType == 'message_stop') {
-                  return;
-                }
-                if (eventType == 'error') {
+            dynamic decoded;
+            try {
+              decoded = jsonDecode(payload);
+            } catch (_) {
+              // Ignore malformed keepalive or partial SSE lines safely.
+              continue;
+            }
+
+            attempt.read(decoded);
+            switch (provider.protocol) {
+              case ApiProtocol.openAi:
+                if (decoded is Map<String, dynamic> && decoded['error'] != null) {
                   throw OpenAiApiException(
                     _redactSecret(
                       _extractErrorMessage(payload, 500),
@@ -218,64 +234,95 @@ class OpenAiChatService {
                     ),
                   );
                 }
-                final chunk = _extractAnthropicStreamDelta(decoded);
+                final chunk = _extractOpenAiStreamDelta(decoded);
                 if (chunk != null && chunk.isNotEmpty) {
                   yieldedAny = true;
+                  attempt.output(chunk);
                   yield chunk;
                 }
-              }
 
-            case ApiProtocol.gemini:
-              if (decoded is Map<String, dynamic> && decoded['error'] != null) {
-                throw OpenAiApiException(
-                  _redactSecret(
-                    _extractErrorMessage(payload, 500),
-                    provider.apiKey,
-                  ),
-                );
-              }
-              if (decoded is Map<String, dynamic>) {
-                geminiBlockReason ??= _extractGeminiBlockReason(decoded);
-              }
-              final chunk = _extractGeminiTextFromDecoded(decoded);
-              if (chunk != null && chunk.isNotEmpty) {
-                yieldedAny = true;
-                yield chunk;
-              }
+              case ApiProtocol.anthropic:
+                if (decoded is Map<String, dynamic>) {
+                  final eventType = decoded['type'] as String?;
+                  if (eventType == 'message_stop') {
+                    attempt.succeeded = yieldedAny;
+                    return;
+                  }
+                  if (eventType == 'error') {
+                    throw OpenAiApiException(
+                      _redactSecret(
+                        _extractErrorMessage(payload, 500),
+                        provider.apiKey,
+                      ),
+                    );
+                  }
+                  final chunk = _extractAnthropicStreamDelta(decoded);
+                  if (chunk != null && chunk.isNotEmpty) {
+                    yieldedAny = true;
+                    attempt.output(chunk);
+                    yield chunk;
+                  }
+                }
+
+              case ApiProtocol.gemini:
+                if (decoded is Map<String, dynamic> && decoded['error'] != null) {
+                  throw OpenAiApiException(
+                    _redactSecret(
+                      _extractErrorMessage(payload, 500),
+                      provider.apiKey,
+                    ),
+                  );
+                }
+                if (decoded is Map<String, dynamic>) {
+                  geminiBlockReason ??= _extractGeminiBlockReason(decoded);
+                }
+                final chunk = _extractGeminiTextFromDecoded(decoded);
+                if (chunk != null && chunk.isNotEmpty) {
+                  yieldedAny = true;
+                  attempt.output(chunk);
+                  yield chunk;
+                }
+            }
+          } else if (nonSseBuffer.length < _maxNonSseBufferChars) {
+            nonSseBuffer.writeln(line);
           }
-        } else if (nonSseBuffer.length < _maxNonSseBufferChars) {
-          nonSseBuffer.writeln(line);
+        }
+      } on OpenAiApiException {
+        rethrow;
+      } on http.RequestAbortedException {
+        return;
+      } on TimeoutException {
+        throw const OpenAiApiException('流式响应超时，连接可能已中断');
+      } catch (e) {
+        throw OpenAiApiException(
+          '流式读取失败：${_redactSecret(e.toString(), provider.apiKey)}',
+        );
+      }
+
+      // Fallback: some proxies ignore SSE and return plain JSON (or a Gemini
+      // JSON array of response chunks).
+      if (!yieldedAny && nonSseBuffer.isNotEmpty) {
+        attempt.readJson(nonSseBuffer.toString());
+        final fallback = _extractContentFromJson(
+          provider.protocol,
+          nonSseBuffer.toString(),
+        );
+        if (fallback != null && fallback.isNotEmpty) {
+          attempt.output(fallback);
+          yield fallback;
+          attempt.succeeded = true;
+          return;
         }
       }
-    } on OpenAiApiException {
-      rethrow;
-    } on http.RequestAbortedException {
-      return;
-    } on TimeoutException {
-      throw const OpenAiApiException('流式响应超时，连接可能已中断');
-    } catch (e) {
-      throw OpenAiApiException(
-        '流式读取失败：${_redactSecret(e.toString(), provider.apiKey)}',
-      );
-    }
 
-    // Fallback: some proxies ignore SSE and return plain JSON (or a Gemini
-    // JSON array of response chunks).
-    if (!yieldedAny && nonSseBuffer.isNotEmpty) {
-      final fallback = _extractContentFromJson(
-        provider.protocol,
-        nonSseBuffer.toString(),
-      );
-      if (fallback != null && fallback.isNotEmpty) {
-        yield fallback;
-        return;
+      if (!yieldedAny &&
+          provider.protocol == ApiProtocol.gemini &&
+          geminiBlockReason != null) {
+        throw OpenAiApiException('请求被安全策略拦截（$geminiBlockReason）');
       }
-    }
-
-    if (!yieldedAny &&
-        provider.protocol == ApiProtocol.gemini &&
-        geminiBlockReason != null) {
-      throw OpenAiApiException('请求被安全策略拦截（$geminiBlockReason）');
+      attempt.succeeded = yieldedAny;
+    } finally {
+      attempt.finish();
     }
   }
 
@@ -302,145 +349,158 @@ class OpenAiChatService {
         stream: false,
       ),
     );
-    http.Response response;
+    final attempt = _usage(provider, ApiRequestKind.completion, messages);
     try {
-      final request = abortTrigger == null
-          ? http.Request('POST', uri)
-          : http.AbortableRequest('POST', uri, abortTrigger: abortTrigger);
-      request
-        ..followRedirects = false
-        ..headers.addAll(_headers(provider))
-        ..body = bodyJson;
-      final streamed = await _client
-          .send(request)
-          .timeout(const Duration(seconds: 75));
-      if (streamed.statusCode >= 200 && streamed.statusCode < 300) {
-        await onAccepted?.call();
-      }
-      response = await http.Response.fromStream(streamed)
-          .timeout(const Duration(seconds: 75));
-    } on http.RequestAbortedException {
-      throw const OpenAiApiException('请求已取消');
-    } on TimeoutException {
-      throw const OpenAiApiException('请求超时，请稍后再试');
-    } catch (e) {
-      throw OpenAiApiException(
-        '网络请求失败：${_redactSecret(e.toString(), provider.apiKey)}',
-      );
-    }
-
-    final rawBody = utf8.decode(response.bodyBytes, allowMalformed: true);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw OpenAiApiException(
-        _redactSecret(
-          _extractErrorMessage(rawBody, response.statusCode),
-          provider.apiKey,
-        ),
-        statusCode: response.statusCode,
-      );
-    }
-
-    final content = _extractContentFromJson(provider.protocol, rawBody);
-    if (content == null) {
-      if (provider.protocol == ApiProtocol.gemini) {
-        final blockReason = _extractGeminiBlockReasonFromRaw(rawBody);
-        if (blockReason != null) {
-          throw OpenAiApiException('请求被安全策略拦截（$blockReason）');
+      http.Response response;
+      try {
+        final request = abortTrigger == null
+            ? http.Request('POST', uri)
+            : http.AbortableRequest('POST', uri, abortTrigger: abortTrigger);
+        request
+          ..followRedirects = false
+          ..headers.addAll(_headers(provider))
+          ..body = bodyJson;
+        attempt.attempted = true;
+        final streamed = await _client
+            .send(request)
+            .timeout(const Duration(seconds: 75));
+        attempt.statusCode = streamed.statusCode;
+        if (streamed.statusCode >= 200 && streamed.statusCode < 300) {
+          await onAccepted?.call();
         }
+        response = await http.Response.fromStream(streamed)
+            .timeout(const Duration(seconds: 75));
+      } on http.RequestAbortedException {
+        throw const OpenAiApiException('请求已取消');
+      } on TimeoutException {
+        throw OpenAiApiException('请求超时，请稍后再试',
+            beforeResponse: attempt.statusCode == null);
+      } catch (e) {
+        throw OpenAiApiException(
+          '网络请求失败：${_redactSecret(e.toString(), provider.apiKey)}',
+          beforeResponse: attempt.statusCode == null && e is SocketException,
+        );
       }
-      throw const OpenAiApiException('模型返回格式异常，未能读取到回复内容');
+
+      final rawBody = utf8.decode(response.bodyBytes, allowMalformed: true);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw OpenAiApiException(
+          _redactSecret(
+            _extractErrorMessage(rawBody, response.statusCode),
+            provider.apiKey,
+          ),
+          statusCode: response.statusCode,
+        );
+      }
+
+      attempt.readJson(rawBody);
+      final content = _extractContentFromJson(provider.protocol, rawBody);
+      if (content == null) {
+        if (provider.protocol == ApiProtocol.gemini) {
+          final blockReason = _extractGeminiBlockReasonFromRaw(rawBody);
+          if (blockReason != null) {
+            throw OpenAiApiException('请求被安全策略拦截（$blockReason）');
+          }
+        }
+        throw const OpenAiApiException('模型返回格式异常，未能读取到回复内容');
+      }
+      attempt.output(content);
+      attempt.succeeded = true;
+      return content;
+    } finally {
+      attempt.finish();
     }
-    return content;
   }
 
+
   /// Fetches available model IDs from the protocol's models listing endpoint.
-  Future<List<String>> fetchModels(ApiProviderConfig provider) async {
+  Future<List<String>> fetchModels(ApiProviderConfig provider) async =>
+      (await fetchModelCapabilities(provider)).map((model) => model.id).toList();
+
+  /// Only what this endpoint actually declares, plus separately labeled hints.
+  Future<List<ProviderModelCapabilities>> fetchModelCapabilities(
+    ApiProviderConfig provider,
+  ) async {
     await _validateEndpoint(provider);
 
     final uri = Uri.parse(provider.modelsUrl);
-    http.Response response;
+    final attempt = _usage(provider, ApiRequestKind.modelList);
     try {
-      final request = http.Request('GET', uri)
-        ..followRedirects = false
-        ..headers.addAll(_headers(provider));
-      final streamed = await _client.send(request).timeout(const Duration(seconds: 20));
-      response = await http.Response.fromStream(streamed)
-          .timeout(const Duration(seconds: 20));
-    } on TimeoutException {
-      throw const OpenAiApiException('拉取模型列表超时');
-    } catch (e) {
-      throw OpenAiApiException(
-        '拉取模型列表失败：${_redactSecret(e.toString(), provider.apiKey)}',
-      );
-    }
+      String rawBody;
+      try {
+        final request = http.Request('GET', uri)
+          ..followRedirects = false
+          ..headers.addAll(_headers(provider));
+        attempt.attempted = true;
+        final response = await _client.send(request).timeout(const Duration(seconds: 20));
+        attempt.statusCode = response.statusCode;
+        rawBody = await _readStreamLimitedUtf8(
+          response.stream,
+          maxChars: response.statusCode >= 200 && response.statusCode < 300
+              ? 2 * 1024 * 1024 : _maxErrorBodyChars,
+          timeout: const Duration(seconds: 20),
+          rejectTruncation: response.statusCode >= 200 && response.statusCode < 300,
+        );
+      } on TimeoutException {
+        throw const OpenAiApiException('拉取模型列表超时');
+      } on OpenAiApiException {
+        rethrow;
+      } catch (e) {
+        throw OpenAiApiException(
+          '拉取模型列表失败：${_redactSecret(e.toString(), provider.apiKey)}',
+        );
+      }
+      final status = attempt.statusCode!;
+      if (status < 200 || status >= 300) {
+        throw OpenAiApiException(
+          _redactSecret(_extractErrorMessage(rawBody, status), provider.apiKey),
+          statusCode: status,
+        );
+      }
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(rawBody);
+      } on FormatException {
+        throw const OpenAiApiException('模型列表接口返回格式异常（非有效 JSON）');
+      }
 
-    final rawBody = utf8.decode(response.bodyBytes, allowMalformed: true);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw OpenAiApiException(
-        _redactSecret(
-          _extractErrorMessage(rawBody, response.statusCode),
-          provider.apiKey,
-        ),
-        statusCode: response.statusCode,
-      );
-    }
-
-    dynamic decoded;
-    try {
-      decoded = jsonDecode(rawBody);
-    } on FormatException {
-      throw const OpenAiApiException('模型列表接口返回格式异常（非有效 JSON）');
-    }
-    if (decoded is! Map<String, dynamic>) {
-      return const [];
-    }
-
-    if (provider.protocol == ApiProtocol.gemini && decoded['models'] is List) {
-      final seen = <String>{};
-      final list = <String>[];
-      for (final entry in (decoded['models'] as List)) {
-        if (entry is! Map<String, dynamic>) continue;
-        final methods = entry['supportedGenerationMethods'];
-        if (methods is List && !methods.contains('generateContent')) {
-          continue;
-        }
-        var name = (entry['name'] ?? entry['id'] ?? '').toString().trim();
-        if (name.startsWith('models/')) {
-          name = name.substring('models/'.length);
-        }
-        if (name.isNotEmpty && seen.add(name)) {
-          list.add(name);
+      final list = <String, ProviderModelCapabilities>{};
+      final gemini = provider.protocol == ApiProtocol.gemini &&
+          decoded is Map && decoded['models'] is List;
+      final rows = decoded is Map ? decoded[gemini ? 'models' : 'data'] : null;
+      if (rows is List) {
+        for (final row in rows.take(4096).whereType<Map<String, dynamic>>()) {
+          final methods = row['supportedGenerationMethods'];
+          if (gemini && methods is List && !methods.contains('generateContent')) continue;
+          final rawId = gemini ? row['name'] ?? row['id'] : row['id'];
+          if (rawId is! String || rawId.length > 512) continue;
+          var id = rawId.trim();
+          if (gemini && id.startsWith('models/')) id = id.substring(7);
+          if (id.isEmpty) continue;
+          list.putIfAbsent(id, () => ProviderModelCapabilities.fromMetadata(
+            id, provider.protocol, row,
+          ));
         }
       }
-      list.sort();
-      return list;
+      attempt.succeeded = true;
+      return list.values.toList()..sort((a, b) => a.id.compareTo(b.id));
+    } finally {
+      attempt.finish();
     }
-
-    if (decoded['data'] is List) {
-      final list = (decoded['data'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map((e) => e['id']?.toString() ?? '')
-          .where((id) => id.isNotEmpty)
-          .toSet()
-          .toList()
-        ..sort();
-      return list;
-    }
-    return const [];
   }
 
   /// Quick connectivity test against the configured model.
   Future<ConnectionTestResult> testConnection(ApiProviderConfig provider) async {
     final sw = Stopwatch()..start();
     try {
-      final reply = await completeChat(
+      final reply = await runZoned(() => completeChat(
         provider: provider,
         messages: const [
           {'role': 'user', 'content': 'Hi, reply with OK.'},
         ],
         temperature: 0.1,
         maxTokens: 64,
-      );
+      ), zoneValues: {_connectionTest: true});
       sw.stop();
       final preview = reply.trim();
       return ConnectionTestResult(
@@ -525,6 +585,10 @@ class OpenAiChatService {
           'temperature': effectiveTemp,
           'max_tokens': effectiveMaxTokens,
           'stream': stream,
+          // OpenAI documents this option. Compatible proxies do not always
+          // accept it, so use their reported usage when present without asking.
+          if (stream && provider.normalizedBaseUrl == ApiProtocol.openAi.defaultBaseUrl)
+            'stream_options': {'include_usage': true},
         };
 
       case ApiProtocol.anthropic:
@@ -994,6 +1058,7 @@ class OpenAiChatService {
     Stream<List<int>> stream, {
     required int maxChars,
     required Duration timeout,
+    bool rejectTruncation = false,
   }) async {
     final buffer = StringBuffer();
     final completer = Completer<String>();
@@ -1010,7 +1075,13 @@ class OpenAiChatService {
               buffer.write(chunk.substring(0, remaining));
             }
             if (buffer.length >= maxChars && !completer.isCompleted) {
-              completer.complete(buffer.toString());
+              if (rejectTruncation) {
+                completer.completeError(
+                  const OpenAiApiException('模型列表超出安全大小限制'),
+                );
+              } else {
+                completer.complete(buffer.toString());
+              }
               unawaited(sub.cancel());
             }
           },
@@ -1053,5 +1124,103 @@ class OpenAiChatService {
 
   void dispose() {
     _client.close();
+  }
+}
+
+class _UsageAttempt {
+  _UsageAttempt(this.provider, this.kind, this.callback, this.estimatedInput);
+
+  final ApiProviderConfig provider;
+  final ApiRequestKind kind;
+  final void Function(ApiRequestUsage)? callback;
+  final int? estimatedInput;
+  final startedAt = DateTime.now();
+  int? statusCode;
+  bool attempted = false;
+  bool succeeded = false;
+  int? _input;
+  int? _output;
+  int? _cacheCreation;
+  int? _cacheRead;
+  int? _thoughts;
+  double _outputUnits = 0;
+  bool _hasOutput = false;
+
+  static int? _count(dynamic value) =>
+      value is int && value >= 0 && value <= 100000000 ? value : null;
+
+  static int? _cumulative(int? last, dynamic rawValue) {
+    final value = _count(rawValue);
+    return value == null || (last != null && last > value) ? last : value;
+  }
+
+  void readJson(String raw) {
+    if (callback == null) return;
+    try {
+      read(jsonDecode(raw));
+    } on FormatException {
+      // Invalid JSON is handled by the existing response parser.
+    }
+  }
+
+  void read(dynamic value) {
+    if (callback == null) return;
+    if (value is List && provider.protocol == ApiProtocol.gemini) {
+      for (final entry in value) {
+        if (entry is Map) read(entry);
+      }
+      return;
+    }
+    if (value is! Map) return;
+    switch (provider.protocol) {
+      case ApiProtocol.openAi:
+        final usage = value['usage'];
+        if (usage is! Map) return;
+        _input = _cumulative(_input, usage['prompt_tokens']);
+        _output = _cumulative(_output, usage['completion_tokens']);
+      case ApiProtocol.anthropic:
+        final message = value['message'];
+        final usage = value['usage'] ?? (message is Map ? message['usage'] : null);
+        if (usage is! Map) return;
+        _input = _cumulative(_input, usage['input_tokens']);
+        _cacheCreation = _cumulative(_cacheCreation, usage['cache_creation_input_tokens']);
+        _cacheRead = _cumulative(_cacheRead, usage['cache_read_input_tokens']);
+        _output = _cumulative(_output, usage['output_tokens']);
+      case ApiProtocol.gemini:
+        final usage = value['usageMetadata'];
+        if (usage is! Map) return;
+        _input = _cumulative(_input, usage['promptTokenCount']);
+        _output = _cumulative(_output, usage['candidatesTokenCount']);
+        _thoughts = _cumulative(_thoughts, usage['thoughtsTokenCount']);
+    }
+  }
+
+  void output(String text) {
+    if (callback == null) return;
+    _hasOutput = true;
+    _outputUnits += TokenEstimator.estimateTextUnits(text);
+  }
+
+  void finish() {
+    if (!attempted || callback == null) return;
+    try {
+      callback!(ApiRequestUsage(
+        providerId: provider.id,
+        providerFingerprint: providerRouteIdentity(provider),
+        modelId: provider.normalizedModelId,
+        protocol: provider.protocol,
+        kind: kind,
+        startedAt: startedAt,
+        succeeded: succeeded,
+        statusCode: statusCode,
+        inputTokens: _input == null ? null :
+            _input! + (_cacheCreation ?? 0) + (_cacheRead ?? 0),
+        outputTokens: _output == null ? null : _output! + (_thoughts ?? 0),
+        estimatedInputTokens: estimatedInput,
+        estimatedOutputTokens: _hasOutput ? _outputUnits.ceil() : null,
+      ));
+    } catch (_) {
+      // Accounting must not fail or alter the API response.
+    }
   }
 }
