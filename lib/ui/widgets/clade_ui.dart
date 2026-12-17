@@ -395,6 +395,8 @@ class CladeSetRow extends StatefulWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.titleMaxLines,
+    this.subtitleMaxLines,
     this.leading,
     this.trailing,
     this.onTap,
@@ -403,6 +405,8 @@ class CladeSetRow extends StatefulWidget {
 
   final String title;
   final String? subtitle;
+  final int? titleMaxLines;
+  final int? subtitleMaxLines;
   final Widget? leading;
   final Widget? trailing;
   final VoidCallback? onTap;
@@ -435,6 +439,8 @@ class _CladeSetRowState extends State<CladeSetRow> {
               children: [
                 Text(
                   widget.title,
+                  maxLines: widget.titleMaxLines,
+                  overflow: widget.titleMaxLines == null ? null : TextOverflow.ellipsis,
                   style: TextStyle(
                     color: warm.ink,
                     fontSize: 14,
@@ -502,12 +508,14 @@ class CladeSegmentedControl<T> extends StatelessWidget {
     required this.selected,
     required this.onChanged,
     this.expand = false,
+    this.itemKey,
   });
 
   final List<(T value, String label, IconData? icon)> items;
   final T selected;
   final ValueChanged<T> onChanged;
   final bool expand;
+  final Key Function(T)? itemKey;
 
   @override
   Widget build(BuildContext context) {
@@ -558,6 +566,7 @@ class CladeSegmentedControl<T> extends StatelessWidget {
               );
 
               final child = MouseRegion(
+                key: itemKey?.call(item.$1),
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -952,4 +961,82 @@ Future<T?> showCladeModal<T>({
       );
     },
   );
+}
+
+class CladeHourDropdown extends StatelessWidget {
+  const CladeHourDropdown({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final int value;
+  final ValueChanged<int>? onChanged;
+
+  static String _formatHour(int h) => '${h.toString().padLeft(2, '0')}:00';
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    final clamped = value.clamp(0, 23);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            color: warm.muted,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(width: 8),
+        PopupMenuButton<int>(
+          enabled: onChanged != null,
+          initialValue: clamped,
+          onSelected: onChanged,
+          itemBuilder: (_) => [
+            for (var h = 0; h < 24; h++)
+              PopupMenuItem<int>(
+                value: h,
+                child: Text(
+                  _formatHour(h),
+                  style: CladeFonts.mono(
+                    context,
+                    size: 12.5,
+                    color: h == clamped ? warm.primary : warm.ink,
+                    weight: h == clamped ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+          ],
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: warm.inputBg,
+              borderRadius: BorderRadius.circular(CladeRadius.control),
+              border: Border.all(color: warm.hairline),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _formatHour(clamped),
+                  style: CladeFonts.mono(context, size: 12.5, color: warm.ink),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: warm.muted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }

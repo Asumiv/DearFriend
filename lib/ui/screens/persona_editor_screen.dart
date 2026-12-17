@@ -7,8 +7,8 @@ import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/persona.dart';
-import '../../services/desktop_window_service.dart';
 import '../widgets/clade_backdrop.dart';
+import '../widgets/clade_detail_page.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/im_channel_widgets.dart';
 import '../widgets/persona_avatar.dart';
@@ -281,50 +281,23 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
         child: Column(
           children: [
             // Clade 52px flat editorial header
-            DesktopWindowDragBar(
-              height: 52,
-              padding: EdgeInsets.only(
-                left: DesktopWindowService.isMacOSDesktop ? 76 : 16,
-                right: DesktopWindowService.isWindowsDesktop ? 10 : 16,
-              ),
-              decoration: BoxDecoration(
-                color: warm.canvas,
-                border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-              ),
-              child: Row(
-                children: [
+            CladeDetailHeader(
+              title: _isEditing ? l10n.editPersonaScreenTitle : l10n.createPersonaScreenTitle,
+              actions: [
+                if (_isEditing) ...[
                   CladeCircleButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: l10n.back,
-                    onTap: () => Navigator.of(context).pop(),
+                    icon: Icons.delete_outline_rounded,
+                    tooltip: l10n.deletePersonaTooltip,
+                    danger: true,
+                    onTap: _confirmDelete,
                   ),
-                  const SizedBox(width: 12),
-                  IgnorePointer(
-                    child: Text(
-                      _isEditing
-                          ? l10n.editPersonaScreenTitle
-                          : l10n.createPersonaScreenTitle,
-                      style: CladeFonts.serif(context, size: 19),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (_isEditing) ...[
-                    CladeCircleButton(
-                      icon: Icons.delete_outline_rounded,
-                      tooltip: l10n.deletePersonaTooltip,
-                      danger: true,
-                      onTap: _confirmDelete,
-                    ),
-                    const SizedBox(width: 10),
-                  ],
-                  FilledButton(
-                    onPressed: _save,
-                    child: Text(l10n.save),
-                  ),
-                  if (DesktopWindowService.isWindowsDesktop)
-                    const DesktopWindowControls(),
+                  const SizedBox(width: 10),
                 ],
-              ),
+                FilledButton(
+                  onPressed: _save,
+                  child: Text(l10n.save),
+                ),
+              ],
             ),
 
             // Body with subtle backdrop
@@ -759,10 +732,10 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                     ),
                                   ),
                                 if (_isEditing)
-                                  ListTile(
-                                    leading: const Icon(Icons.event_available_outlined),
-                                    title: Text(l10n.careTitle),
-                                    trailing: const Icon(Icons.chevron_right),
+                                  CladeSetRow(
+                                    leading: Icon(Icons.event_available_outlined, color: warm.primary, size: 18),
+                                    title: l10n.careTitle,
+                                    trailing: Icon(Icons.chevron_right_rounded, color: warm.muted, size: 18),
                                     onTap: () => Navigator.of(context).push(MaterialPageRoute(
                                       builder: (_) => CareScreen(personaId: widget.existing!.id),
                                     )),

@@ -127,16 +127,26 @@ class _ConversationPaneState extends State<ConversationPane> {
       context: context, title: l10n.chatFavorites, subtitle: persona.name, maxWidth: 580,
       bodyBuilder: (ctx) => ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 360),
-        child: rows.isEmpty ? Text(ctx.l10n.chatNoFavorites)
-            : ListView(shrinkWrap: true, children: [
-                for (final message in rows)
-                  ListTile(
-                    leading: Icon(message.pinned ? Icons.push_pin : Icons.star),
-                    title: Text(_messagePreview(message, ctx.l10n), overflow: TextOverflow.ellipsis),
-                    subtitle: Text(ctx.l10n.formatFriendlyTime(message.createdAt)),
+        child: rows.isEmpty
+            ? CladeEmptyState(icon: Icons.star_outline_rounded, title: ctx.l10n.chatNoFavorites)
+            : ListView.separated(
+                shrinkWrap: true,
+                itemCount: rows.length,
+                separatorBuilder: (_, _) => Divider(height: 1, color: ctx.warm.hairlineSoft),
+                itemBuilder: (_, index) {
+                  final message = rows[index];
+                  return CladeSetRow(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                    leading: Icon(message.pinned ? Icons.push_pin_rounded : Icons.star_rounded,
+                      size: 17, color: ctx.warm.primary),
+                    title: _messagePreview(message, ctx.l10n),
+                    titleMaxLines: 2,
+                    subtitle: ctx.l10n.formatFriendlyTime(message.createdAt),
+                    trailing: Icon(Icons.chevron_right_rounded, color: ctx.warm.muted, size: 17),
                     onTap: () => Navigator.pop(ctx, message.id),
-                  ),
-              ]),
+                  );
+                },
+              ),
       ),
       actionsBuilder: (ctx) => [
         TextButton(onPressed: () => Navigator.pop(ctx), child: Text(ctx.l10n.close)),

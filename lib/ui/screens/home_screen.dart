@@ -57,6 +57,48 @@ class _HomeScreenState extends State<HomeScreen> {
   DateTime? _lastBackPressedAt;
   bool _updateModalOpen = false;
 
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_handleSearchShortcut);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_handleSearchShortcut);
+    super.dispose();
+  }
+
+  // A route can hold focus itself after a text field loses focus. Handle
+  // workspace shortcuts before focused editors and only on the home route.
+  KeyEventResult _handleSearchShortcut(KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    if (event is! KeyDownEvent || keys.isAltPressed || keys.isShiftPressed ||
+        keys.isControlPressed == keys.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    // IMEs may report a process key instead of the letter on Windows.
+    final processKey = key == LogicalKeyboardKey.process ||
+        key == LogicalKeyboardKey.unidentified;
+    final currentChat = key == LogicalKeyboardKey.keyF ||
+        (processKey && event.physicalKey == PhysicalKeyboardKey.keyF);
+    final global = key == LogicalKeyboardKey.keyK ||
+        (processKey && event.physicalKey == PhysicalKeyboardKey.keyK);
+    if ((!currentChat && !global) ||
+        ModalRoute.isCurrentOf(context) != true ||
+        _scaffoldKey.currentState?.isDrawerOpen == true) {
+      return KeyEventResult.ignored;
+    }
+    final state = context.read<AppState>();
+    if (!state.initialized || (currentChat &&
+        (_activeTab != WorkspaceTab.chat || state.activePersona == null))) {
+      return KeyEventResult.ignored;
+    }
+    _openCommandPalette(state, currentChat: currentChat);
+    return KeyEventResult.handled;
+  }
+
   bool get _isAndroidMobile =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
@@ -285,7 +327,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 820;
-    final isCompactMast = width < 700;
+    final isCompactMast = !isWide;
 
     return PopScope(
       canPop: !_isAndroidMobile,
@@ -293,73 +335,59 @@ class _HomeScreenState extends State<HomeScreen> {
         if (didPop || !_isAndroidMobile) return;
         _handleMobileBackPress();
       },
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
-              _openCommandPalette(state),
-          const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
-              _openCommandPalette(state),
-          if (_activeTab == WorkspaceTab.chat && state.activePersona != null)
-            const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
-                _openCommandPalette(state, currentChat: true),
-          if (_activeTab == WorkspaceTab.chat && state.activePersona != null)
-            const SingleActivator(LogicalKeyboardKey.keyF, meta: true): () =>
-                _openCommandPalette(state, currentChat: true),
-        },
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
-            key: _scaffoldKey,
-            backgroundColor: warm.canvas,
-            drawer: (!isWide && _activeTab == WorkspaceTab.chat)
-                ? Drawer(
-                    width: 280,
-                    backgroundColor: warm.canvas,
-                    shape: Border(right: BorderSide(color: warm.hairline)),
-                    child: SafeArea(
-                      child: _sidebar(state, closeDrawerOnSelect: true),
-                    ),
-                  )
-                : null,
-            body: SafeArea(
-              child: Column(
-                children: [
-                  WorkspaceMasthead(
-                    isCompactMast: isCompactMast,
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          key: _scaffoldKey,
+          backgroundColor: warm.canvas,
+          drawer: (!isWide && _activeTab == WorkspaceTab.chat)
+              ? Drawer(
+                  width: 280,
+                  backgroundColor: warm.canvas,
+                  shape: Border(right: BorderSide(color: warm.hairline)),
+                  child: SafeArea(
+                    child: _sidebar(state, closeDrawerOnSelect: true),
+                  ),
+                )
+              : null,
+          body: SafeArea(
+            child: Column(
+              children: [
+                WorkspaceMasthead(
+                  isCompactMast: isCompactMast,
+                  activeTab: _activeTab,
+                  onSelectTab: _selectTab,
+                  onOpenChat: _openChatTab,
+                  onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+                  onSearch: () => _openCommandPalette(state),
+                  updateVersion: state.hasAvailableUpdate
+                      ? state.latestUpdate?.displayLatestVersion : null,
+                  onOpenUpdate: () => _openAvailableUpdateModal(state),
+                  needsProvider: state.providers.isEmpty,
+                  onToggleTheme: () => _toggleQuickTheme(state),
+                ),
+                Expanded(
+                  child: WorkspaceTabDeck(
                     activeTab: _activeTab,
-                    onSelectTab: _selectTab,
-                    onOpenChat: _openChatTab,
-                    onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-                    onSearch: () => _openCommandPalette(state),
-                    updateVersion: state.hasAvailableUpdate
-                        ? state.latestUpdate?.displayLatestVersion : null,
-                    onOpenUpdate: () => _openAvailableUpdateModal(state),
-                    needsProvider: state.providers.isEmpty,
-                    onToggleTheme: () => _toggleQuickTheme(state),
+                    tabBuilder: (context, tab) => switch (tab) {
+                      WorkspaceTab.chat =>
+                        _buildChatWorkspace(context, state, isWide: isWide),
+                      WorkspaceTab.friends =>
+                        FriendsGallery(
+                          state: state,
+                          onNewFriend: () => _openPersonaEditor(),
+                          onEdit: (p) => _openPersonaEditor(existing: p),
+                          onOpenChat: _openChatTab,
+                          onOpenMemory: () => _selectTab(WorkspaceTab.memory),
+                        ),
+                      WorkspaceTab.memory => const MemoryView(),
+                      WorkspaceTab.settings => const SettingsView(),
+                    },
                   ),
-                  Expanded(
-                    child: WorkspaceTabDeck(
-                      activeTab: _activeTab,
-                      tabBuilder: (context, tab) => switch (tab) {
-                        WorkspaceTab.chat =>
-                          _buildChatWorkspace(context, state, isWide: isWide),
-                        WorkspaceTab.friends =>
-                          FriendsGallery(
-                            state: state,
-                            onNewFriend: () => _openPersonaEditor(),
-                            onEdit: (p) => _openPersonaEditor(existing: p),
-                            onOpenChat: _openChatTab,
-                            onOpenMemory: () => _selectTab(WorkspaceTab.memory),
-                          ),
-                        WorkspaceTab.memory => const MemoryView(),
-                        WorkspaceTab.settings => const SettingsView(),
-                      },
-                    ),
-                  ),
-                  if (isCompactMast)
-                    WorkspaceBottomNav(activeTab: _activeTab, onSelectTab: _selectTab),
-                ],
-              ),
+                ),
+                if (isCompactMast)
+                  WorkspaceBottomNav(activeTab: _activeTab, onSelectTab: _selectTab),
+              ],
             ),
           ),
         ),

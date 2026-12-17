@@ -1,7 +1,7 @@
 part of 'app_l10n.dart';
 
 extension ProviderRoutingL10n on AppL10n {
-  String get apiRoutesTitle => _pick('模型能力与备用接口', '模型能力與備援介面', 'Model capabilities and routing');
+  String get apiRoutesTitle => _pick('接口路由与用量', '介面路由與用量', 'Endpoint routing and usage');
   String get apiRoutesIntro => _pick(
     '备用接口和独立图片识别默认关闭。下列选项、授权和统计仅保存在本机，不随聊天备份或同步。',
     '備援介面與獨立圖片辨識預設關閉。下列選項、授權與統計僅儲存在本機，不隨聊天備份或同步。',
@@ -51,30 +51,6 @@ extension ProviderRoutingL10n on AppL10n {
     '介面或模型已變更，請重新檢查後再授權或儲存。',
     'The endpoint or model changed. Review it again before approving or saving.',
   );
-  String get apiCapTitle => _pick('当前模型能力', '目前模型能力', 'Current model capabilities');
-  String get apiCapVision => _pick('视觉', '視覺', 'Vision');
-  String get apiCapReasoning => _pick('推理', '推理', 'Reasoning');
-  String get apiCapContext => _pick('上下文窗口', '上下文視窗', 'Context window');
-  String get apiCapMetadata => _pick('接口报告', '介面回報', 'Provider metadata');
-  String get apiCapInferred => _pick('推断', '推斷', 'Inferred');
-  String get apiCapManual => _pick('手动覆盖', '手動覆寫', 'Manual override');
-  String get apiCapUnknown => _pick('未知', '未知', 'Unknown');
-  String get apiCapYes => _pick('支持', '支援', 'Supported');
-  String get apiCapNo => _pick('不支持', '不支援', 'Not supported');
-  String get apiCapAuto => _pick('自动', '自動', 'Automatic');
-  String get apiCapDiscover => _pick('检测模型能力', '偵測模型能力', 'Discover model capabilities');
-  String apiCapDiscovered(int count) => _pick('已读取 $count 个模型的信息', '已讀取 $count 個模型的資訊', 'Read metadata for $count models');
-  String get apiCapDiscoveryError => _pick(
-    '无法读取模型信息。检查接口权限或手动覆盖。',
-    '無法讀取模型資訊。請檢查介面權限或手動覆寫。',
-    'Could not read model metadata. Check endpoint permissions or use manual overrides.',
-  );
-  String get apiCapContextHelp => _pick(
-    '留空使用自动识别。可填 1 至 2,000,000 Token。',
-    '留白使用自動辨識。可填 1 至 2,000,000 Token。',
-    'Leave blank for automatic detection. Enter 1 to 2,000,000 tokens.',
-  );
-  String get apiCapContextInvalid => _pick('请输入范围内的整数。', '請輸入範圍內的整數。', 'Enter a whole number in range.');
   String get apiUsageTitle => _pick('本机 API 用量与费用', '本機 API 用量與費用', 'Local API usage and costs');
   String get apiUsageReportedLabel => _pick('服务商上报', '服務商回報', 'Provider-reported');
   String get apiUsageEstimatedLabel => _pick('本地估算', '本機估算', 'Locally estimated');

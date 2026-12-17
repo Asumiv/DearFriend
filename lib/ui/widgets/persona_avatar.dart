@@ -113,7 +113,10 @@ class PersonaAvatar extends StatelessWidget {
         symbol,
         style: TextStyle(
           fontFamily: CladeFonts.serifFamily,
-          fontFamilyFallback: CladeFonts.serifFallback,
+          fontFamilyFallback: [
+            ...CladeFonts.serifFallback,
+            if (CladeFonts.isWindowsDesktop) 'Segoe UI Emoji',
+          ],
           fontSize: size * 0.46,
           height: 1.1,
           color: bg,

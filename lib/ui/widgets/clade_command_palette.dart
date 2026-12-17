@@ -527,25 +527,20 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                               ),
                             ),
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: warm.surfaceSoft,
-                              borderRadius:
-                                  BorderRadius.circular(CladeRadius.tag),
-                              border: Border.all(color: warm.hairline),
-                            ),
-                            child: Text(
-                              'ESC',
-                              style: CladeFonts.mono(
-                                context,
-                                size: 10.5,
-                                color: warm.mutedSoft,
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            style: TextButton.styleFrom(
+                              backgroundColor: warm.surfaceSoft,
+                              foregroundColor: warm.muted,
+                              side: BorderSide(color: warm.hairline),
+                              minimumSize: const Size(38, 26),
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(CladeRadius.tag),
                               ),
+                              textStyle: CladeFonts.mono(context, size: 10.5),
                             ),
+                            child: Text('ESC', semanticsLabel: context.l10n.close),
                           ),
                         ],
                       ),

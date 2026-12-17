@@ -1,3 +1,4 @@
+import 'package:dear_friend/app/app_l10n.dart';
 import 'package:dear_friend/app/app_state.dart';
 import 'package:dear_friend/app/theme.dart';
 import 'package:dear_friend/data/db/database_helper.dart';
@@ -104,6 +105,65 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('ESC'), findsOneWidget);
   }
+
+  testWidgets('drawer remains reachable up to the wide layout and search survives lost focus',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    late AppState state;
+    await tester.runAsync(() async {
+      await seed();
+      state = AppState(store: store, chatService: OpenAiChatService());
+      await state.initialize();
+    });
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+      value: state,
+      child: MaterialApp(theme: AppTheme.build(Brightness.light), home: const HomeScreen()),
+    ));
+    for (final width in [699.0, 700.0, 760.0, 819.0]) {
+      tester.view.physicalSize = Size(width, 780);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.menu_rounded));
+      await tester.pumpAndSettle();
+      expect(find.byType(Drawer), findsOneWidget);
+      await tester.tapAt(const Offset(500, 260));
+      await tester.pumpAndSettle();
+    }
+    tester.view.physicalSize = const Size(820, 780);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.menu_open_rounded), findsOneWidget);
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    // The web key map includes the IME Process key and a separate scan code.
+    await tester.sendKeyEvent(LogicalKeyboardKey.process,
+      platform: 'web', physicalKey: PhysicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('ESC'), findsOneWidget);
+    // A second shortcut inside the dialog must not stack another route.
+    await shortcut(tester, LogicalKeyboardKey.keyK);
+    await tester.tap(find.text('ESC'));
+    await tester.pumpAndSettle();
+    expect(find.text('ESC'), findsNothing);
+    await shortcut(tester, LogicalKeyboardKey.keyF);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('ESC'), findsNothing);
+
+    final l = AppL10n.zhHans;
+    await tester.tap(find.text(l.navMemory));
+    await tester.pump();
+    await tester.pump(CladeMotion.page);
+    expect(find.text(l.chunksCountTag(0)), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    state.dispose();
+    await tester.runAsync(db.close);
+  });
 
   testWidgets('Ctrl+F scopes results, Ctrl+K jumps across friends and opens memory',
       (tester) async {

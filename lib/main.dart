@@ -46,6 +46,8 @@ class DearFriendApp extends StatelessWidget {
         title: 'DearFriend',
         debugShowCheckedModeBanner: false,
         locale: language.locale,
+        supportedLocales: AppLanguage.values.map((language) => language.locale),
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         themeMode: themeMode,
         theme: AppTheme.build(Brightness.light),
         darkTheme: AppTheme.build(Brightness.dark),

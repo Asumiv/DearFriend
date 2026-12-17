@@ -14,6 +14,7 @@ class _ReviewBodyState extends State<_ReviewBody> {
   static const size = 12;
   @override
   Widget build(BuildContext context) {
+    final warm = context.warm;
     final plan = widget.plan, t = context.l10n, rows = plan.differences;
     final visible = conflictsOnly ? rows.where((v) => v.conflict).toList() : rows;
     void all(SyncSide side) => setState(() {
@@ -32,7 +33,8 @@ class _ReviewBodyState extends State<_ReviewBody> {
       children: [
         if (plan.changesEncryption)
           Text(t.encryptionChange(plan.encrypting), style: TextStyle(color: context.warm.warning)),
-        Text(t.reviewCount(rows.length, plan.conflicts, plan.revision)),
+        Text(t.reviewCount(rows.length, plan.conflicts, plan.revision),
+          style: TextStyle(color: warm.body, fontSize: 13)),
         const SizedBox(height: 8),
         if (plan.conflicts > 0)
           Wrap(
@@ -52,21 +54,29 @@ class _ReviewBodyState extends State<_ReviewBody> {
           ),
         if (rows.isEmpty) Text(t.syncUnchanged),
         for (final row in visible.skip(page * size).take(size))
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: CladeSetCard(
+              padding: const EdgeInsets.all(14),
+              children: [
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(
                     '${t.reviewType(row.key.$1)} · ${row.key.$2}',
-                    style: Theme.of(context).textTheme.labelMedium,
+                    style: CladeFonts.mono(context, size: 12, color: warm.muted),
                   ),
+                  const SizedBox(height: 8),
                   for (final (label, v) in [(t.localCopy, row.local), (t.cloudCopy, row.cloud)])
-                    Text('$label: ${describe(v)}', maxLines: 3, overflow: TextOverflow.ellipsis),
+                    Text('$label: ${describe(v)}', maxLines: 3, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: warm.body, fontSize: 13, height: 1.5)),
                   ExpansionTile(
                     key: ValueKey(row.key),
-                    title: Text(t.syncFields),
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 12),
+                    shape: const Border(),
+                    collapsedShape: const Border(),
+                    iconColor: warm.primary,
+                    collapsedIconColor: warm.muted,
+                    title: Text(t.syncFields, style: TextStyle(color: warm.primary, fontSize: 13)),
                     children: [
                       for (final (label, v) in [(t.localCopy, row.local), (t.cloudCopy, row.cloud)])
                         Align(
@@ -90,11 +100,12 @@ class _ReviewBodyState extends State<_ReviewBody> {
                       ],
                     )
                   else
-                    Text(t.keepSide(sideName(row.automatic!))),
-                ],
-              ),
+                    Text(t.keepSide(sideName(row.automatic!)), style: TextStyle(color: warm.teal, fontSize: 13)),
+                ]),
+              ],
             ),
           ),
+        const SizedBox(height: 14),
         if (visible.length > size)
           Row(
             mainAxisAlignment: MainAxisAlignment.center,

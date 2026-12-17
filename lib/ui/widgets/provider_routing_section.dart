@@ -60,21 +60,6 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
     }
   }
 
-  Future<void> _discover(AppState state, ApiProviderConfig source) async {
-    if (_busy || !_canApply(state, source)) return;
-    setState(() => _busy = true);
-    try {
-      final count = await state.discoverProviderCapabilities(source);
-      if (mounted && _canApply(state, source)) {
-        showCladeToast(context, context.l10n.apiCapDiscovered(count));
-      }
-    } catch (_) {
-      if (mounted) showCladeToast(context, context.l10n.apiCapDiscoveryError, isError: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   Future<void> _configure(
     AppState state,
     ApiProviderConfig source,
@@ -115,10 +100,12 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
             ],
             if (isFallback && destination != null)
               Material(
-                type: MaterialType.transparency,
+                color: ctx.warm.surfaceSoft,
+                borderRadius: BorderRadius.circular(CladeRadius.tile),
                 child: CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(l.apiRouteApproveImages),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  title: Text(l.apiRouteApproveImages,
+                    style: TextStyle(color: ctx.warm.body, fontSize: 13, height: 1.45)),
                   value: allowImages,
                   onChanged: (value) => setModal(() => allowImages = value == true),
                 ),
@@ -144,18 +131,6 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
     await _write(() => state.setProviderRoute(
       source, target, kind: kind, allowImages: isFallback && allowImages,
     ));
-  }
-
-  Future<void> _override(AppState state, ApiProviderConfig source) async {
-    final l = context.l10n;
-    final updated = await showCladeModal<ProviderModelOverride>(
-      context: context,
-      title: l.apiCapManual,
-      bodyBuilder: (_) => _CapabilityEditor(initial: state.providerCapability(source).override),
-    );
-    if (updated != null && _canApply(state, source)) {
-      await _write(() => state.setProviderModelOverride(source, updated));
-    }
   }
 
   Future<void> _editRates(AppState state, ApiProviderConfig source) async {
@@ -252,63 +227,30 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
     });
   }
 
-  Widget _modelPanel(AppState state, ApiProviderConfig source) {
+  Widget _sourcePicker(AppState state, ApiProviderConfig source) {
     final l = context.l10n;
-    return CladeSetCard(
+    return LayoutBuilder(
       key: const ValueKey('provider-model-panel'),
-      children: [
-        LayoutBuilder(builder: (context, constraints) {
-          final compact = constraints.maxWidth < 520;
-          final picker = _ProviderPicker(
-            label: compact ? l.apiRouteSource : null,
-            providers: state.providers,
-            selected: source.id,
-            onChanged: _busy ? null : (id) => setState(() => _selectedId = id),
-          );
-          if (compact) {
-            return Padding(padding: const EdgeInsets.all(16), child: picker);
-          }
-          return CladeSetRow(
-            leading: Icon(Icons.key_outlined, color: context.warm.primary, size: 19),
-            title: l.apiRouteSource,
-            trailing: SizedBox(
-              width: constraints.maxWidth * 0.54,
-              child: Semantics(label: l.apiRouteSource, child: picker),
-            ),
-          );
-        }),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(l.apiCapTitle, style: TextStyle(
-                color: context.warm.ink, fontSize: 14, fontWeight: FontWeight.w500,
-              )),
-              const SizedBox(height: 10),
-              _CapabilitiesBlock(value: state.providerCapability(source)),
-              const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 8,
-                  children: [
-                    TextButton(
-                      onPressed: _busy ? null : () => _discover(state, source),
-                      child: Text(l.apiCapDiscover),
-                    ),
-                    TextButton(
-                      onPressed: _busy ? null : () => _override(state, source),
-                      child: Text(l.apiCapManual),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 520;
+        final picker = _ProviderPicker(
+          label: compact ? l.apiRouteSource : null,
+          providers: state.providers,
+          selected: source.id,
+          onChanged: _busy ? null : (id) => setState(() => _selectedId = id),
+        );
+        if (compact) {
+          return Padding(padding: const EdgeInsets.all(16), child: picker);
+        }
+        return CladeSetRow(
+          leading: Icon(Icons.key_outlined, color: context.warm.primary, size: 19),
+          title: l.apiRouteSource,
+          trailing: SizedBox(
+            width: constraints.maxWidth * 0.54,
+            child: Semantics(label: l.apiRouteSource, child: picker),
           ),
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -321,11 +263,10 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (source != null) ...[
-          _modelPanel(state, source),
-          const SizedBox(height: 12),
           CladeSetCard(
             key: const ValueKey('provider-routes-panel'),
             children: [
+              _sourcePicker(state, source),
               _routeRow(state, source, ProviderRouteKind.fallback),
               _routeRow(state, source, ProviderRouteKind.vision),
               if (state.providers.length < 2)
@@ -396,208 +337,13 @@ class _EndpointDetails extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text('$label: ${provider.name} · ${provider.protocol.displayShortName} · ${provider.normalizedModelId}'),
-      SelectableText(provider.normalizedBaseUrl),
+      Text('$label · ${provider.name} · ${provider.protocol.displayShortName} · ${provider.normalizedModelId}',
+        style: TextStyle(color: context.warm.ink, fontWeight: FontWeight.w500, fontSize: 13)),
+      const SizedBox(height: 4),
+      SelectableText(provider.normalizedBaseUrl,
+        style: CladeFonts.mono(context, size: 12, color: context.warm.body)),
     ],
   );
-}
-
-class _CapabilitiesBlock extends StatelessWidget {
-  const _CapabilitiesBlock({required this.value});
-
-  final ProviderCapabilityView value;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    String support(bool? flag) => switch (flag) {
-      true => l.apiCapYes,
-      false => l.apiCapNo,
-      null => l.apiCapUnknown,
-    };
-    String? source(ProviderCapabilityOrigin origin) => switch (origin) {
-      ProviderCapabilityOrigin.metadata => l.apiCapMetadata,
-      ProviderCapabilityOrigin.inferred => l.apiCapInferred,
-      ProviderCapabilityOrigin.manual => l.apiCapManual,
-      ProviderCapabilityOrigin.unknown => null,
-    };
-    final window = value.contextTokens;
-    final formatter = NumberFormat.decimalPattern(l.language.locale.toLanguageTag());
-    final items = [
-      (l.apiCapVision, support(value.vision), source(value.visionSource), Icons.visibility_outlined),
-      (l.apiCapReasoning, support(value.reasoning), source(value.reasoningSource), Icons.psychology_outlined),
-      (
-        l.apiCapContext,
-        window == null ? l.apiCapUnknown : '${formatter.format(window)} Token',
-        source(value.contextSource),
-        Icons.segment_rounded,
-      ),
-    ];
-
-    return LayoutBuilder(builder: (context, constraints) {
-      final horizontal = constraints.maxWidth >= 475;
-      Widget tile((String, String, String?, IconData) item) => _CapabilityTile(
-        label: item.$1, value: item.$2, origin: item.$3, icon: item.$4, horizontal: horizontal,
-      );
-      if (horizontal) {
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (var i = 0; i < items.length; i++) ...[
-              if (i > 0) const SizedBox(width: 8),
-              Expanded(child: tile(items[i])),
-            ],
-          ],
-        );
-      }
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < items.length; i++) ...[
-            if (i > 0) const SizedBox(height: 6),
-            tile(items[i]),
-          ],
-        ],
-      );
-    });
-  }
-}
-
-class _CapabilityTile extends StatelessWidget {
-  const _CapabilityTile({
-    required this.label, required this.value, required this.origin,
-    required this.icon, required this.horizontal,
-  });
-
-  final String label;
-  final String value;
-  final String? origin;
-  final IconData icon;
-  final bool horizontal;
-
-  @override
-  Widget build(BuildContext context) {
-    final warm = context.warm;
-    final title = Row(
-      children: [
-        Icon(icon, size: 16, color: warm.muted),
-        const SizedBox(width: 6),
-        Expanded(child: Text(label, style: TextStyle(color: warm.muted, fontSize: 12))),
-      ],
-    );
-    final data = Column(
-      crossAxisAlignment: horizontal ? CrossAxisAlignment.start : CrossAxisAlignment.end,
-      children: [
-        Text(
-          value,
-          textAlign: horizontal ? TextAlign.start : TextAlign.end,
-          style: TextStyle(color: warm.ink, fontSize: 13.5, fontWeight: FontWeight.w500),
-        ),
-        if (origin != null)
-          Text(
-            origin!,
-            textAlign: horizontal ? TextAlign.start : TextAlign.end,
-            style: TextStyle(color: warm.muted, fontSize: 11.5),
-          ),
-      ],
-    );
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: warm.surfaceSoft,
-        borderRadius: BorderRadius.circular(CladeRadius.control),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-        child: horizontal
-            ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                title, const SizedBox(height: 5), data,
-              ])
-            : Row(children: [Expanded(child: title), const SizedBox(width: 8), Flexible(child: data)]),
-      ),
-    );
-  }
-}
-
-class _CapabilityEditor extends StatefulWidget {
-  const _CapabilityEditor({required this.initial});
-
-  final ProviderModelOverride initial;
-
-  @override
-  State<_CapabilityEditor> createState() => _CapabilityEditorState();
-}
-
-class _CapabilityEditorState extends State<_CapabilityEditor> {
-  final _form = GlobalKey<FormState>();
-  late String _vision = _choice(widget.initial.vision);
-  late String _reasoning = _choice(widget.initial.reasoning);
-  late final TextEditingController _context = TextEditingController(
-    text: widget.initial.contextTokens?.toString() ?? '',
-  );
-
-  String _choice(bool? value) => value == null ? 'auto' : value ? 'yes' : 'no';
-  bool? _value(String choice) => choice == 'auto' ? null : choice == 'yes';
-
-  @override
-  void dispose() {
-    _context.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    Widget field(String label, String value, ValueChanged<String> changed) =>
-        DropdownButtonFormField<String>(
-          decoration: InputDecoration(labelText: label),
-          initialValue: value,
-          isExpanded: true,
-          items: [
-            DropdownMenuItem(value: 'auto', child: Text(l.apiCapAuto)),
-            DropdownMenuItem(value: 'yes', child: Text(l.apiCapYes)),
-            DropdownMenuItem(value: 'no', child: Text(l.apiCapNo)),
-          ],
-          onChanged: (next) { if (next != null) changed(next); },
-        );
-    return Form(
-      key: _form,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          field(l.apiCapVision, _vision, (v) => _vision = v),
-          const SizedBox(height: 10),
-          field(l.apiCapReasoning, _reasoning, (v) => _reasoning = v),
-          const SizedBox(height: 10),
-          TextFormField(
-            controller: _context,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(labelText: l.apiCapContext, helperText: l.apiCapContextHelp, helperMaxLines: 2),
-            validator: (raw) {
-              final text = (raw ?? '').trim();
-              if (text.isEmpty) return null;
-              final n = int.tryParse(text);
-              return n == null || n < 1 || n > 2000000 ? l.apiCapContextInvalid : null;
-            },
-          ),
-          const SizedBox(height: 14),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              onPressed: () {
-                if (_form.currentState!.validate()) {
-                  Navigator.pop(context, ProviderModelOverride(
-                    vision: _value(_vision), reasoning: _value(_reasoning),
-                    contextTokens: int.tryParse(_context.text.trim()),
-                  ));
-                }
-              },
-              child: Text(l.save),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class _PriceEditor extends StatefulWidget {

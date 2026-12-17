@@ -436,6 +436,45 @@ class AppTheme {
         ),
         waitDuration: const Duration(milliseconds: 350),
       ),
+      chipTheme: ChipThemeData(
+        backgroundColor: palette.surfaceSoft,
+        selectedColor: palette.primaryWash,
+        checkmarkColor: palette.primary,
+        side: BorderSide(color: palette.hairline),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(CladeRadius.pill),
+        ),
+        labelStyle: TextStyle(color: palette.ink, fontSize: 12.5),
+      ),
+      checkboxTheme: CheckboxThemeData(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(CladeRadius.control / 2)),
+        checkColor: WidgetStatePropertyAll(palette.onPrimary),
+        fillColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.selected) ? palette.primary : palette.inputBg),
+      ),
+      datePickerTheme: DatePickerThemeData(
+        backgroundColor: palette.canvas,
+        headerBackgroundColor: palette.surfaceSoft,
+        headerForegroundColor: palette.ink,
+        rangePickerBackgroundColor: palette.canvas,
+        rangePickerHeaderBackgroundColor: palette.surfaceSoft,
+        rangePickerHeaderForegroundColor: palette.ink,
+        rangeSelectionBackgroundColor: palette.primaryWash,
+        dividerColor: palette.hairlineSoft,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(CladeRadius.modal),
+          side: BorderSide(color: palette.hairline),
+        ),
+      ),
+      timePickerTheme: TimePickerThemeData(
+        backgroundColor: palette.canvas,
+        dialBackgroundColor: palette.surfaceSoft,
+        dialHandColor: palette.primary,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(CladeRadius.modal),
+          side: BorderSide(color: palette.hairline),
+        ),
+      ),
       popupMenuTheme: PopupMenuThemeData(
         color: palette.canvas,
         surfaceTintColor: Colors.transparent,

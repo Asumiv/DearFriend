@@ -99,9 +99,11 @@ void main() {
     expect(modelPanel, findsOneWidget);
     expect(routesPanel, findsOneWidget);
     expect(usagePanel, findsOneWidget);
-    expect(tester.widget<Text>(find.text('Model capabilities and routing')).style?.fontSize, 20);
-    expect(inRoutingSection(find.text('Unknown')), findsNWidgets(3));
-    expect(inRoutingSection(find.textContaining('Unknown · Unknown')), findsNothing);
+    expect(tester.widget<Text>(find.text('Endpoint routing and usage')).style?.fontSize, 20);
+    expect(find.descendant(of: routesPanel, matching: modelPanel), findsOneWidget);
+    expect(inRoutingSection(find.text('Current model capabilities')), findsNothing);
+    expect(inRoutingSection(find.text('Discover model capabilities')), findsNothing);
+    expect(inRoutingSection(find.text('Manual override')), findsNothing);
     expect(tester.getCenter(configure).dx, greaterThan(tester.getCenter(routeTitle).dx));
     expect(inRoutingSection(find.text('Provider-reported')), findsOneWidget);
     expect(inRoutingSection(find.text('Locally estimated')), findsOneWidget);

@@ -8,9 +8,9 @@ import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/context_summary_chunk.dart';
 import '../../data/models/memory_item.dart';
-import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
 import '../widgets/clade_backdrop.dart';
+import '../widgets/clade_detail_page.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/persona_avatar.dart';
 
@@ -28,37 +28,8 @@ class MemoryScreen extends StatelessWidget {
       body: SafeArea(
         child: Column(
           children: [
-            DesktopWindowDragBar(
-              height: 52,
-              padding: EdgeInsets.only(
-                left: DesktopWindowService.isMacOSDesktop ? 76 : 16,
-                right: DesktopWindowService.isWindowsDesktop ? 10 : 16,
-              ),
-              decoration: BoxDecoration(
-                color: warm.canvas,
-                border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-              ),
-              child: Row(
-                children: [
-                  CladeCircleButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: l10n.back,
-                    onTap: () => Navigator.of(context).pop(),
-                  ),
-                  const SizedBox(width: 12),
-                  IgnorePointer(
-                    child: Text(
-                      persona != null
-                          ? l10n.memoryScreenTitle(persona.name)
-                          : l10n.paletteMemoryTitle,
-                      style: CladeFonts.serif(context, size: 19),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (DesktopWindowService.isWindowsDesktop)
-                    const DesktopWindowControls(),
-                ],
-              ),
+            CladeDetailHeader(
+              title: persona == null ? l10n.paletteMemoryTitle : l10n.memoryScreenTitle(persona.name),
             ),
             const Expanded(child: MemoryView(showPersonaSwitcher: false)),
           ],
@@ -771,14 +742,17 @@ class _MemoryViewState extends State<MemoryView> {
                   Text(l10n.memoryPendingReviews(pending.length),
                       style: CladeFonts.serif(context, size: 18)),
                   const SizedBox(height: 8),
-                  for (final memory in pending)
-                    ListTile(
-                      title: Text(memory.content, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      trailing: TextButton(
-                        onPressed: () => _reviewConflict(memory),
-                        child: Text(l10n.memoryReviewConflict),
+                  CladeSetCard(children: [
+                    for (final memory in pending)
+                      CladeSetRow(
+                        title: memory.content,
+                        titleMaxLines: 2,
+                        trailing: TextButton(
+                          onPressed: () => _reviewConflict(memory),
+                          child: Text(l10n.memoryReviewConflict),
+                        ),
                       ),
-                    ),
+                  ]),
                   const SizedBox(height: 18),
                 ],
 
@@ -984,7 +958,9 @@ class _MemoryViewState extends State<MemoryView> {
     final warm = context.warm;
     final l10n = context.l10n;
     final chunks = state.contextSummaries;
-    final usage = state.activeContextUsage;
+    // Rolling summaries and raw chat are not part of these stored chunks.
+    final tokens = chunks.fold<int>(0, (sum, chunk) => sum +
+        (chunk.estimatedTokens > 0 ? chunk.estimatedTokens : TokenEstimator.estimateText(chunk.summary)));
     final rangeFmt = _rangeFmt;
 
     return Container(
@@ -1003,23 +979,23 @@ class _MemoryViewState extends State<MemoryView> {
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Icon(
                     Icons.compress_rounded,
                     size: 17,
                     color: warm.primary,
                   ),
-                  const SizedBox(width: 8),
                   Text(
                     l10n.compressedHistoryTitle,
                     style: CladeFonts.serif(context, size: 17),
                   ),
-                  const SizedBox(width: 8),
                   CladeMonoTag(
-                    label: usage != null
-                        ? '${l10n.chunksCountTag(chunks.length)} · ${TokenEstimator.formatCompact(usage.estimatedTokens)} tok'
+                    label: chunks.isNotEmpty
+                        ? '${l10n.chunksCountTag(chunks.length)} · ${TokenEstimator.formatCompact(tokens)} tok'
                         : l10n.chunksCountTag(chunks.length),
                     highlight: chunks.isNotEmpty,
                   ),
@@ -1304,22 +1280,19 @@ class _MemoryEditorModalBodyState extends State<_MemoryEditorModalBody> {
           }).toList(),
         ),
         const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(child: Text(t.memoryImportanceField)),
-            DropdownButton<MemoryImportance>(
-              value: _importance,
-              items: MemoryImportance.values.map((value) => DropdownMenuItem(
-                value: value, child: Text(t.memoryImportanceLabel(value)),
-              )).toList(),
-              onChanged: (value) {
-                if (value == null) return;
-                setState(() => _importance = value);
-                widget.onImportanceChanged(value);
-              },
-            ),
-          ],
+        DropdownButtonFormField<MemoryImportance>(
+          initialValue: _importance,
+          decoration: InputDecoration(labelText: t.memoryImportanceField),
+          items: MemoryImportance.values.map((value) => DropdownMenuItem(
+            value: value, child: Text(t.memoryImportanceLabel(value)),
+          )).toList(),
+          onChanged: (value) {
+            if (value == null) return;
+            setState(() => _importance = value);
+            widget.onImportanceChanged(value);
+          },
         ),
+        const SizedBox(height: 16),
         if (_importance == MemoryImportance.temporary)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),

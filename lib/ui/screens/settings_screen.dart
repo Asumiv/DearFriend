@@ -17,6 +17,7 @@ import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
 import '../widgets/about_section.dart';
 import '../widgets/clade_backdrop.dart';
+import '../widgets/clade_detail_page.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/cloud_sync_section.dart';
 import '../widgets/im_channel_widgets.dart';
@@ -35,35 +36,8 @@ class SettingsScreen extends StatelessWidget {
       body: SafeArea(
         child: Column(
           children: [
-            DesktopWindowDragBar(
-              height: 52,
-              padding: EdgeInsets.only(
-                left: DesktopWindowService.isMacOSDesktop ? 76 : 16,
-                right: DesktopWindowService.isWindowsDesktop ? 10 : 16,
-              ),
-              decoration: BoxDecoration(
-                color: warm.canvas,
-                border: Border(bottom: BorderSide(color: warm.hairlineSoft)),
-              ),
-              child: Row(
-                children: [
-                  CladeCircleButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: l10n.back,
-                    onTap: () => Navigator.of(context).pop(),
-                  ),
-                  const SizedBox(width: 12),
-                  IgnorePointer(
-                    child: Text(
-                      l10n.paletteSettingsTitle,
-                      style: CladeFonts.serif(context, size: 19),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (DesktopWindowService.isWindowsDesktop)
-                    const DesktopWindowControls(),
-                ],
-              ),
+            CladeDetailHeader(
+              title: l10n.paletteSettingsTitle,
             ),
             const Expanded(child: SettingsView()),
           ],
@@ -955,7 +929,7 @@ class _SettingsViewState extends State<SettingsView> {
                                   runSpacing: 10,
                                   crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    _HourDropdown(
+                                    CladeHourDropdown(
                                       label: l10n.quietHoursStartLabel,
                                       value: state.quietHoursStart,
                                       onChanged: (h) =>
@@ -971,7 +945,7 @@ class _SettingsViewState extends State<SettingsView> {
                                         color: warm.mutedSoft,
                                       ),
                                     ),
-                                    _HourDropdown(
+                                    CladeHourDropdown(
                                       label: l10n.quietHoursEndLabel,
                                       value: state.quietHoursEnd,
                                       onChanged: (h) =>
@@ -1305,82 +1279,6 @@ class _LabeledSettingBlock extends StatelessWidget {
           child,
         ],
       ),
-    );
-  }
-}
-
-class _HourDropdown extends StatelessWidget {
-  const _HourDropdown({
-    required this.label,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final String label;
-  final int value;
-  final ValueChanged<int> onChanged;
-
-  static String _formatHour(int h) => '${h.toString().padLeft(2, '0')}:00';
-
-  @override
-  Widget build(BuildContext context) {
-    final warm = context.warm;
-    final clamped = value.clamp(0, 23);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            color: warm.muted,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        const SizedBox(width: 8),
-        PopupMenuButton<int>(
-          initialValue: clamped,
-          onSelected: onChanged,
-          itemBuilder: (_) => [
-            for (var h = 0; h < 24; h++)
-              PopupMenuItem<int>(
-                value: h,
-                child: Text(
-                  _formatHour(h),
-                  style: CladeFonts.mono(
-                    context,
-                    size: 12.5,
-                    color: h == clamped ? warm.primary : warm.ink,
-                    weight: h == clamped ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                ),
-              ),
-          ],
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: warm.inputBg,
-              borderRadius: BorderRadius.circular(CladeRadius.control),
-              border: Border.all(color: warm.hairline),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  _formatHour(clamped),
-                  style: CladeFonts.mono(context, size: 12.5, color: warm.ink),
-                ),
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: 16,
-                  color: warm.muted,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

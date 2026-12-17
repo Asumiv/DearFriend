@@ -292,14 +292,29 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
 
   void _openTimeline() {
     final t = context.l10n, log = context.read<AppState>().cloudSyncTimeline;
-    showCladeModal<void>(context:context,title:t.timelineTitle,subtitle:t.timelineNote,bodyBuilder:(ctx) =>
-      Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        if(log.isEmpty) Text(t.timelineEmpty),
-        for(final e in log) ListTile(leading:Icon(e.diagnostic == null ? Icons.check_circle_outline : Icons.info_outline),
-          title:Text('${t.reviewOp(e.operation)} · v${e.revision}'),
-          subtitle:Text([DateFormat('yyyy-MM-dd HH:mm').format(e.at),e.backend == CloudSyncBackend.oneDrive ? 'OneDrive' : 'WebDAV',
-            if(e.diagnostic != null) t.reviewIssue(e.diagnostic!)].join(' · '))),
-      ]));
+    showCladeModal<void>(
+      context: context,
+      title: t.timelineTitle,
+      subtitle: t.timelineNote,
+      bodyBuilder: (ctx) => log.isEmpty
+          ? CladeEmptyState(icon: Icons.history_rounded, title: t.timelineEmpty)
+          : CladeSetCard(children: [
+              for (final e in log)
+                CladeSetRow(
+                  leading: Icon(
+                    e.diagnostic == null ? Icons.check_circle_outline : Icons.info_outline,
+                    color: e.diagnostic == null ? ctx.warm.teal : ctx.warm.warning,
+                    size: 18,
+                  ),
+                  title: '${t.reviewOp(e.operation)} · v${e.revision}',
+                  subtitle: [
+                    DateFormat('yyyy-MM-dd HH:mm').format(e.at),
+                    e.backend == CloudSyncBackend.oneDrive ? 'OneDrive' : 'WebDAV',
+                    if (e.diagnostic != null) t.reviewIssue(e.diagnostic!),
+                  ].join(' · '),
+                ),
+            ]),
+    );
   }
 
   Future<void> _openHistoryModal() async {
