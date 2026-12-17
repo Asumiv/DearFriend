@@ -264,7 +264,7 @@ void main() {
   });
 
   testWidgets(
-    'mobile Return stays multiline and only the explicit send button arms dispatch',
+    'mobile Return stays multiline and the send button dispatches immediately',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       final sent = <String>[];
@@ -293,23 +293,25 @@ void main() {
         tester.widget<TextField>(field).textInputAction,
         TextInputAction.newline,
       );
-      await tester.enterText(field, 'a\\nb');
+      await tester.enterText(field, 'a\nb');
       await tester.testTextInput.receiveAction(TextInputAction.newline);
       await tester.pump();
-      expect(find.text('Undo send'), findsNothing);
       expect(sent, isEmpty);
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
-      await tester.pump(const Duration(seconds: 3));
-      expect(sent, ['a\\nb']);
+      final send = find.byIcon(Icons.arrow_upward_rounded);
+      await tester.tap(send);
+      expect(sent, ['a\nb']);
+      await tester.pump();
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
       debugDefaultTargetPlatformOverride = null;
     },
   );
 
   testWidgets(
-    'desktop shortcut, composing IME, undo and backgrounding never dispatch early',
+    'desktop shortcut sends immediately except during IME composition or in background',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       var calls = 0;
+      final localCommit = Completer<void>();
       await tester.pumpWidget(
         AppL10nScope(
           l10n: AppL10n.en,
@@ -322,6 +324,7 @@ void main() {
                 ctrlEnterToSend: true,
                 onDispatch: (_, _, _, accept) async {
                   calls++;
+                  await localCommit.future;
                   accept();
                 },
                 onStop: () {},
@@ -333,7 +336,7 @@ void main() {
       final field = find.byType(TextField);
       await tester.enterText(field, 'draft');
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      expect(find.text('Undo send'), findsNothing);
+      expect(calls, 0);
       tester.testTextInput.updateEditingValue(
         const TextEditingValue(
           text: 'かな',
@@ -350,26 +353,26 @@ void main() {
       }
 
       await chord();
-      expect(find.text('Undo send'), findsNothing);
+      expect(calls, 0);
       await tester.enterText(field, 'confirmed');
-      await chord();
-      expect(find.text('Undo send'), findsOneWidget);
-      await tester.tap(find.text('Undo send'));
-      await tester.pump(const Duration(seconds: 4));
+      final send = find.byIcon(Icons.arrow_upward_rounded);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.tap(send);
       expect(calls, 0);
       expect(tester.widget<TextField>(field).controller!.text, 'confirmed');
-      await chord();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      await tester.pump(const Duration(seconds: 4));
-      expect(calls, 0);
+
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.tap(field);
       await tester.pump();
       await chord();
-      expect(find.text('Undo send'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 3));
       expect(calls, 1);
-      expect(find.text('Undo send'), findsNothing);
+      await tester.tap(send);
+      await chord();
+      expect(calls, 1);
+      expect(tester.widget<TextField>(field).controller!.text, 'confirmed');
+      localCommit.complete();
+      await tester.pump();
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
       debugDefaultTargetPlatformOverride = null;
     },
   );
@@ -402,6 +405,17 @@ void main() {
         );
         await state.initialize();
         await state.setAutoMemorySettings(enabled: false, interval: 10);
+        if (state.providers.isEmpty) {
+          await state.saveProvider(
+            const ApiProviderConfig(
+              id: 'mock',
+              name: 'mock',
+              baseUrl: 'https://mock.example/v1',
+              apiKey: 'example',
+              model: 'mock',
+            ),
+          );
+        }
       }
 
       Future<void> mount() async {
@@ -453,15 +467,17 @@ void main() {
       expect(state.activeDraft.images, hasLength(1));
       expect(find.text('Draft'), findsWidgets);
 
-      // A hidden chat stays mounted. Its grace timer must still read the live
-      // active tab instead of trusting the cached widget built while visible.
+      // A cached composer must still consult the live tab before dispatching,
+      // even if an input event retained its old callback.
+      final send = find.byIcon(Icons.arrow_upward_rounded).last;
+      final staleTap = tester.widgetList<GestureDetector>(
+        find.ancestor(of: send, matching: find.byType(GestureDetector)),
+      ).singleWhere((widget) => widget.child is TweenAnimationBuilder<double>).onTap!;
       final countBeforeLeaving = state.messages.length;
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded).last);
-      await tester.pump();
-      expect(find.text('Undo send'), findsOneWidget);
       await tester.tap(find.text(AppL10n.en.navFriends).first);
       await tester.pump();
-      await tester.pump(const Duration(seconds: 4));
+      staleTap();
+      await tester.pump(const Duration(milliseconds: 350));
       expect(state.messages, hasLength(countBeforeLeaving));
       expect(requests, 0);
       await tester.tap(find.text(AppL10n.en.navChat).first);
@@ -470,12 +486,9 @@ void main() {
       expect(tester.widget<TextField>(field).controller!.text, 'only for A');
       expect(state.activeDraft.images.single.bytes, png);
 
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded).last);
-      await tester.pump();
-      expect(find.text('Undo send'), findsOneWidget);
       await tester.tap(find.text(b.name).first);
       await spinUntil(() => state.draftReady(b.id));
-      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
       expect(requests, 0);
       expect(tester.widget<TextField>(field).controller!.text, '');
       expect(state.activeDraft.images, isEmpty);
@@ -502,10 +515,15 @@ void main() {
         (await tester.runAsync(() => store.drafts.read(b.id)))!.text,
         'only for B',
       );
-      // Traverse the normal Home button -> grace -> local acceptance -> error retry path.
+      // The normal Home send reaches the provider in less than 3 seconds of
+      // fake time; spinUntil advances at most 2.4 seconds.
       await tester.tap(find.byIcon(Icons.arrow_upward_rounded).last);
-      await tester.pump(const Duration(seconds: 3));
-      await spinUntil(() => state.messages.last.isError);
+      expect(find.text('Sending in 3 seconds'), findsNothing);
+      await spinUntil(() => state.messages.lastOrNull?.isError ?? false);
+      expect(requests, 1);
+      final userTurn = state.messages.singleWhere((m) => m.role == MessageRole.user);
+      expect(userTurn.content, 'only for A');
+      expect(userTurn.imagePaths, hasLength(1));
       expect(find.text('Retry last reply'), findsOneWidget);
       await tester.tap(find.text('Retry last reply'));
       final before = state.messages.last.id;
@@ -516,6 +534,7 @@ void main() {
         state.messages.where((m) => m.role == MessageRole.user),
         hasLength(1),
       );
+      expect(requests, 2);
       expect(state.hasDraft(a.id), false);
       expect(state.hasDraft(b.id), true);
       await tester.pumpWidget(const SizedBox());

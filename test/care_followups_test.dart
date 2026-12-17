@@ -381,7 +381,7 @@ void main() {
     await tester.enterText(find.byType(EditableText).last, message);
     await tester.pump();
     await tester.tap(find.byIcon(Icons.arrow_upward_rounded).last);
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
     final review = find.text(l.careReview);
     await waitFor(review);
     await tester.tap(review);

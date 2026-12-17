@@ -236,8 +236,6 @@ class AppL10n {
       );
   String get draftBadge => _pick('草稿', '草稿', 'Draft');
   String get draftSaveFailed => _pick('草稿未能保存到设备，请勿关闭应用。', '草稿未能儲存到裝置，請勿關閉應用程式。', 'Could not save this draft on the device. Keep the app open.');
-  String get undoPendingSend => _pick('撤销发送', '復原傳送', 'Undo send');
-  String get pendingSendHint => _pick('3 秒后发送', '3 秒後傳送', 'Sending in 3 seconds');
   String get switchSendShortcut => _pick('切换发送快捷键', '切換傳送快速鍵', 'Change send shortcut');
   String get ctrlEnterHint => _pick('Ctrl+Enter 发送 · Enter 换行', 'Ctrl+Enter 發送 · Enter 換行', 'Ctrl+Enter to send · Enter for newline');
   String get retryLastReply => _pick('重试上次回复', '重試上次回覆', 'Retry last reply');

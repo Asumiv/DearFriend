@@ -21,7 +21,6 @@ class ChatComposer extends StatefulWidget {
     this.draft = const ChatDraft(),
     this.onDraftChanged,
     this.canDispatch,
-    this.navigationRevision = 0,
     this.readDraftRevision,
     this.commitInProgress = false,
     this.ctrlEnterToSend = false,
@@ -36,14 +35,12 @@ class ChatComposer extends StatefulWidget {
 
   final String personaName;
   final bool isGenerating;
-  /// Call accept only after the local user turn has been committed. Nothing has
-  /// reached a provider or IM merely because the Undo button was displayed.
+  /// Call accept only after the local user turn has been committed.
   final Future<void> Function(String, List<PendingChatImage>, int?, VoidCallback) onDispatch;
   final int Function()? readDraftRevision;
   final ChatDraft draft;
   final Future<void> Function(ChatDraft draft, bool imagesChanged)? onDraftChanged;
   final bool Function()? canDispatch;
-  final int navigationRevision;
   final bool commitInProgress;
   final bool ctrlEnterToSend;
   final VoidCallback? onToggleShortcut;
@@ -58,19 +55,16 @@ class ChatComposer extends StatefulWidget {
   State<ChatComposer> createState() => _ChatComposerState();
 }
 
-class _ChatComposerState extends State<ChatComposer> with WidgetsBindingObserver {
+class _ChatComposerState extends State<ChatComposer> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
   final List<PendingChatImage> _pendingImages = [];
   bool _hasText = false;
   bool _focused = false;
-  Timer? _pending;
-  int? _armedRevision;
   bool _dispatching = false;
   bool _restoring = false;
   bool _draftWriteWarning = false;
-  bool get _locked => _pending != null || _dispatching || widget.commitInProgress;
-  static const _grace = Duration(seconds: 3);
+  bool get _locked => _dispatching || widget.commitInProgress;
 
   void _persist({bool imagesChanged = false}) {
     if (_restoring) return;
@@ -100,22 +94,7 @@ class _ChatComposerState extends State<ChatComposer> with WidgetsBindingObserver
   @override
   void didUpdateWidget(ChatComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.navigationRevision != oldWidget.navigationRevision ||
-        !(widget.canDispatch?.call() ?? true)) {
-      _cancel();
-    }
     if (!identical(oldWidget.draft, widget.draft)) _restore(widget.draft);
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) _cancel();
-  }
-
-  void _cancel() {
-    if (_pending == null) return;
-    _pending!.cancel();
-    setState(() => _pending = null);
   }
 
   bool get _canSend => _hasText || _pendingImages.isNotEmpty;
@@ -128,7 +107,6 @@ class _ChatComposerState extends State<ChatComposer> with WidgetsBindingObserver
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _restore(widget.draft);
     var lastText = _controller.text;
     _controller.addListener(() {
@@ -153,28 +131,24 @@ class _ChatComposerState extends State<ChatComposer> with WidgetsBindingObserver
 
   @override
   void dispose() {
-    _pending?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
-  void _submit() {
-    if (_locked || !_canSend || widget.isGenerating || !(widget.canDispatch?.call() ?? true)) return;
-    _armedRevision = widget.readDraftRevision?.call();
-    setState(() => _pending = Timer(_grace, _dispatch));
-  }
+  Future<void> _submit() async {
+    if (!mounted || _locked || !_canSend || widget.isGenerating) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+        !(widget.canDispatch?.call() ?? true) ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return;
+    }
 
-  Future<void> _dispatch() async {
-    if (!mounted || _pending == null) return;
-    final allowed = (widget.canDispatch?.call() ?? true) && !widget.isGenerating &&
-        (ModalRoute.of(context)?.isCurrent ?? true);
-    _pending!.cancel();
-    setState(() { _pending = null; _dispatching = allowed; });
-    if (!allowed) return;
     final text = _controller.text.trim();
     final images = List<PendingChatImage>.of(_pendingImages);
+    final revision = widget.readDraftRevision?.call();
+    setState(() => _dispatching = true);
     var accepted = false;
     void accept() {
       accepted = true;
@@ -182,7 +156,7 @@ class _ChatComposerState extends State<ChatComposer> with WidgetsBindingObserver
       setState(() { _restore(const ChatDraft()); _dispatching = false; });
     }
     try {
-      await widget.onDispatch(text, images, _armedRevision, accept);
+      await widget.onDispatch(text, images, revision, accept);
     } catch (_) {
       if (mounted && !accepted) {
         showCladeToast(context, context.l10n.sendFailedLocal, isError: true);
@@ -383,11 +357,6 @@ class _ChatComposerState extends State<ChatComposer> with WidgetsBindingObserver
                     icon: const Icon(Icons.refresh, size: 15),
                     label: Text(l10n.retryLastReply), onPressed: _locked ? null : widget.onRetry,
                   )),
-                if (_pending != null)
-                  Row(children: [
-                    Expanded(child: Text(l10n.pendingSendHint)),
-                    TextButton.icon(onPressed: _cancel, icon: const Icon(Icons.undo, size: 16), label: Text(l10n.undoPendingSend)),
-                  ]),
                 AnimatedSize(
                   duration: CladeMotion.fast,
                   curve: CladeMotion.editorial,
@@ -430,7 +399,7 @@ class _ChatComposerState extends State<ChatComposer> with WidgetsBindingObserver
                           kb.isControlPressed != widget.ctrlEnterToSend) {
                         return KeyEventResult.ignored;
                       }
-                      _submit();
+                      unawaited(_submit());
                       return KeyEventResult.handled;
                     }
                     final isPasteShortcut = widget.allowImages &&

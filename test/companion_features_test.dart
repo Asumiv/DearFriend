@@ -1060,12 +1060,10 @@ void main() {
       // Press Enter to submit image-only message.
       await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(sentText, isNull);
-      await tester.pump(const Duration(seconds: 3));
-      debugDefaultTargetPlatformOverride = null;
-
+      // The shortcut hands the image to dispatch without advancing a timer.
       expect(sentText, '');
+      await tester.pump();
+      debugDefaultTargetPlatformOverride = null;
       expect(sentImages.length, 1);
       expect(sentImages.single.fileName, 'pasted.png');
     });

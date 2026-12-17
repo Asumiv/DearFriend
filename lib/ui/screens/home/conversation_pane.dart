@@ -541,7 +541,6 @@ class _ConversationPaneState extends State<ConversationPane> {
           draft: state.activeDraft,
           commitInProgress: !state.draftReady(persona.id) ||
               state.committingDraft(persona.id),
-          navigationRevision: state.navigationRevision,
           readDraftRevision: () => state.draftRevision,
           canDispatch: () => widget.isChatActive() &&
               state.draftReady(persona.id) &&
