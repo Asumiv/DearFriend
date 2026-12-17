@@ -1,3 +1,4 @@
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -108,8 +109,10 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
                 allowImages = false;
               }),
             ),
-            if (destination case final target?)
+            if (destination case final target?) ...[
+              const SizedBox(height: 8),
               _EndpointDetails(label: l.apiRouteDestination, provider: target),
+            ],
             if (isFallback && destination != null)
               Material(
                 type: MaterialType.transparency,
@@ -174,68 +177,121 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
     ProviderRouteKind kind,
   ) {
     final l = context.l10n;
+    final warm = context.warm;
     final route = state.providerRoute(source, kind);
     final destination = state.providers.where((p) => p.id == route?.destinationId).firstOrNull;
     final isFallback = kind == ProviderRouteKind.fallback;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(isFallback ? l.apiRouteFallback : l.apiRouteVision,
-            style: const TextStyle(fontWeight: FontWeight.w600)),
-        if (destination == null) Text(l.apiRouteOff),
-        if (destination != null)
-          _EndpointDetails(label: l.apiRouteDestination, provider: destination),
-        if (isFallback && route != null)
-          Text(route.allowImages ? l.apiRouteImagesAllowed : l.apiRouteImagesNotAllowed),
-        Wrap(
-          spacing: 8,
-          children: [
-            OutlinedButton(
-              onPressed: _busy || state.providers.length < 2 ? null : () => _configure(state, source, kind),
-              child: Text(l.apiRouteConfigure),
+    final title = isFallback ? l.apiRouteFallback : l.apiRouteVision;
+    final extra = isFallback && route != null
+        ? (route.allowImages ? l.apiRouteImagesAllowed : l.apiRouteImagesNotAllowed)
+        : destination != null && state.providerCapability(destination).vision == false
+            ? l.apiRouteVisionUnavailable : null;
+
+    return LayoutBuilder(builder: (context, constraints) {
+      final actions = Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          CladePillBadge(
+            label: route == null ? l.apiRouteOff : l.apiRouteApproved,
+            teal: route != null,
+          ),
+          OutlinedButton(
+            onPressed: _busy || state.providers.length < 2
+                ? null : () => _configure(state, source, kind),
+            child: Text(l.apiRouteConfigure),
+          ),
+          if (route != null)
+            TextButton(
+              onPressed: _busy ? null : () {
+                if (_canApply(state, source)) {
+                  _write(() => state.clearProviderRoute(source.id, kind));
+                }
+              },
+              child: Text(l.apiRouteRevoke),
             ),
-            if (route != null)
-              TextButton(
-                onPressed: _busy ? null : () {
-                  if (_canApply(state, source)) {
-                    _write(() => state.clearProviderRoute(source.id, kind));
-                  }
-                },
-                child: Text(l.apiRouteRevoke),
+        ],
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CladeSetRow(
+            leading: Icon(
+              isFallback ? Icons.alt_route_rounded : Icons.image_outlined,
+              color: warm.primary, size: 19,
+            ),
+            title: title,
+            subtitle: destination == null ? null :
+                '${destination.name} · ${destination.protocol.displayShortName} · ${destination.normalizedModelId}',
+            trailing: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.49),
+              child: actions,
+            ),
+          ),
+          if (destination != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(
+                    destination.normalizedBaseUrl,
+                    style: CladeFonts.mono(context, size: 11.5, color: warm.muted),
+                  ),
+                  if (extra != null) ...[
+                    const SizedBox(height: 4),
+                    Text(extra, style: TextStyle(color: warm.muted, fontSize: 12.5)),
+                  ],
+                ],
               ),
-          ],
-        ),
-      ],
-    );
+            ),
+        ],
+      );
+    });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final state = context.watch<AppState>();
+  Widget _modelPanel(AppState state, ApiProviderConfig source) {
     final l = context.l10n;
-    final source = _selected(state);
-    return Padding(
-      padding: const EdgeInsets.only(top: 16),
-      child: CladeSetCard(
-        padding: const EdgeInsets.all(14),
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return CladeSetCard(
+      key: const ValueKey('provider-model-panel'),
+      children: [
+        LayoutBuilder(builder: (context, constraints) {
+          final compact = constraints.maxWidth < 520;
+          final picker = _ProviderPicker(
+            label: compact ? l.apiRouteSource : null,
+            providers: state.providers,
+            selected: source.id,
+            onChanged: _busy ? null : (id) => setState(() => _selectedId = id),
+          );
+          if (compact) {
+            return Padding(padding: const EdgeInsets.all(16), child: picker);
+          }
+          return CladeSetRow(
+            leading: Icon(Icons.key_outlined, color: context.warm.primary, size: 19),
+            title: l.apiRouteSource,
+            trailing: SizedBox(
+              width: constraints.maxWidth * 0.54,
+              child: Semantics(label: l.apiRouteSource, child: picker),
+            ),
+          );
+        }),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(l.apiRoutesTitle, style: CladeFonts.serif(context, size: 19)),
+              Text(l.apiCapTitle, style: TextStyle(
+                color: context.warm.ink, fontSize: 14, fontWeight: FontWeight.w500,
+              )),
+              const SizedBox(height: 10),
+              _CapabilitiesBlock(value: state.providerCapability(source)),
               const SizedBox(height: 4),
-              Text(l.apiRoutesIntro),
-              if (source != null) ...[
-                const SizedBox(height: 12),
-                _ProviderPicker(
-                  label: l.apiRouteSource,
-                  providers: state.providers,
-                  selected: source.id,
-                  onChanged: _busy ? null : (id) => setState(() => _selectedId = id),
-                ),
-                const SizedBox(height: 10),
-                _CapabilitiesBlock(value: state.providerCapability(source)),
-                Wrap(
+              Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
                   spacing: 8,
                   children: [
                     TextButton(
@@ -248,28 +304,50 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                if (state.providers.length < 2) Text(l.apiRouteAddProvider),
-                _routeRow(state, source, ProviderRouteKind.fallback),
-                const SizedBox(height: 8),
-                _routeRow(state, source, ProviderRouteKind.vision),
-              ],
+              ),
             ],
           ),
-          ValueListenableBuilder<ProviderUsageSummary>(
-            valueListenable: state.providerUsageListenable,
-            builder: (_, usage, _) => _UsageBlock(usage: usage),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final l = context.l10n;
+    final source = _selected(state);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (source != null) ...[
+          _modelPanel(state, source),
+          const SizedBox(height: 12),
+          CladeSetCard(
+            key: const ValueKey('provider-routes-panel'),
+            children: [
+              _routeRow(state, source, ProviderRouteKind.fallback),
+              _routeRow(state, source, ProviderRouteKind.vision),
+              if (state.providers.length < 2)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+                  child: Text(l.apiRouteAddProvider, style: TextStyle(
+                    color: context.warm.muted, fontSize: 12.5,
+                  )),
+                ),
+            ],
           ),
-          if (source != null)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                onPressed: _busy ? null : () => _editRates(state, source),
-                child: Text(l.apiUsageRates),
-              ),
-            ),
+          const SizedBox(height: 12),
         ],
-      ),
+        ValueListenableBuilder<ProviderUsageSummary>(
+          valueListenable: state.providerUsageListenable,
+          builder: (_, usage, _) => _UsageBlock(
+            usage: usage,
+            showRates: source != null,
+            onEditRates: source == null || _busy ? null : () => _editRates(state, source),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -283,28 +361,28 @@ class _ProviderPicker extends StatelessWidget {
     this.onChanged,
   });
 
-  final String label;
-  final String? hint;
+  final String? label;
   final List<ApiProviderConfig> providers;
+  final String? hint;
   final String? selected;
   final ValueChanged<String?>? onChanged;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
-      DropdownButton<String>(
-        isExpanded: true,
-        value: selected,
-        hint: hint == null ? null : Text(hint!),
-        items: providers.map((p) => DropdownMenuItem(
-          value: p.id,
-          child: Text('${p.name} · ${p.normalizedModelId}', overflow: TextOverflow.ellipsis),
-        )).toList(),
-        onChanged: onChanged,
-      ),
-    ],
+  Widget build(BuildContext context) => DropdownButtonFormField<String>(
+    key: ValueKey(selected),
+    initialValue: selected,
+    isExpanded: true,
+    hint: hint == null ? null : Text(hint!, overflow: TextOverflow.ellipsis),
+    decoration: InputDecoration(
+      labelText: label,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    ),
+    items: providers.map((p) => DropdownMenuItem(
+      value: p.id,
+      child: Text('${p.name} · ${p.normalizedModelId}', overflow: TextOverflow.ellipsis),
+    )).toList(),
+    onChanged: onChanged,
   );
 }
 
@@ -337,21 +415,105 @@ class _CapabilitiesBlock extends StatelessWidget {
       false => l.apiCapNo,
       null => l.apiCapUnknown,
     };
-    String source(ProviderCapabilityOrigin origin) => switch (origin) {
+    String? source(ProviderCapabilityOrigin origin) => switch (origin) {
       ProviderCapabilityOrigin.metadata => l.apiCapMetadata,
       ProviderCapabilityOrigin.inferred => l.apiCapInferred,
       ProviderCapabilityOrigin.manual => l.apiCapManual,
-      ProviderCapabilityOrigin.unknown => l.apiCapUnknown,
+      ProviderCapabilityOrigin.unknown => null,
     };
     final window = value.contextTokens;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final formatter = NumberFormat.decimalPattern(l.language.locale.toLanguageTag());
+    final items = [
+      (l.apiCapVision, support(value.vision), source(value.visionSource), Icons.visibility_outlined),
+      (l.apiCapReasoning, support(value.reasoning), source(value.reasoningSource), Icons.psychology_outlined),
+      (
+        l.apiCapContext,
+        window == null ? l.apiCapUnknown : '${formatter.format(window)} Token',
+        source(value.contextSource),
+        Icons.segment_rounded,
+      ),
+    ];
+
+    return LayoutBuilder(builder: (context, constraints) {
+      final horizontal = constraints.maxWidth >= 475;
+      Widget tile((String, String, String?, IconData) item) => _CapabilityTile(
+        label: item.$1, value: item.$2, origin: item.$3, icon: item.$4, horizontal: horizontal,
+      );
+      if (horizontal) {
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) const SizedBox(width: 8),
+              Expanded(child: tile(items[i])),
+            ],
+          ],
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const SizedBox(height: 6),
+            tile(items[i]),
+          ],
+        ],
+      );
+    });
+  }
+}
+
+class _CapabilityTile extends StatelessWidget {
+  const _CapabilityTile({
+    required this.label, required this.value, required this.origin,
+    required this.icon, required this.horizontal,
+  });
+
+  final String label;
+  final String value;
+  final String? origin;
+  final IconData icon;
+  final bool horizontal;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    final title = Row(
       children: [
-        Text(l.apiCapTitle, style: const TextStyle(fontWeight: FontWeight.w600)),
-        Text('${l.apiCapVision}: ${support(value.vision)} · ${source(value.visionSource)}'),
-        Text('${l.apiCapReasoning}: ${support(value.reasoning)} · ${source(value.reasoningSource)}'),
-        Text('${l.apiCapContext}: ${window == null ? l.apiCapUnknown : "$window Token"} · ${source(value.contextSource)}'),
+        Icon(icon, size: 16, color: warm.muted),
+        const SizedBox(width: 6),
+        Expanded(child: Text(label, style: TextStyle(color: warm.muted, fontSize: 12))),
       ],
+    );
+    final data = Column(
+      crossAxisAlignment: horizontal ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+      children: [
+        Text(
+          value,
+          textAlign: horizontal ? TextAlign.start : TextAlign.end,
+          style: TextStyle(color: warm.ink, fontSize: 13.5, fontWeight: FontWeight.w500),
+        ),
+        if (origin != null)
+          Text(
+            origin!,
+            textAlign: horizontal ? TextAlign.start : TextAlign.end,
+            style: TextStyle(color: warm.muted, fontSize: 11.5),
+          ),
+      ],
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: warm.surfaceSoft,
+        borderRadius: BorderRadius.circular(CladeRadius.control),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        child: horizontal
+            ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                title, const SizedBox(height: 5), data,
+              ])
+            : Row(children: [Expanded(child: title), const SizedBox(width: 8), Flexible(child: data)]),
+      ),
     );
   }
 }
@@ -522,9 +684,13 @@ class _PriceEditorState extends State<_PriceEditor> {
 }
 
 class _UsageBlock extends StatelessWidget {
-  const _UsageBlock({required this.usage});
+  const _UsageBlock({
+    required this.usage, required this.showRates, this.onEditRates,
+  });
 
   final ProviderUsageSummary usage;
+  final bool showRates;
+  final VoidCallback? onEditRates;
 
   String _amount(double value) =>
       value > 0 && value < 0.000001 ? value.toStringAsPrecision(3) : value.toStringAsFixed(6);
@@ -532,27 +698,104 @@ class _UsageBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(l.apiUsageTitle, style: CladeFonts.serif(context, size: 19)),
-          const SizedBox(height: 5),
-          Text(l.apiUsageAttempts(
+    final warm = context.warm;
+    return CladeSetCard(
+      key: const ValueKey('provider-usage-panel'),
+      children: [
+        LayoutBuilder(builder: (context, constraints) => CladeSetRow(
+          leading: Icon(Icons.bar_chart_outlined, size: 19, color: warm.primary),
+          title: l.apiUsageTitle,
+          subtitle: l.apiUsageAttempts(
             usage.modelAttempts, usage.successfulModelAttempts,
             usage.modelListAttempts, usage.connectionTestAttempts,
-          )),
-          Text(l.apiUsageReported(usage.reportedInputTokens, usage.reportedOutputTokens)),
-          Text(l.apiUsageEstimated(usage.estimatedInputTokens, usage.estimatedOutputTokens)),
-          if (usage.costs.isEmpty)
-            Text(l.apiUsageNoCost)
-          else ...[
-            for (final cost in usage.costs)
-              Text(l.apiUsageCost(cost.currency, _amount(cost.reported), _amount(cost.estimated))),
-            Text(l.apiUsageCostNote),
-          ],
+          ),
+          trailing: showRates ? ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.42),
+            child: OutlinedButton(
+              onPressed: onEditRates,
+              child: Text(l.apiUsageRates, textAlign: TextAlign.center),
+            ),
+          ) : null,
+        )),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          child: LayoutBuilder(builder: (context, constraints) {
+            final a = _UsageTile(
+              title: l.apiUsageReportedLabel, input: usage.reportedInputTokens,
+              output: usage.reportedOutputTokens,
+            );
+            final b = _UsageTile(
+              title: l.apiUsageEstimatedLabel, input: usage.estimatedInputTokens,
+              output: usage.estimatedOutputTokens,
+            );
+            return constraints.maxWidth >= 420
+                ? Row(children: [Expanded(child: a), const SizedBox(width: 8), Expanded(child: b)])
+                : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    a, const SizedBox(height: 8), b,
+                  ]);
+          }),
+        ),
+        if (usage.costs.isEmpty)
+          CladeSetRow(
+            leading: Icon(Icons.receipt_long_outlined, size: 19, color: warm.primary),
+            title: l.apiUsageCostTitle,
+            subtitle: l.apiUsageNoCost,
+          )
+        else ...[
+          for (final cost in usage.costs)
+            CladeSetRow(
+              leading: Icon(Icons.receipt_long_outlined, size: 19, color: warm.primary),
+              title: '${l.apiUsageCostTitle} · ${cost.currency}',
+              subtitle: l.apiUsageCost(_amount(cost.reported), _amount(cost.estimated)),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+            child: Text(l.apiUsageCostNote, style: TextStyle(color: warm.muted, fontSize: 12)),
+          ),
         ],
+      ],
+    );
+  }
+}
+
+class _UsageTile extends StatelessWidget {
+  const _UsageTile({required this.title, required this.input, required this.output});
+
+  final String title;
+  final int input;
+  final int output;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = context.warm;
+    final l = context.l10n;
+    final number = NumberFormat.decimalPattern(l.language.locale.toLanguageTag());
+    Widget counter(int count, String label) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(number.format(count), style: CladeFonts.mono(context, size: 15, color: warm.ink)),
+        Text(label, style: TextStyle(fontSize: 11.5, color: warm.muted)),
+      ],
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: warm.surfaceSoft,
+        borderRadius: BorderRadius.circular(CladeRadius.control),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: TextStyle(color: warm.muted, fontSize: 12, fontWeight: FontWeight.w500)),
+            const SizedBox(height: 6),
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(child: counter(input, l.apiUsageInputAmount)),
+              const SizedBox(width: 8),
+              Expanded(child: counter(output, l.apiUsageOutputAmount)),
+            ]),
+          ],
+        ),
       ),
     );
   }

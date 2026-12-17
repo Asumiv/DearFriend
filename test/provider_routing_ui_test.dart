@@ -10,6 +10,7 @@ import 'package:dear_friend/data/repositories/local_store.dart';
 import 'package:dear_friend/data/repositories/secret_store.dart';
 import 'package:dear_friend/services/chat_image_store.dart';
 import 'package:dear_friend/services/openai_chat_service.dart';
+import 'package:dear_friend/ui/screens/home_screen.dart';
 import 'package:dear_friend/ui/screens/settings_screen.dart';
 import 'package:dear_friend/ui/widgets/provider_routing_section.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,16 +63,24 @@ void main() {
     tester.view.physicalSize = const Size(900, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(ChangeNotifierProvider.value(
-      value: state,
-      child: AppL10nScope(
-        l10n: AppL10n.en,
-        child: MaterialApp(
-          theme: AppTheme.build(Brightness.light),
-          home: const SettingsScreen(),
-        ),
-      ),
-    ));
+    Future<void> mount(Brightness brightness, {
+      double scale = 1, AppL10n l10n = AppL10n.en, Widget home = const SettingsScreen(),
+    }) =>
+        tester.pumpWidget(ChangeNotifierProvider.value(
+          value: state,
+          child: AppL10nScope(
+            l10n: l10n,
+            child: MaterialApp(
+              theme: AppTheme.build(brightness),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+                child: child!,
+              ),
+              home: home,
+            ),
+          ),
+        ));
+    await mount(Brightness.light);
     Finder inRoutingSection(Finder matching) =>
         find.descendant(of: find.byType(ProviderRoutingSection), matching: matching);
     Future<void> completeTransition() async {
@@ -83,6 +92,19 @@ void main() {
     expect(off, findsNWidgets(2));
     expect(find.textContaining('No priced usage yet'), findsOneWidget);
     final configure = inRoutingSection(find.widgetWithText(OutlinedButton, 'Configure')).first;
+    final modelPanel = find.byKey(const ValueKey('provider-model-panel'));
+    final routesPanel = find.byKey(const ValueKey('provider-routes-panel'));
+    final usagePanel = find.byKey(const ValueKey('provider-usage-panel'));
+    final routeTitle = inRoutingSection(find.text('Automatic fallback'));
+    expect(modelPanel, findsOneWidget);
+    expect(routesPanel, findsOneWidget);
+    expect(usagePanel, findsOneWidget);
+    expect(tester.widget<Text>(find.text('Model capabilities and routing')).style?.fontSize, 20);
+    expect(inRoutingSection(find.text('Unknown')), findsNWidgets(3));
+    expect(inRoutingSection(find.textContaining('Unknown · Unknown')), findsNothing);
+    expect(tester.getCenter(configure).dx, greaterThan(tester.getCenter(routeTitle).dx));
+    expect(inRoutingSection(find.text('Provider-reported')), findsOneWidget);
+    expect(inRoutingSection(find.text('Locally estimated')), findsOneWidget);
     final approve = find.widgetWithText(FilledButton, 'Approve transfer');
 
     Finder endpoint(String url) => find.byWidgetPredicate(
@@ -146,6 +168,40 @@ void main() {
     await tester.tap(revoke);
     await completeTransition();
     expect(state.providerRoute(source, ProviderRouteKind.fallback), isNull);
+    expect(attempts, 0);
+
+    final visionGrant = state.setProviderRoute(
+      source, target, kind: ProviderRouteKind.vision,
+    );
+    await completeTransition();
+    await visionGrant;
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.view.physicalSize = const Size(360, 810);
+    final narrow = AppL10n.zhHans;
+    await mount(Brightness.dark, scale: 1.25, l10n: narrow, home: const HomeScreen());
+    await completeTransition();
+    await tester.tap(find.text(narrow.navSettings));
+    await completeTransition();
+    final visionTitle = inRoutingSection(find.text(narrow.apiRouteVision));
+    await tester.ensureVisible(visionTitle);
+    await completeTransition();
+    expect(Theme.of(tester.element(routesPanel)).brightness, Brightness.dark);
+    expect(inRoutingSection(find.text(narrow.apiRouteApproved)), findsOneWidget);
+    expect(inRoutingSection(endpoint(target.normalizedBaseUrl)), findsOneWidget);
+    final compactConfigure = inRoutingSection(find.widgetWithText(OutlinedButton, narrow.apiRouteConfigure)).last;
+    expect(tester.getCenter(compactConfigure).dx, greaterThan(tester.getCenter(visionTitle).dx));
+    await tester.ensureVisible(compactConfigure);
+    await completeTransition();
+    await tester.tap(compactConfigure);
+    await completeTransition();
+    expect(find.text(narrow.apiRouteVisionWarning), findsOneWidget);
+    final cancel = find.widgetWithText(TextButton, narrow.cancel);
+    await tester.ensureVisible(cancel);
+    await completeTransition();
+    await tester.tap(cancel);
+    await completeTransition();
+    expect(state.providerRoute(source, ProviderRouteKind.vision)?.destinationId, target.id);
+    expect(tester.takeException(), isNull);
     expect(attempts, 0);
 
     await tester.pumpWidget(const SizedBox.shrink());

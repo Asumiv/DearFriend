@@ -14,6 +14,12 @@ extension ProviderRoutingL10n on AppL10n {
   String get apiRouteFallback => _pick('故障转移', '故障轉移', 'Automatic fallback');
   String get apiRouteVision => _pick('独立图片识别', '獨立圖片辨識', 'Separate image recognition');
   String get apiRouteOff => _pick('已关闭', '已關閉', 'Off');
+  String get apiRouteApproved => _pick('已授权', '已授權', 'Approved');
+  String get apiRouteVisionUnavailable => _pick(
+    '目标模型目前标记为不支持视觉。',
+    '目標模型目前標記為不支援視覺。',
+    'The selected model is currently marked as text-only.',
+  );
   String get apiRouteConfigure => _pick('配置', '設定', 'Configure');
   String get apiRouteRevoke => _pick('撤销授权', '撤銷授權', 'Revoke');
   String get apiRouteConfirm => _pick('确认并授权', '確認並授權', 'Approve transfer');
@@ -70,30 +76,25 @@ extension ProviderRoutingL10n on AppL10n {
   );
   String get apiCapContextInvalid => _pick('请输入范围内的整数。', '請輸入範圍內的整數。', 'Enter a whole number in range.');
   String get apiUsageTitle => _pick('本机 API 用量与费用', '本機 API 用量與費用', 'Local API usage and costs');
+  String get apiUsageReportedLabel => _pick('服务商上报', '服務商回報', 'Provider-reported');
+  String get apiUsageEstimatedLabel => _pick('本地估算', '本機估算', 'Locally estimated');
+  String get apiUsageInputAmount => _pick('输入 Token', '輸入 Token', 'Input tokens');
+  String get apiUsageOutputAmount => _pick('输出 Token', '輸出 Token', 'Output tokens');
+  String get apiUsageCostTitle => _pick('费用估算', '費用估算', 'Estimated costs');
   String apiUsageAttempts(int model, int success, int lists, int tests) => _pick(
     '模型请求 $model 次（成功 $success 次）；模型列表请求 $lists 次，连接测试 $tests 次。',
     '模型請求 $model 次（成功 $success 次）；模型清單請求 $lists 次，連線測試 $tests 次。',
     'Model attempts: $model ($success successful). Model-list attempts: $lists. Connection checks: $tests.',
-  );
-  String apiUsageReported(int input, int output) => _pick(
-    '服务商报告：输入 $input / 输出 $output Token',
-    '服務商回報：輸入 $input / 輸出 $output Token',
-    'Provider-reported: $input input / $output output tokens',
-  );
-  String apiUsageEstimated(int input, int output) => _pick(
-    '本地估算：输入 $input / 输出 $output Token',
-    '本機估算：輸入 $input / 輸出 $output Token',
-    'Locally estimated: $input input / $output output tokens',
   );
   String get apiUsageNoCost => _pick(
     '暂无可计价记录。配置对应模型的费率后统计，不是实际账单。',
     '暫無可計價記錄。設定對應模型的費率後統計，不是實際帳單。',
     'No priced usage yet. Set rates for the model to estimate future costs; these are not actual charges.',
   );
-  String apiUsageCost(String currency, String reported, String estimated) => _pick(
-    '$currency：按报告用量 $reported；按部分或全部估算用量 $estimated',
-    '$currency：按回報用量 $reported；按部分或全部估算用量 $estimated',
-    '$currency: $reported from reported usage; $estimated using partly or fully estimated usage',
+  String apiUsageCost(String reported, String estimated) => _pick(
+    '按报告用量 $reported；按部分或全部估算用量 $estimated',
+    '按回報用量 $reported；按部分或全部估算用量 $estimated',
+    '$reported from reported usage; $estimated using partly or fully estimated usage',
   );
   String get apiUsageCostNote => _pick(
     '仅显示已配置费率的请求的估算费用；无币种换算，不是实际账单。',

@@ -651,7 +651,14 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
 
                     _buildSectionBlock(
-                      children: [const ProviderRoutingSection()],
+                      children: [
+                        _SectionHeader(
+                          title: l10n.apiRoutesTitle,
+                          subtitle: l10n.apiRoutesIntro,
+                        ),
+                        const SizedBox(height: 12),
+                        const ProviderRoutingSection(),
+                      ],
                     ),
 
                     // 1.5 External IM Channels (QQ Official / OneBot v11)
