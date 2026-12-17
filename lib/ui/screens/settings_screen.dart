@@ -20,6 +20,7 @@ import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/cloud_sync_section.dart';
 import '../widgets/im_channel_widgets.dart';
+import '../widgets/provider_routing_section.dart';
 
 /// Standalone route wrapper around [SettingsView].
 class SettingsScreen extends StatelessWidget {
@@ -647,6 +648,10 @@ class _SettingsViewState extends State<SettingsView> {
                         ),
 
                       ],
+                    ),
+
+                    _buildSectionBlock(
+                      children: [const ProviderRoutingSection()],
                     ),
 
                     // 1.5 External IM Channels (QQ Official / OneBot v11)

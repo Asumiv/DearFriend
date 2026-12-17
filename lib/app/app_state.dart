@@ -9,6 +9,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/models/api_provider.dart';
+import '../data/models/api_request_usage.dart';
+import '../data/models/provider_capabilities.dart';
+import '../data/models/provider_routing.dart';
 import '../data/models/backup_bundle.dart';
 import '../data/models/chat_message.dart';
 import '../data/models/care_event.dart';
@@ -19,6 +22,7 @@ import '../data/models/im_channel_binding.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
+import '../data/repositories/provider_policy_store.dart';
 import '../data/repositories/chat_draft_store.dart';
 import '../services/app_update_service.dart';
 import '../services/chat_context_policy.dart';
@@ -43,6 +47,7 @@ part 'chat_state.dart';
 part 'memory_state.dart';
 part 'persona_state.dart';
 part 'provider_state.dart';
+part 'provider_routing_state.dart';
 part 'draft_state.dart';
 part 'settings_state.dart';
 part 'update_state.dart';
@@ -122,6 +127,12 @@ class AppState extends ChangeNotifier {
         );
     _ownsCloudSync = cloudSyncCoordinator == null;
     _store.onDataMutated = _cloudSync.markLocalDirty;
+    final existingUsageListener = _chatService.onRequestUsage;
+    _chatService.onRequestUsage = (attempt) {
+      _providerPolicy.record(attempt);
+      _safeNotifyListeners();
+      existingUsageListener?.call(attempt);
+    };
     _imManager.onInboundMessage = _handleIncomingImMessage;
     _imManager.onStatusChanged = _safeNotifyListeners;
     _imManager.onChannelAutoDisabled = _handleImChannelAutoDisabled;
@@ -199,6 +210,7 @@ class AppState extends ChangeNotifier {
   final _AppSettings _settings;
 
   final _providerRegistry = _ProviderRegistry();
+  final _providerPolicy = ProviderPolicyStore();
 
   final _roster = _PersonaRoster();
 
@@ -277,6 +289,40 @@ class AppState extends ChangeNotifier {
   Future<void>? get pendingDebounceFuture => _chat.debounceDoneCompleter?.future;
 
   List<ApiProviderConfig> get providers => _providerRegistry.snapshot;
+
+  ApprovedProviderRoute? providerRoute(ApiProviderConfig source, ProviderRouteKind kind) =>
+      _ProviderRoutingActions(this)._liveProviderRoute(source, kind)?.rule;
+
+  Future<void> setProviderRoute(
+    ApiProviderConfig source, ApiProviderConfig destination, {
+    required ProviderRouteKind kind, bool allowImages = false,
+  }) => _ProviderRoutingActions(this)._setProviderRoute(
+    source, destination, kind: kind, allowImages: allowImages,
+  );
+
+  Future<void> clearProviderRoute(String sourceId, ProviderRouteKind kind) =>
+      _ProviderRoutingActions(this)._clearProviderRoute(sourceId, kind);
+
+  ProviderCapabilityView providerCapability(ApiProviderConfig provider) =>
+      _providerPolicy.capability(provider, _ProviderRoutingActions._capabilityFrom(
+        ProviderModelCapabilities.fromMetadata(provider.normalizedModelId, provider.protocol, const {}),
+      ));
+
+  Future<int> discoverProviderCapabilities(ApiProviderConfig provider) =>
+      _ProviderRoutingActions(this)._discoverProviderCapabilities(provider);
+
+  Future<void> setProviderModelOverride(ApiProviderConfig provider, ProviderModelOverride value) =>
+      _ProviderRoutingActions(this)._setProviderModelOverride(provider, value);
+
+  ProviderTokenPrice? providerTokenPrice(ApiProviderConfig provider) =>
+      _providerPolicy.price(providerRouteIdentity(provider));
+
+  Future<void> setProviderTokenPrice(ApiProviderConfig provider, ProviderTokenPrice? value) =>
+      _ProviderRoutingActions(this)._setProviderTokenPrice(provider, value);
+
+  ProviderUsageSummary get providerUsage => _providerPolicy.usage;
+  Future<void> get providerUsageSettled => _providerPolicy.usageSettled;
+
   String? get defaultProviderId => _providerRegistry.defaultId;
 
   List<Persona> get personas => List.unmodifiable(_roster.entries);
@@ -383,6 +429,7 @@ class AppState extends ChangeNotifier {
     }
 
     _settings.restore(prefs, defaultMessageDebounceEnabled);
+    _providerPolicy.restore(prefs);
     _providerRegistry.defaultId = prefs.getString(_prefDefaultProviderId);
     _roster.activeId = prefs.getString(_prefActivePersonaId);
     _providerRegistry.compressionId = prefs.getString(_prefCompressProviderId);

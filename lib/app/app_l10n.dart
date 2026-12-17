@@ -8,6 +8,7 @@ import '../data/models/memory_item.dart';
 import 'app_state.dart';
 
 part 'care_l10n.dart';
+part 'provider_routing_l10n.dart';
 
 enum AppLanguage {
   zhHans('zh_hans', '简体中文', Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans')),
@@ -239,6 +240,12 @@ class AppL10n {
   String get switchSendShortcut => _pick('切换发送快捷键', '切換傳送快速鍵', 'Change send shortcut');
   String get ctrlEnterHint => _pick('Ctrl+Enter 发送 · Enter 换行', 'Ctrl+Enter 發送 · Enter 換行', 'Ctrl+Enter to send · Enter for newline');
   String get retryLastReply => _pick('重试上次回复', '重試上次回覆', 'Retry last reply');
+  String get providerVisionUnavailable => _pick(
+    '图片识别暂不可用；没有交给聊天模型。',
+    '圖片辨識暫不可用；沒有交給聊天模型。',
+    'Image recognition was unavailable. The chat model did not receive the images.',
+  );
+
   String get sendFailedLocal => _pick('发送失败，草稿已保留。', '傳送失敗，草稿已保留。', 'Could not send. Your draft was kept.');
   String get composerDesktopHint => _pick(
         'Enter 发送 · Shift+Enter 换行',

@@ -3,19 +3,33 @@ part of 'app_state.dart';
 // Compatibility slice: AppState keeps its public API and notification owner.
 extension _ProviderActions on AppState {
   ApiProviderConfig? _resolveProviderForImpl(Persona? persona) =>
-      _providerRegistry.forChat(persona?.providerId);
+      _ProviderRoutingActions(this)._effectiveProvider(_providerRegistry.forChat(persona?.providerId));
 
   ApiProviderConfig? get _activeProviderImpl => resolveProviderFor(activePersona);
 
   ApiProviderConfig? _resolveCompressionProviderForImpl(Persona? persona) =>
-      _providerRegistry.compressionProvider ?? resolveProviderFor(persona);
+      _ProviderRoutingActions(this)._effectiveProvider(_providerRegistry.compressionProvider) ?? resolveProviderFor(persona);
 
   Future<void> _saveProviderImpl(ApiProviderConfig provider) async {
+    final previous = _providerRegistry.byId(provider.id);
+    if (previous != null && !_ProviderRoutingActions(this)._providerStillMatches(previous, provider)) {
+      await _providerPolicy.forgetRoutesFor(provider.id);
+    }
     await _store.upsertProvider(provider);
     if (provider.endpointSecurity != ApiEndpointSecurity.lanHttp) {
       await _chatService.clearLanHttpConsent(provider.id);
     }
     _providerRegistry.entries = await _store.getProviders();
+    final catalogResult = _providerRegistry.catalogResult(provider);
+    if (catalogResult != null) {
+      try {
+        await _providerPolicy.saveDiscovered(
+          providerRouteIdentity(provider), _ProviderRoutingActions._capabilityFrom(catalogResult),
+        );
+      } catch (_) {
+        // The provider was saved. Metadata is auxiliary and can be detected again.
+      }
+    }
     if (_providerRegistry.defaultId == null || _providerRegistry.entries.length == 1) {
       await setDefaultProvider(provider.id);
     } else {
@@ -31,6 +45,8 @@ extension _ProviderActions on AppState {
   }
 
   Future<void> _deleteProviderImpl(String id) async {
+    await _providerPolicy.forgetRoutesFor(id);
+    _providerRegistry.modelCatalogs.remove(id);
     await _store.deleteProvider(id);
     await _chatService.clearLanHttpConsent(id);
     _providerRegistry.entries = await _store.getProviders();
@@ -58,8 +74,10 @@ extension _ProviderActions on AppState {
   Future<bool> _confirmLanHttpImpl(ApiProviderConfig provider) =>
       _chatService.confirmLanHttp(provider);
 
-  Future<List<String>> _fetchModelsImpl(ApiProviderConfig provider) {
-    return _chatService.fetchModels(provider);
+  Future<List<String>> _fetchModelsImpl(ApiProviderConfig provider) async {
+    final models = await _chatService.fetchModelCapabilities(provider);
+    _providerRegistry.rememberCatalog(provider, models);
+    return models.map((model) => model.id).toList(growable: false);
   }
 
   Future<ConnectionTestResult> _testConnectionImpl(ApiProviderConfig provider) {
@@ -73,6 +91,26 @@ class _ProviderRegistry {
   List<ApiProviderConfig> entries = [];
   String? defaultId;
   String? compressionId;
+  final modelCatalogs = <String, (ApiProviderConfig, List<ProviderModelCapabilities>)>{};
+
+  void rememberCatalog(ApiProviderConfig provider, List<ProviderModelCapabilities> models) {
+    modelCatalogs.remove(provider.id);
+    modelCatalogs[provider.id] = (provider, models);
+    while (modelCatalogs.length > 4) {
+      modelCatalogs.remove(modelCatalogs.keys.first);
+    }
+  }
+
+  ProviderModelCapabilities? catalogResult(ApiProviderConfig provider) {
+    final stored = modelCatalogs[provider.id];
+    if (stored == null || stored.$1.apiKey != provider.apiKey ||
+        stored.$1.protocol != provider.protocol ||
+        stored.$1.normalizedBaseUrl != provider.normalizedBaseUrl) {
+      return null;
+    }
+    return stored.$2.where((row) => row.id == provider.normalizedModelId).firstOrNull;
+  }
+
   List<ApiProviderConfig> get snapshot => List.unmodifiable(entries);
 
   ApiProviderConfig? byId(String? id) {

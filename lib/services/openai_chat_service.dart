@@ -122,6 +122,7 @@ class OpenAiChatService {
     int? maxTokens,
     Future<void>? abortTrigger,
     Future<void> Function()? onAccepted,
+    bool Function()? mayDispatch,
   }) async* {
     await _validateEndpoint(provider);
     _validateModel(provider);
@@ -142,6 +143,9 @@ class OpenAiChatService {
       ),
     );
 
+    if (mayDispatch?.call() == false) {
+      throw const OpenAiApiException('Request canceled before sending');
+    }
     final attempt = _usage(provider, ApiRequestKind.stream, messages);
     try {
       http.StreamedResponse response;
@@ -335,6 +339,7 @@ class OpenAiChatService {
     int? maxTokens,
     Future<void>? abortTrigger,
     Future<void> Function()? onAccepted,
+    bool Function()? mayDispatch,
   }) async {
     await _validateEndpoint(provider);
     _validateModel(provider);
@@ -349,6 +354,9 @@ class OpenAiChatService {
         stream: false,
       ),
     );
+    if (mayDispatch?.call() == false) {
+      throw const OpenAiApiException('Request canceled before sending');
+    }
     final attempt = _usage(provider, ApiRequestKind.completion, messages);
     try {
       http.Response response;

@@ -487,7 +487,7 @@ extension _ChatActions on AppState {
       _chat.activeRequestAbort!.complete();
     }
     _chat.activeRequestAbort = null;
-    _chat.streamSub?.cancel();
+    unawaited(_chat.streamSub?.cancel().catchError((Object _) {}));
     _chat.streamSub = null;
     if (_chat.streamDoneCompleter != null && !_chat.streamDoneCompleter!.isCompleted) {
       _chat.streamDoneCompleter!.complete();
@@ -593,8 +593,13 @@ extension _ChatActions on AppState {
     // Always read the freshest persona summary, memories, compressed chunks,
     // and history from SQLite so context stays 100% consistent across persona
     // switches and background tasks.
+    bool mayContinue() => token == _chat.generationToken && !_disposed;
+    final visionRoute = _ProviderRoutingActions(this)._liveProviderRoute(provider, ProviderRouteKind.vision);
+    var visualNotes = const <String, String>{};
     var selectedMemoryIds = const <String>[];
-    Future<List<Map<String, dynamic>>> buildFreshPayload() async {
+    Future<List<Map<String, dynamic>>> buildFreshPayload(
+      ApiProviderConfig destination, {required bool rawImages, bool includeVisualNotes = true}
+    ) async {
       final freshPersona = await _store.getPersona(persona.id) ?? persona;
       final freshMemories = await _store.getMemories(persona.id);
       final freshHistory = await _store.getMessages(persona.id);
@@ -603,36 +608,53 @@ extension _ChatActions on AppState {
         _memories = freshMemories;
         _contextSummaries = freshSummaries;
       }
-      return PromptBuilder.buildRequestMessagesAsync(
-        persona: freshPersona,
-        memories: freshMemories,
-        history: freshHistory,
-        contextLimit: provider.contextMessageLimit,
-        contextSummaries: freshSummaries,
-        contextTokenLimit: provider.contextTokenLimit,
-        maxOutputTokens: provider.maxTokens,
-        imageDataUrlResolver: _imageStore.encodeAsDataUrl,
-        onMemoriesSelected: (ids) => selectedMemoryIds = ids,
-      );
+      Future<List<Map<String, dynamic>>> build(Map<String, String> notes) =>
+          PromptBuilder.buildRequestMessagesAsync(
+            persona: freshPersona,
+            memories: freshMemories,
+            history: freshHistory,
+            contextLimit: destination.contextMessageLimit,
+            contextSummaries: freshSummaries,
+            contextTokenLimit: destination.contextTokenLimit,
+            maxOutputTokens: destination.maxTokens,
+            imageDataUrlResolver: rawImages ? _imageStore.encodeAsDataUrl : null,
+            visualNotes: notes,
+            onMemoriesSelected: (ids) => selectedMemoryIds = ids,
+          );
+      final notes = includeVisualNotes ? visualNotes : const <String, String>{};
+      try {
+        return await build(notes);
+      } on ContextBudgetExceeded {
+        if (notes.isEmpty) rethrow;
+        // Recognition is supplemental context, never a reason to drop the
+        // latest user input or exceed the destination model's budget.
+        return build(const {});
+      }
     }
 
     late final Persona latestPersona;
     var payload = <Map<String, dynamic>>[];
+    var emittedAssistantText = false;
 
     Future<void> executeRequest(
-      List<Map<String, dynamic>> requestPayload,
-    ) async {
+      ApiProviderConfig destination, List<Map<String, dynamic>> requestPayload, {
+      bool Function()? routeStillAllowed,
+    }) async {
+      final selectedForAttempt = selectedMemoryIds;
+      bool mayDispatch() => mayContinue() && (routeStillAllowed?.call() ?? true);
       final requestAbort = Completer<void>();
       _chat.activeRequestAbort = requestAbort;
       if (latestPersona.humanizedPacing) {
         final fullText = await _chatService.completeChat(
-          provider: provider,
+          provider: destination,
           messages: requestPayload,
           abortTrigger: requestAbort.future,
-          onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
+          onAccepted: () => _markMemoriesUsed(persona.id, selectedForAttempt),
+          mayDispatch: mayDispatch,
         );
         if (token != _chat.generationToken || _disposed) return;
 
+        emittedAssistantText = fullText.trim().isNotEmpty;
         final segments = PacingEngine.splitReply(fullText, enabled: true);
         if (segments.isEmpty) {
           _finishGeneration();
@@ -681,14 +703,16 @@ extension _ChatActions on AppState {
 
         _chat.streamSub = _chatService
             .streamChatCompletion(
-              provider: provider,
+              provider: destination,
               messages: requestPayload,
               abortTrigger: requestAbort.future,
-              onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
+              onAccepted: () => _markMemoriesUsed(persona.id, selectedForAttempt),
+              mayDispatch: mayDispatch,
             )
             .listen(
           (chunk) {
             if (token != _chat.generationToken || _disposed) return;
+            if (chunk.isNotEmpty) emittedAssistantText = true;
             buffer.write(chunk);
             _pushStreamingContent(buffer.toString());
           },
@@ -731,12 +755,43 @@ extension _ChatActions on AppState {
 
     try {
       latestPersona = await _store.getPersona(persona.id) ?? persona;
-      payload = await buildFreshPayload();
-      if (token != _chat.generationToken || _disposed) return;
+      final allowPrimaryImages = visionRoute == null && providerCapability(provider).vision != false;
+      payload = await buildFreshPayload(provider, rawImages: allowPrimaryImages);
+      if (!mayContinue()) return;
+      if (visionRoute != null) {
+        final visionAbort = Completer<void>();
+        _chat.activeRequestAbort = visionAbort;
+        final history = await _store.getMessages(persona.id);
+        final summaries = await _store.getContextSummaries(persona.id);
+        final barrier = ChatContextPolicy.barrier(latestPersona, history);
+        final allowed = ChatContextPolicy.persona(
+          latestPersona, ChatContextPolicy.summaries(summaries, barrier), barrier,
+        );
+        visualNotes = await _ProviderRoutingActions(this)._recognizeCurrentImages(
+          source: provider, route: visionRoute, history: history,
+          visibleUncompressedIds: PromptBuilder.sliceUncompressedHistory(history, allowed).map((m) => m.id).toSet(),
+          mayContinue: mayContinue, abortTrigger: visionAbort.future,
+        );
+        if (!mayContinue()) return;
+        if (!_ProviderRoutingActions(this)._routeStillMatches(provider, ProviderRouteKind.vision, visionRoute)) {
+          visualNotes = const {};
+        }
+        if (visualNotes.isNotEmpty) {
+          payload = await buildFreshPayload(provider, rawImages: false);
+          if (!mayContinue()) return;
+          if (!_ProviderRoutingActions(this)._routeStillMatches(provider, ProviderRouteKind.vision, visionRoute)) {
+            visualNotes = const {};
+            payload = await buildFreshPayload(provider, rawImages: false);
+          }
+        }
+      }
+      if (!mayContinue()) return;
+      bool allowPrimaryDispatch() => visionRoute == null || visualNotes.isEmpty ||
+          _ProviderRoutingActions(this)._routeStillMatches(provider, ProviderRouteKind.vision, visionRoute);
       try {
-        await executeRequest(payload);
+        await executeRequest(provider, payload, routeStillAllowed: allowPrimaryDispatch);
       } catch (e) {
-        if (token != _chat.generationToken || _disposed) return;
+        if (!mayContinue()) return;
         // Automatic emergency compaction & single retry on context-window overflow.
         if (ContextCompressor.isContextLengthExceededError(e) &&
             _chat.output.text.isEmpty) {
@@ -747,14 +802,46 @@ extension _ChatActions on AppState {
           );
           if (token != _chat.generationToken || _disposed) return;
           if (outcome.didCompress) {
-            payload = await buildFreshPayload();
-            if (token != _chat.generationToken || _disposed) return;
-            await executeRequest(payload);
+            if (visionRoute != null &&
+                !_ProviderRoutingActions(this)._routeStillMatches(provider, ProviderRouteKind.vision, visionRoute)) {
+              visualNotes = const {};
+            }
+            payload = await buildFreshPayload(provider, rawImages: allowPrimaryImages);
+            if (!mayContinue()) return;
+            await executeRequest(provider, payload, routeStillAllowed: allowPrimaryDispatch);
           } else {
             rethrow;
           }
         } else {
-          rethrow;
+          // Exactly one alternate route, only for pre-output transient errors.
+          // Auth, policy, safety, context, and partial/canceled replies never
+          // forward the user's payload to a second provider.
+          final route = !emittedAssistantText && _ProviderRoutingActions(this)._isFallbackEligible(e)
+              ? _ProviderRoutingActions(this)._liveProviderRoute(provider, ProviderRouteKind.fallback) : null;
+          if (route == null) rethrow;
+          final destination = _ProviderRoutingActions(this)._effectiveProvider(route.destination)!;
+          await _chatService.validateEndpoint(destination);
+          if (!mayContinue()) return;
+          if (!_ProviderRoutingActions(this)._routeStillMatches(provider, ProviderRouteKind.fallback, route)) rethrow;
+          final caps = providerCapability(destination);
+          final rawImages = visionRoute == null && route.rule.allowImages && caps.vision == true &&
+              (caps.visionSource == ProviderCapabilityOrigin.metadata ||
+               caps.visionSource == ProviderCapabilityOrigin.manual);
+          // The image recognition grant discloses descriptions only to the
+          // main chat model, never to a separate automatic fallback.
+          payload = await buildFreshPayload(destination, rawImages: rawImages, includeVisualNotes: false);
+          if (!mayContinue()) return;
+          bool backupStillAllowed() {
+            if (!_ProviderRoutingActions(this)._routeStillMatches(provider, ProviderRouteKind.fallback, route)) {
+              return false;
+            }
+            final finalCaps = providerCapability(destination);
+            return !rawImages || (finalCaps.vision == true &&
+                (finalCaps.visionSource == ProviderCapabilityOrigin.metadata ||
+                 finalCaps.visionSource == ProviderCapabilityOrigin.manual));
+          }
+          if (!backupStillAllowed()) rethrow;
+          await executeRequest(destination, payload, routeStillAllowed: backupStillAllowed);
         }
       }
 
@@ -837,7 +924,7 @@ class _ChatRuntime {
       activeRequestAbort!.complete();
     }
     activeRequestAbort = null;
-    streamSub?.cancel();
+    unawaited(streamSub?.cancel().catchError((Object _) {}));
     streamSub = null;
     if (streamDoneCompleter != null && !streamDoneCompleter!.isCompleted) {
       streamDoneCompleter!.complete();
