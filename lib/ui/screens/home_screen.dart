@@ -18,7 +18,7 @@ import '../../data/models/im_channel_binding.dart';
 import '../../data/models/persona.dart';
 import '../../services/app_update_service.dart';
 import '../../services/chat_export_service.dart';
-import '../../services/chat_image_store.dart';
+
 import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
 import '../widgets/about_section.dart';
@@ -32,6 +32,7 @@ import '../widgets/persona_avatar.dart';
 import '../widgets/typing_indicator.dart';
 import 'memory_screen.dart';
 import 'persona_editor_screen.dart';
+import 'care_screen.dart';
 import 'settings_screen.dart';
 
 enum _WorkspaceTab { chat, friends, memory, settings }
@@ -1612,6 +1613,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 )
               : const SizedBox.shrink(),
         ),
+
+        if (state.careNoticeFor(persona.id))
+          TextButton.icon(
+            icon: const Icon(Icons.event_available_outlined),
+            label: Text(context.l10n.careReview),
+            onPressed: () {
+              state.openedCare(persona.id);
+              Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => CareScreen(personaId: persona.id),
+              ));
+            },
+          ),
 
         if (quoteTarget != null)
           Padding(

@@ -1,11 +1,9 @@
 import '../data/models/chat_message.dart';
-import '../data/models/context_summary_chunk.dart';
-import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import 'prompt_builder.dart';
 
 /// Pure scheduling, quiet-hours, anti-spam evaluation, and prompt construction
-/// for friend-initiated proactive check-ins and `'约定'` commitment reminders.
+/// for generic friend-initiated check-ins. Specific events require local consent.
 class ProactiveCheckinService {
   const ProactiveCheckinService._();
 
@@ -111,52 +109,40 @@ class ProactiveCheckinService {
   }
 
   /// Builds an OpenAI-compatible payload asking [persona] to naturally initiate
-  /// a warm, brief check-in or follow up on an active `'约定'` memory.
+  /// a warm, brief check-in. Unapproved events must not leak into this prompt.
   static List<Map<String, dynamic>> buildProactivePayload({
     required Persona persona,
-    required List<MemoryItem> memories,
-    required List<ChatMessage> history,
     required int contextLimit,
-    List<ContextSummaryChunk> contextSummaries = const [],
     int? contextTokenLimit,
     int? maxOutputTokens,
     DateTime? now,
-    void Function(List<String>)? onMemoriesSelected,
+    DateTime? lastInteractionAt,
   }) {
     final current = now ?? DateTime.now();
-    DateTime? lastValidAt;
-    for (var i = history.length - 1; i >= 0; i--) {
-      final m = history[i];
-      if (!m.isError && m.hasRenderableBody) {
-        lastValidAt = m.createdAt;
-        break;
-      }
-    }
-    final silenceText = lastValidAt == null
+    final silenceText = lastInteractionAt == null
         ? '有一阵子'
-        : describeSilence(current.difference(lastValidAt));
+        : describeSilence(current.difference(lastInteractionAt));
 
 
     final cue = StringBuffer();
     cue.writeln('（系统情境提示，用户看不见这句话：');
     cue.writeln('距离你们上次聊天已经过了$silenceText，现在你想主动给对方发一条轻柔、自然的消息。');
-    cue.writeln('如果背景资料中有眼下仍合适的约定，可以自然地关心一下进展。');
+    cue.writeln('只做简短的日常问候，不询问具体事件、约定或没有回复的原因。');
 
     cue.writeln(
       '要求：保持你一贯的口吻和人设，像真朋友随手发的一两句短消息（总共不超过 80 字，若开启拟人分段最多用 `${PromptBuilder.splitDelimiter}` 拆成 2 条短气泡），不要说“我是定时提醒”或“根据记忆库”。）',
     );
 
     return PromptBuilder.buildRequestMessages(
-      persona: persona,
-      memories: memories,
-      history: history,
+      persona: persona.copyWith(conversationSummary: ''),
+      memories: const [],
+      history: const [],
       contextLimit: contextLimit > 0 ? contextLimit.clamp(4, 20) : 16,
-      contextSummaries: contextSummaries,
+      contextSummaries: const [],
       contextTokenLimit: contextTokenLimit,
       maxOutputTokens: maxOutputTokens,
       now: current,
       maxVisionImages: 0,
-      onMemoriesSelected: onMemoriesSelected,
       trailingMessage: {'role': 'user', 'content': cue.toString().trim()},
     );
   }

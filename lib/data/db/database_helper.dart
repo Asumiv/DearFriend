@@ -154,6 +154,7 @@ class DatabaseHelper {
     await _addMemoryV9Columns(db);
     await _createContextSummariesTable(db);
     await _addChatV10Columns(db);
+    await _createCareTables(db);
     await _createImChannelsTable(db);
     await _createSyncTombstonesTable(db);
     await _createDraftTables(db);
@@ -327,13 +328,15 @@ class DatabaseHelper {
       );
       await _createSyncTombstonesTable(db);
     }
+
     if (oldVersion < 9) {
       await _addMemoryV9Columns(db);
     }
-    if (oldVersion < 10) {
+    if (oldVersion < 12) {
       await _addChatV10Columns(db);
+      await _createCareTables(db);
+      await _createDraftTables(db);
     }
-    if (oldVersion < 12) await _createDraftTables(db);
     if (oldVersion < 8) {
       await db.execute('''
         CREATE INDEX IF NOT EXISTS idx_messages_persona_group
@@ -359,6 +362,34 @@ class DatabaseHelper {
         PRIMARY KEY (persona_id, image_no, chunk_no)
       )
     ''');
+  }
+
+  Future<void> _createCareTables(Database db) async {
+    await db.execute('''CREATE TABLE IF NOT EXISTS care_preferences(
+      persona_id TEXT PRIMARY KEY REFERENCES personas(id) ON DELETE CASCADE,
+      detect_events INTEGER NOT NULL DEFAULT 0,
+      start_hour INTEGER NOT NULL DEFAULT 0, end_hour INTEGER NOT NULL DEFAULT 0
+    )''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS care_events(
+      source_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      persona_id TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, event_at INTEGER NOT NULL, due_at INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'proposed',
+      UNIQUE(persona_id, kind, event_at)
+    )''');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_care_due ON care_events(persona_id,status,due_at)');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_care_expiry ON care_events(due_at)');
+    await db.execute("""CREATE TRIGGER IF NOT EXISTS care_invalidate_edit
+      AFTER UPDATE OF content ON messages WHEN NEW.content != OLD.content
+      BEGIN DELETE FROM care_events WHERE source_id=NEW.id; END""");
+    // v10+ message-management schema: an exclusion revokes prior approval,
+    // even if the user later re-includes the source.
+    final cols = await db.rawQuery('PRAGMA table_info(messages)');
+    if (cols.any((row) => row['name'] == 'context_excluded')) {
+      await db.execute("""CREATE TRIGGER IF NOT EXISTS care_invalidate_excluded
+        AFTER UPDATE OF context_excluded ON messages WHEN NEW.context_excluded=1
+        BEGIN DELETE FROM care_events WHERE source_id=NEW.id; END""");
+    }
   }
 
   Future<void> _createImChannelsTable(Database db) async {

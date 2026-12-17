@@ -12,6 +12,7 @@ import '../widgets/clade_backdrop.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/im_channel_widgets.dart';
 import '../widgets/persona_avatar.dart';
+import 'care_screen.dart';
 
 class PersonaEditorScreen extends StatefulWidget {
   const PersonaEditorScreen({super.key, this.existing});
@@ -756,6 +757,15 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen> {
                                         ),
                                       ],
                                     ),
+                                  ),
+                                if (_isEditing)
+                                  ListTile(
+                                    leading: const Icon(Icons.event_available_outlined),
+                                    title: Text(l10n.careTitle),
+                                    trailing: const Icon(Icons.chevron_right),
+                                    onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                                      builder: (_) => CareScreen(personaId: widget.existing!.id),
+                                    )),
                                   ),
                                 if (_isEditing)
                                   Padding(

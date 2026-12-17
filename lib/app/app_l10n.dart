@@ -3,8 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/models/api_provider.dart';
+import '../data/models/care_event.dart';
 import '../data/models/memory_item.dart';
 import 'app_state.dart';
+
+part 'care_l10n.dart';
 
 enum AppLanguage {
   zhHans('zh_hans', '简体中文', Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans')),

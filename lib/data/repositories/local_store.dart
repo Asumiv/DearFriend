@@ -5,6 +5,8 @@ import '../db/database_helper.dart';
 import '../models/api_provider.dart';
 import '../models/backup_bundle.dart';
 import '../models/chat_message.dart';
+import '../models/care_event.dart';
+import '../../services/care_planner.dart';
 import '../models/cloud_sync_models.dart';
 import '../models/context_summary_chunk.dart';
 import '../models/history_search.dart';
@@ -15,6 +17,8 @@ import '../../services/memory_retrieval.dart';
 import '../models/persona.dart';
 import 'secret_store.dart';
 import 'chat_draft_store.dart';
+
+part 'care_store.dart';
 
 enum ImportMode {
   merge,

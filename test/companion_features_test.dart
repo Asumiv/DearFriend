@@ -1072,7 +1072,7 @@ void main() {
   });
 
   group('Feature 3: Proactive check-ins & commitment reminders', () {
-    test('ProactiveCheckinService enforces quiet hours, anti-spam double-text guard, and injects 约定 memories', () {
+    test('ProactiveCheckinService enforces quiet hours, anti-spam double-text guard, and does not expose unapproved events', () {
       // Overnight quiet hours 23:00 -> 08:00
       expect(
         ProactiveCheckinService.isInQuietHours(
@@ -1197,25 +1197,16 @@ void main() {
         isFalse,
       );
 
-      // Proactive payload surfaces active '约定' memories cleanly.
+      // A generic greeting must not reveal even the rolling chat summary.
       final payload = ProactiveCheckinService.buildProactivePayload(
-        persona: persona,
-        memories: [
-          MemoryItem(
-            id: 'mem-1',
-            personaId: 'p1',
-            content: '周末要去看牙医',
-            category: '约定',
-            createdAt: t0,
-          ),
-        ],
-        history: history,
+        persona: persona.copyWith(conversationSummary: '周末要去看牙医'),
+        lastInteractionAt: t0,
         contextLimit: 10,
         now: t0.add(const Duration(hours: 13)),
       );
       expect(payload.first['content'].toString(), isNot(contains('周末要去看牙医')));
       expect(payload.any((m) => m['role'] == 'user' &&
-          m['content'].toString().contains('周末要去看牙医')), isTrue);
+          m['content'].toString().contains('周末要去看牙医')), isFalse);
     });
 
     test('AppState runs proactive cycle outside quiet hours, tracks unread dot, pushes to WeChat/OneBot, and avoids double-texting', () async {
@@ -1341,7 +1332,7 @@ void main() {
       final sentCount = await state.runProactiveCheckCycle(now: daytime);
       expect(sentCount, 1);
       expect(capturedBodies.length, 1);
-      expect(capturedBodies.single, contains('约好周末去体检'));
+      expect(capturedBodies.single, isNot(contains('约好周末去体检')));
 
       // Non-active persona gains unread badge, cleared upon selecting it.
       expect(state.hasUnreadProactive(targetPersona.id), isTrue);

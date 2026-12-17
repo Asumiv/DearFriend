@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 import '../data/models/api_provider.dart';
 import '../data/models/backup_bundle.dart';
 import '../data/models/chat_message.dart';
+import '../data/models/care_event.dart';
 import '../data/models/cloud_sync_models.dart';
 import '../data/models/context_summary_chunk.dart';
 import '../data/models/history_search.dart';
@@ -37,6 +38,8 @@ import '../services/sync/onedrive_auth_service.dart';
 import '../services/token_estimator.dart';
 import 'app_info.dart';
 import 'app_l10n.dart';
+
+part 'care_state.dart';
 
 class ContextCompressionOutcome {
   const ContextCompressionOutcome({
@@ -277,6 +280,9 @@ class AppState extends ChangeNotifier {
   final Map<String, Future<void>> _imReplyQueues = {};
 
   // Proactive check-in scheduler & unread state
+  String? _newCarePersona;
+  int _careRevision = 0;
+  bool _checkingCycle = false;
   Timer? _proactiveTimer;
   final Set<String> _runningProactivePersonaIds = <String>{};
   final Set<String> _unreadProactivePersonaIds = <String>{};
@@ -1183,7 +1189,7 @@ class AppState extends ChangeNotifier {
         content: text,
         imagePaths: storedImagePaths,
         replyToMessageId: replyTarget?.id,
-        createdAt: DateTime.now(),
+        createdAt: clock(),
       );
 
       if (consumeDraftFor != null) {
@@ -1206,6 +1212,16 @@ class AppState extends ChangeNotifier {
       }
     }
     onAccepted?.call();
+    if (_proactiveCheckinEnabled && persona.proactiveEnabled) {
+      try {
+        if (await _store.proposeCareEvent(userMsg)) {
+          _newCarePersona = persona.id;
+          _careRevision++;
+        }
+      } catch (_) {
+        // A local suggestion is optional. The message is already committed.
+      }
+    }
     if (_activePersonaId == persona.id) {
       _messages = [..._messages, userMsg];
     }
@@ -2919,8 +2935,17 @@ class AppState extends ChangeNotifier {
   /// Evaluates all opted-in personas and triggers gentle proactive check-ins
   /// for those due outside quiet hours. Returns how many check-ins were sent.
   Future<int> runProactiveCheckCycle({DateTime? now}) async {
-    if (_disposed || !_proactiveCheckinEnabled) return 0;
-    final current = now ?? clock();
+    if (_checkingCycle || _disposed || !_proactiveCheckinEnabled) return 0;
+    _checkingCycle = true;
+    try {
+      return await _runCareCycle((now ?? clock()).toLocal());
+    } finally {
+      _checkingCycle = false;
+    }
+  }
+
+  Future<int> _runCareCycle(DateTime current) async {
+    await _store.pruneOldCare(current);
     if (ProactiveCheckinService.isInQuietHours(
       now: current,
       enabled: _quietHoursEnabled,
@@ -2941,6 +2966,13 @@ class AppState extends ChangeNotifier {
         continue;
       }
 
+      final carePrefs = await _store.carePreferences(persona.id);
+      if (!carePrefs.permits(current)) continue;
+      if (carePrefs.detectEvents && await _store.hasScheduledCare(persona.id, current)) {
+        if (await _deliverCare(persona.id, current)) triggered++;
+        // Reserve the next contact for the agreed event, even before it is due.
+        continue;
+      }
       final stats = await _store.getProactiveMessageStats(persona.id);
       if (!ProactiveCheckinService.shouldTriggerAutoCheckinFromStats(
         persona: persona,
@@ -2988,27 +3020,23 @@ class AppState extends ChangeNotifier {
       return const ProactiveCheckinOutcome(sent: false);
     }
 
-    _runningProactivePersonaIds.add(personaId);
+    if (!_runningProactivePersonaIds.add(personaId)) {
+      return const ProactiveCheckinOutcome(sent: false);
+    }
     _safeNotifyListeners();
 
     try {
       final epoch = _conversationEpochFor(personaId);
       final current = now ?? clock();
-      final memories = await _store.getMemories(personaId);
-      final history = await _store.getMessages(personaId);
-      final summaries = await _store.getContextSummaries(personaId);
+      final stats = await _store.getProactiveMessageStats(personaId);
 
-      var selectedMemoryIds = const <String>[];
       final payload = ProactiveCheckinService.buildProactivePayload(
         persona: persona,
-        memories: memories,
-        history: history,
+        lastInteractionAt: stats.lastValidMessageAt,
         contextLimit: provider.contextMessageLimit,
-        contextSummaries: summaries,
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: math.min(provider.maxTokens, 512),
         now: current,
-        onMemoriesSelected: (ids) => selectedMemoryIds = ids,
       );
 
       if (_disposed || _conversationEpochFor(personaId) != epoch) {
@@ -3017,7 +3045,6 @@ class AppState extends ChangeNotifier {
       final rawReply = await _chatService.completeChat(
         provider: provider,
         messages: payload,
-        onAccepted: () => _markMemoriesUsed(personaId, selectedMemoryIds),
         maxTokens: ApiProviderConfig.outputTokenBudget(
           ApiProviderConfig.normalizeContextTokenLimit(provider.contextTokenLimit),
           math.min(provider.maxTokens, 512),
@@ -3039,6 +3066,23 @@ class AppState extends ChangeNotifier {
       final latestPersona = await _store.getPersona(personaId);
       if (latestPersona == null || _disposed) {
         return const ProactiveCheckinOutcome(sent: false);
+      }
+      // Recheck consent, contact windows, and replies received while the
+      // provider was generating. A newly approved event owns the next nudge.
+      if (!manual) {
+        final deliveryTime = (now ?? clock()).toLocal();
+        final fresh = await _store.getProactiveMessageStats(personaId);
+        if (!_proactiveCheckinEnabled ||
+            ProactiveCheckinService.isInQuietHours(now: deliveryTime,
+              enabled: _quietHoursEnabled, startHour: _quietHoursStart, endHour: _quietHoursEnd) ||
+            !(await _store.carePreferences(personaId)).permits(deliveryTime) ||
+            await _store.hasScheduledCare(personaId, deliveryTime) ||
+            !ProactiveCheckinService.shouldTriggerAutoCheckinFromStats(
+              persona: latestPersona, hasUserMessage: fresh.hasUserMessage,
+              lastValidMessageAt: fresh.lastValidMessageAt,
+              lastValidMessageIsProactive: fresh.lastValidMessageIsProactive, now: deliveryTime)) {
+          return const ProactiveCheckinOutcome(sent: false);
+        }
       }
 
       final groupId = _uuid.v4();

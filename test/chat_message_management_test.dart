@@ -120,8 +120,7 @@ void main() {
     expect(data, contains('Visible reference'));
     expect(data, contains('Keep this useful'));
     final proactive = ProactiveCheckinService.buildProactivePayload(
-      persona: friend, memories: [memory], history: parts,
-      contextLimit: 30, contextSummaries: [stale],
+      persona: friend, lastInteractionAt: base, contextLimit: 30,
     );
     expect(jsonEncode(proactive), isNot(contains(secret)));
 

@@ -71,6 +71,8 @@ void main() {
     final old = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(
       version: 8,
       onCreate: (db, _) async {
+        await db.execute('CREATE TABLE personas (id TEXT PRIMARY KEY)');
+        await db.execute('CREATE TABLE messages (id TEXT PRIMARY KEY, persona_id TEXT NOT NULL, content TEXT NOT NULL)');
         await db.execute('''
           CREATE TABLE memories (id TEXT PRIMARY KEY, persona_id TEXT NOT NULL,
             content TEXT NOT NULL, category TEXT NOT NULL, enabled INTEGER NOT NULL,
