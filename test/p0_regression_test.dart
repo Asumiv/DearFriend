@@ -145,7 +145,11 @@ class _HookedCloudTransport implements CloudSyncTransport {
     Uint8List bytes, {
     String? contentType,
     String? ifMatchETag,
+    bool ifAbsent = false,
   }) async {
+    if (ifAbsent && files.containsKey(relativePath)) {
+      throw const CloudSyncTransportException('Already exists', isConflict:true,statusCode:412);
+    }
     if (onBeforePutFile != null) {
       await onBeforePutFile!(relativePath);
     }

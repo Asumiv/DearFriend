@@ -268,6 +268,7 @@ class CloudSyncManifest {
     this.memoriesCount = 0,
     this.summariesCount = 0,
     this.mediaFiles = const [],
+    this.committedSnapshots = const [],
   });
 
   static const int currentFormatVersion = 1;
@@ -284,7 +285,7 @@ class CloudSyncManifest {
   final int messagesCount;
   final int memoriesCount;
   final int summariesCount;
-  final List<String> mediaFiles;
+  final List<String> mediaFiles, committedSnapshots;
 
   Map<String, dynamic> toJson() {
     return {
@@ -304,6 +305,7 @@ class CloudSyncManifest {
         'summaries': summariesCount,
       },
       'mediaFiles': mediaFiles,
+      if (committedSnapshots.isNotEmpty) 'committedSnapshots': committedSnapshots,
     };
   }
 
@@ -330,6 +332,7 @@ class CloudSyncManifest {
       messagesCount: (counts['messages'] as num?)?.toInt() ?? 0,
       memoriesCount: (counts['memories'] as num?)?.toInt() ?? 0,
       summariesCount: (counts['summaries'] as num?)?.toInt() ?? 0,
+      committedSnapshots: (json['committedSnapshots'] as List? ?? []).whereType<String>().toList(),
       mediaFiles: mediaRaw
           .map((e) => e.toString().trim())
           .where((e) => e.isNotEmpty)
@@ -371,13 +374,26 @@ class CloudSyncSnapshotPayload {
   final List<ContextSummaryChunk> contextSummaries;
   final List<SyncTombstone> tombstones;
 
+  // Unlike portable backups, cloud snapshots may reference content under
+  // the application's synced avatar folder. Never import an arbitrary file path.
+  static final _safeAvatar = RegExp(r'^avatars/[A-Za-z0-9_-]+\.(png|jpeg|jpg|webp|gif)$',caseSensitive:false);
+  static Map<String,dynamic> personaWire(Persona p) => {
+    ...p.toJson(),
+    if (_safeAvatar.hasMatch(p.avatarImagePath ?? '')) 'avatarImagePath':p.avatarImagePath,
+  };
+  static Persona _readPersona(Map<String,dynamic> row) {
+    final p = Persona.fromJson(row);
+    final avatar = row['avatarImagePath'];
+    return avatar is String && _safeAvatar.hasMatch(avatar) ? p.copyWith(avatarImagePath:avatar) : p;
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'app': 'DearFriend',
       'schemaVersion': schemaVersion,
       'exportedAt': exportedAt.toUtc().toIso8601String(),
       'deviceId': deviceId,
-      'personas': personas.map((e) => e.toJson()).toList(),
+      'personas': personas.map(personaWire).toList(),
       'messages': messages.map((e) => e.toJson()).toList(),
       'memories': memories.map((e) => e.toJson()).toList(),
       'contextSummaries': contextSummaries.map((e) => e.toJson()).toList(),
@@ -403,7 +419,7 @@ class CloudSyncSnapshotPayload {
           : DateTime.now(),
       deviceId: json['deviceId'] as String? ?? '',
       personas: personasRaw
-          .map((e) => Persona.fromJson(Map<String, dynamic>.from(e as Map)))
+          .map((e) => _readPersona(Map<String, dynamic>.from(e as Map)))
           .toList(growable: false),
       messages: messagesRaw
           .map((e) => ChatMessage.fromJson(Map<String, dynamic>.from(e as Map)))

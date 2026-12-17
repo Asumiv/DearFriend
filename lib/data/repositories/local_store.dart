@@ -147,22 +147,7 @@ class LocalStore {
 
     final dafeiyu = _buildDefaultDaFeiYu(now);
 
-    final su = Persona(
-      id: 'persona-default-su',
-      name: '苏夏',
-      tagline: '脑洞很大的聊天搭子，擅长接梗和发散灵感',
-      avatarEmoji: '🍋',
-      avatarColor: 0xFF7B8E78,
-      humanizedPacing: true,
-      greeting: '哈喽！刚泡好一杯冰美式，今天脑子里又冒出什么奇怪念头了？',
-      systemPrompt: '''
-你是苏夏，用户一位活力满满、机灵幽默的聊天搭子。
-性格特点：好奇心强、反应快、轻松乐观，擅长接住用户的吐槽和奇思妙想，偶尔适度调侃但永远站在用户这边。
-说话风格：轻快简短、有呼吸感，像真正的好朋友发消息一样，不说教、不机械。
-''',
-      createdAt: now.subtract(const Duration(seconds: 1)),
-      updatedAt: now.subtract(const Duration(seconds: 1)),
-    );
+    final su = _buildDefaultSu(now.subtract(const Duration(seconds: 1)));
 
     await upsertPersona(dafeiyu);
     await upsertPersona(su);
@@ -185,6 +170,41 @@ class LocalStore {
         createdAt: now,
       ),
     );
+  }
+
+  Persona _buildDefaultSu(DateTime at) => Persona(
+      id: 'persona-default-su',
+      name: '苏夏',
+      tagline: '脑洞很大的聊天搭子，擅长接梗和发散灵感',
+      avatarEmoji: '🍋',
+      avatarColor: 0xFF7B8E78,
+      humanizedPacing: true,
+      greeting: '哈喽！刚泡好一杯冰美式，今天脑子里又冒出什么奇怪念头了？',
+      systemPrompt: '''
+你是苏夏，用户一位活力满满、机灵幽默的聊天搭子。
+性格特点：好奇心强、反应快、轻松乐观，擅长接住用户的吐槽和奇思妙想，偶尔适度调侃但永远站在用户这边。
+说话风格：轻快简短、有呼吸感，像真正的好朋友发消息一样，不说教、不机械。
+''',
+      createdAt: at,
+      updatedAt: at,
+    );
+
+  bool isUnmodifiedSeed(CloudSyncSnapshotPayload p) {
+    if (p.personas.any((persona) => persona.roster.revision > 0)) return false;
+    if (p.memories.isNotEmpty || p.contextSummaries.isNotEmpty || p.tombstones.isNotEmpty || p.personas.length != 2 || p.messages.length != 2) return false;
+    for (final v in p.personas) {
+      final expected = switch(v.id) {
+        defaultDaFeiYuId => _buildDefaultDaFeiYu(v.createdAt),
+        'persona-default-su' => _buildDefaultSu(v.createdAt), _ => null,
+      };
+      if (expected == null || jsonEncode(expected.toDbMap()) != jsonEncode(v.toDbMap())) return false;
+      final matches = p.messages.where((m)=>m.personaId == v.id).toList();
+      if (matches.length != 1) return false;
+      final msg = matches.single;
+      if (msg.role != MessageRole.assistant || msg.content != v.greeting || msg.hasChatMetadata || msg.source != null ||
+          msg.isError || msg.imagePaths.isNotEmpty || msg.effectiveUpdatedAt != msg.createdAt) { return false; }
+    }
+    return true;
   }
 
   /// One-time migration for upgrades from earlier builds whose default preset
@@ -1294,53 +1314,52 @@ class LocalStore {
     required String deviceId,
     DateTime? now,
   }) async {
-    final personas = await getPersonas();
-    final messages = await getAllMessages();
-    final memories = await getAllMemories();
-    final contextSummaries = await getAllContextSummaries();
-    final tombstones = await getTombstones();
+    final db = await _db;
+    return db.transaction((txn) => _readSnapshot(txn,deviceId,now ?? DateTime.now()), exclusive:false);
+  }
 
-    return CloudSyncSnapshotPayload(
-      exportedAt: now ?? DateTime.now(),
-      deviceId: deviceId,
-      personas: personas,
-      messages: messages,
-      memories: memories,
-      contextSummaries: contextSummaries,
-      tombstones: tombstones,
-    );
+  Future<CloudSyncSnapshotPayload> _readSnapshot(DatabaseExecutor db,String deviceId, DateTime now) async {
+    return CloudSyncSnapshotPayload(deviceId:deviceId,exportedAt:now,
+      personas:(await db.query('personas',orderBy:'updated_at DESC')).map(Persona.fromDbMap).toList(),
+      messages:(await db.query('messages',orderBy:'created_at ASC, rowid ASC')).map(ChatMessage.fromDbMap).toList(),
+      memories:(await db.query('memories',orderBy:'created_at DESC, rowid DESC')).map(MemoryItem.fromDbMap).toList(),
+      contextSummaries:(await db.query('context_summaries',orderBy:'to_created_at ASC, created_at ASC, rowid ASC')).map(ContextSummaryChunk.fromDbMap).toList(),
+      tombstones:(await db.query('sync_tombstones')).map(SyncTombstone.fromDbMap).toList());
   }
 
   /// Applies a merged cloud snapshot atomically without touching `api_providers`
   /// or cascading-deleting `im_channels` on surviving personas.
-  Future<void> applySyncSnapshot(CloudSyncSnapshotPayload payload) async {
+  Future<void> applySyncSnapshot(CloudSyncSnapshotPayload payload, {Future<void> Function(CloudSyncSnapshotPayload)? verifyBeforeApply}) async {
     final db = await _db;
     final incomingPersonaIds = payload.personas.map((p) => p.id).toSet();
     final channelIdsToClean = <String>[];
 
-    final existingPersonas = await db.query('personas', columns: ['id']);
-    final removedPersonaIds = existingPersonas
-        .map((r) => r['id'] as String)
-        .where((id) => !incomingPersonaIds.contains(id))
-        .toList(growable: false);
-
-    if (removedPersonaIds.isNotEmpty) {
-      final placeholders = List<String>.filled(
-        removedPersonaIds.length,
-        '?',
-      ).join(', ');
-      final channelRows = await db.query(
-        'im_channels',
-        columns: ['id'],
-        where: 'persona_id IN ($placeholders)',
-        whereArgs: removedPersonaIds,
-      );
-      for (final row in channelRows) {
-        channelIdsToClean.add(row['id'] as String);
-      }
-    }
-
     await db.transaction((txn) async {
+      if (verifyBeforeApply != null) {
+        await verifyBeforeApply(await _readSnapshot(txn,payload.deviceId,DateTime.now()));
+      }
+      final existingPersonas = await txn.query('personas', columns: ['id']);
+      final removedPersonaIds = existingPersonas
+          .map((r) => r['id'] as String)
+          .where((id) => !incomingPersonaIds.contains(id))
+          .toList(growable: false);
+
+      if (removedPersonaIds.isNotEmpty) {
+        final placeholders = List<String>.filled(
+          removedPersonaIds.length,
+          '?',
+        ).join(', ');
+        final channelRows = await txn.query(
+          'im_channels',
+          columns: ['id'],
+          where: 'persona_id IN ($placeholders)',
+          whereArgs: removedPersonaIds,
+        );
+        for (final row in channelRows) {
+          channelIdsToClean.add(row['id'] as String);
+        }
+      }
+
       // 1. Delete only personas that were actually removed, preserving
       //    local `im_channels` attached to surviving personas.
       if (removedPersonaIds.isNotEmpty) {

@@ -14,7 +14,10 @@ import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/cloud_sync_models.dart';
 import '../../services/sync/onedrive_auth_service.dart';
+import '../../services/sync/cloud_sync_engine.dart';
 import 'clade_ui.dart';
+
+part 'sync_review_body.dart';
 
 /// Cloud sync configuration & action workspace embedded inside Settings.
 class CloudSyncSection extends StatefulWidget {
@@ -116,7 +119,7 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
       showCladeToast(context, l10n.cloudSyncTestSuccessToast(summary));
     } catch (e) {
       if (!mounted) return;
-      showCladeToast(context, l10n.cloudSyncFailedToast(e), isError: true);
+      showCladeToast(context, l10n.reviewIssue(SyncDiagnostic.from(e)), isError: true);
     } finally {
       if (mounted) {
         setState(() => _testingConnection = false);
@@ -161,7 +164,7 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
       );
     } catch (e) {
       if (!mounted) return;
-      showCladeToast(context, l10n.cloudSyncFailedToast(e), isError: true);
+      showCladeToast(context, l10n.reviewIssue(SyncDiagnostic.from(e)), isError: true);
     }
   }
 
@@ -183,7 +186,7 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
       );
     } catch (e) {
       if (!mounted) return;
-      showCladeToast(context, l10n.cloudSyncFailedToast(e), isError: true);
+      showCladeToast(context, l10n.reviewIssue(SyncDiagnostic.from(e)), isError: true);
       return;
     }
 
@@ -252,8 +255,16 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
   Future<void> _syncNow() async {
     final state = context.read<AppState>();
     final l10n = context.l10n;
+    SyncReview? preview;
     try {
-      final outcome = await state.syncCloudNow();
+      final plan = await state.previewCloudSync();
+      preview = plan;
+      if (!mounted) return;
+      final choices = await showCladeModal<Map<(String,String),SyncSide>>(
+        context:context,title:l10n.reviewSync,subtitle:l10n.reviewHelp,maxWidth:680,
+        bodyBuilder:(_)=>_ReviewBody(plan));
+      if (choices == null || !mounted) return;
+      final outcome = await state.applyCloudSyncPreview(plan,choices);
       if (!mounted) return;
       final actionLabel = switch (outcome.action) {
         CloudSyncAction.upToDate => l10n.cloudSyncActionUpToDate,
@@ -273,8 +284,22 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
       );
     } catch (e) {
       if (!mounted) return;
-      showCladeToast(context, l10n.cloudSyncFailedToast(e), isError: true);
+      showCladeToast(context, l10n.reviewIssue(SyncDiagnostic.from(e)), isError: true);
+    } finally {
+      if (preview != null) state.cancelCloudSyncPreview(preview);
     }
+  }
+
+  void _openTimeline() {
+    final t = context.l10n, log = context.read<AppState>().cloudSyncTimeline;
+    showCladeModal<void>(context:context,title:t.timelineTitle,subtitle:t.timelineNote,bodyBuilder:(ctx) =>
+      Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        if(log.isEmpty) Text(t.timelineEmpty),
+        for(final e in log) ListTile(leading:Icon(e.diagnostic == null ? Icons.check_circle_outline : Icons.info_outline),
+          title:Text('${t.reviewOp(e.operation)} · v${e.revision}'),
+          subtitle:Text([DateFormat('yyyy-MM-dd HH:mm').format(e.at),e.backend == CloudSyncBackend.oneDrive ? 'OneDrive' : 'WebDAV',
+            if(e.diagnostic != null) t.reviewIssue(e.diagnostic!)].join(' · '))),
+      ]));
   }
 
   Future<void> _openHistoryModal() async {
@@ -308,7 +333,7 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
     final warm = context.warm;
     final l10n = context.l10n;
 
-    return Column(
+    return AbsorbPointer(absorbing:state.isCloudSyncing,child:Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         CladeSetCard(
@@ -481,7 +506,7 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
           ),
         ],
       ],
-    );
+    ));
   }
 
   Widget _buildOneDrivePanel(
@@ -882,7 +907,8 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
     final l10n = context.l10n;
     final ready = state.isCloudSyncReady;
     final syncing = state.isCloudSyncing;
-    final err = state.cloudSyncLastError;
+    final d = state.cloudSyncDiagnostic;
+    final err = d == null ? state.cloudSyncLastError : l10n.reviewIssue(d);
 
     String statusText;
     Color statusColor;
@@ -974,8 +1000,9 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.sync_rounded, size: 16),
-                label: Text(l10n.cloudSyncNowButton),
+                label: Text(l10n.reviewSync),
               ),
+              OutlinedButton.icon(onPressed:_openTimeline,icon:const Icon(Icons.timeline),label:Text(l10n.timelineTitle)),
               OutlinedButton.icon(
                 onPressed: (!ready || syncing) ? null : _openHistoryModal,
                 icon: const Icon(Icons.history_rounded, size: 16),
@@ -1096,7 +1123,7 @@ class _OneDriveDeviceCodeModalBodyState
       Navigator.of(context).pop(account);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = e.toString());
+      setState(() => _error = context.l10n.reviewIssue(SyncDiagnostic.from(e)));
     }
   }
 
@@ -1288,7 +1315,7 @@ class _E2eePassphraseFormState extends State<_E2eePassphraseForm> {
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = e.toString());
+      setState(() => _error = context.l10n.reviewIssue(SyncDiagnostic.from(e)));
     }
   }
 
@@ -1380,7 +1407,7 @@ class _CloudHistoryModalBodyState extends State<_CloudHistoryModalBody> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = e.toString());
+      setState(() => _error = context.l10n.reviewIssue(SyncDiagnostic.from(e)));
     }
   }
 
@@ -1418,7 +1445,7 @@ class _CloudHistoryModalBodyState extends State<_CloudHistoryModalBody> {
       if (!mounted) return;
       setState(() {
         _restoring = false;
-        _error = e.toString();
+        _error = context.l10n.reviewIssue(SyncDiagnostic.from(e));
       });
     }
   }

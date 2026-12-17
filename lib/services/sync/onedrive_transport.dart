@@ -13,6 +13,8 @@ class OneDriveTransport implements CloudSyncTransport {
   OneDriveTransport({
     required this.authService,
     required this.clientId,
+    this.readOnlyCredentials = false,
+    this.readOnlyRootId,
     http.Client? client,
     this.requestTimeout = const Duration(seconds: 30),
   })  : _client = client ?? http.Client(),
@@ -24,7 +26,11 @@ class OneDriveTransport implements CloudSyncTransport {
 
   final OneDriveAuthService authService;
   final String clientId;
+  final bool readOnlyCredentials;
+  final String? readOnlyRootId;
+  String? verifiedRootId;
   final Duration requestTimeout;
+  final _folders = <String>{};
   final http.Client _client;
   final bool _ownsClient;
 
@@ -61,16 +67,31 @@ class OneDriveTransport implements CloudSyncTransport {
 
   Uri _appRootItemUri(String relativePath, {String suffix = ''}) {
     final encoded = _encodeItemPath(relativePath);
-    if (encoded.isEmpty) {
-      return Uri.parse('$_graphBase/me/drive/special/approot$suffix');
+    if (readOnlyCredentials && (readOnlyRootId?.isEmpty ?? true)) {
+      // Graph may provision a special folder when accessed by alias, even by GET.
+      // Resolve and remember its ID only in an explicit connection test.
+      throw const CloudSyncTransportException('Test connection before preview',isAuthError:true);
     }
-    return Uri.parse('$_graphBase/me/drive/special/approot:/$encoded:$suffix');
+    final root = readOnlyCredentials ? '$_graphBase/me/drive/items/${Uri.encodeComponent(readOnlyRootId!)}'
+        : '$_graphBase/me/drive/special/approot';
+    if (encoded.isEmpty) {
+      return Uri.parse('$root$suffix');
+    }
+    return Uri.parse('$root:/$encoded${suffix.isEmpty ? '' : ':$suffix'}');
   }
 
   Future<http.Response> _authorizedRequest(
     Future<http.Response> Function(String accessToken) fn,
   ) async {
-    var token = await _authService.getValidAccessToken(clientId: clientId);
+    final String initial;
+    if (readOnlyCredentials) {
+      final saved = await _authService.loadTokens();
+      if (saved == null || saved.accessToken.isEmpty || !saved.expiresAt.isAfter(_authService.clock())) {
+        throw const CloudSyncTransportException('Test the connection to renew sign-in before preview.', isAuthError:true);
+      }
+      initial = saved.accessToken;
+    } else { initial = await _authService.getValidAccessToken(clientId: clientId); }
+    var token = initial;
     http.Response resp;
     try {
       resp = await fn(token).timeout(requestTimeout);
@@ -83,7 +104,7 @@ class OneDriveTransport implements CloudSyncTransport {
       );
     }
 
-    if (resp.statusCode == 401) {
+    if (!readOnlyCredentials && resp.statusCode == 401) {
       token = await _authService.getValidAccessToken(
         clientId: clientId,
         forceRefresh: true,
@@ -130,30 +151,35 @@ class OneDriveTransport implements CloudSyncTransport {
       );
     }
 
+    verifiedRootId = _decodeJsonMap(resp.bodyBytes)['id'] as String?;
     final token = await _authService.getValidAccessToken(clientId: clientId);
     return _authService.fetchAccountProfile(token);
   }
 
   @override
   Future<void> ensureDirectory(String relativeDirPath) async {
-    // Microsoft Graph automatically creates intermediate parent folders on PUT
-    // `/approot:/a/b/file:/content`, so only touch approot when empty.
-    if (_splitSegments(relativeDirPath).isEmpty) {
-      final resp = await _authorizedRequest(
-        (token) => _client.get(
-          Uri.parse('$_graphBase/me/drive/special/approot?\$select=id'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Accept': 'application/json',
-          },
-        ),
-      );
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        throw CloudSyncTransportException(
-          '初始化 OneDrive 应用目录失败（HTTP ${resp.statusCode}）',
-          statusCode: resp.statusCode,
-        );
+    final segments = _splitSegments(relativeDirPath);
+    var parent = '';
+    for (final name in segments) {
+      final path = parent.isEmpty ? name : '$parent/$name';
+      if (!_folders.contains(path)) {
+        final uri = _appRootItemUri(path);
+        Future<http.Response> probe() => _authorizedRequest((token)=>_client.get(uri,
+          headers:{'Authorization':'Bearer $token','Accept':'application/json'}));
+        var result = await probe();
+        if (result.statusCode == 404) {
+          // Only called from a confirmed upload, never from preview.
+          result = await _authorizedRequest((token)=>_client.post(_appRootItemUri(parent,suffix:'/children'),
+            headers:{'Authorization':'Bearer $token','Content-Type':'application/json'},
+            body:jsonEncode({'name':name,'folder':{},'@microsoft.graph.conflictBehavior':'fail'})));
+          if (result.statusCode == 409) result = await probe();
+        }
+        if (result.statusCode < 200 || result.statusCode >= 300 || _decodeJsonMap(result.bodyBytes)['folder'] == null) {
+          throw CloudSyncTransportException('Cannot open OneDrive sync folder',statusCode:result.statusCode);
+        }
+        _folders.add(path);
       }
+      parent = path;
     }
   }
 
@@ -236,22 +262,28 @@ class OneDriveTransport implements CloudSyncTransport {
     Uint8List bytes, {
     String? contentType,
     String? ifMatchETag,
+    bool ifAbsent = false,
   }) async {
+    final parents = _splitSegments(relativePath);
+    if (parents.length > 1) await ensureDirectory(parents.take(parents.length-1).join('/'));
     if (bytes.length > _simpleUploadLimitBytes) {
       return _putLargeFileViaUploadSession(
         relativePath,
         bytes,
         ifMatchETag: ifMatchETag,
+        ifAbsent:ifAbsent,
       );
     }
 
-    final uri = _appRootItemUri(relativePath, suffix: '/content');
+    final target = _appRootItemUri(relativePath, suffix: '/content');
+    final uri = ifAbsent ? target.replace(queryParameters: {'@microsoft.graph.conflictBehavior':'fail'}) : target;
     final resp = await _authorizedRequest(
       (token) => _client.put(
         uri,
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': contentType ?? 'application/octet-stream',
+          if (ifAbsent) 'If-None-Match':'*',
           if (ifMatchETag != null && ifMatchETag.trim().isNotEmpty)
             'If-Match': ifMatchETag.trim(),
         },
@@ -259,7 +291,7 @@ class OneDriveTransport implements CloudSyncTransport {
       ),
     );
 
-    if (resp.statusCode == 412) {
+    if (resp.statusCode == 412 || ifAbsent && resp.statusCode == 409) {
       throw const CloudSyncTransportException(
         '云端数据已被其他设备更新，需要重新合并',
         statusCode: 412,
@@ -281,6 +313,7 @@ class OneDriveTransport implements CloudSyncTransport {
     String relativePath,
     Uint8List bytes, {
     String? ifMatchETag,
+    bool ifAbsent = false,
   }) async {
     final sessionUri = _appRootItemUri(
       relativePath,
@@ -293,18 +326,19 @@ class OneDriveTransport implements CloudSyncTransport {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
           'Accept': 'application/json',
+          if (ifAbsent) 'If-None-Match':'*',
           if (ifMatchETag != null && ifMatchETag.trim().isNotEmpty)
             'If-Match': ifMatchETag.trim(),
         },
         body: jsonEncode({
           'item': {
-            '@microsoft.graph.conflictBehavior': 'replace',
+            '@microsoft.graph.conflictBehavior': ifAbsent ? 'fail' : 'replace',
           },
         }),
       ),
     );
 
-    if (sessionResp.statusCode == 412) {
+    if (sessionResp.statusCode == 412 || ifAbsent && sessionResp.statusCode == 409) {
       throw const CloudSyncTransportException(
         '云端数据已被其他设备更新，需要重新合并',
         statusCode: 412,

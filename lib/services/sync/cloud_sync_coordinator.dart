@@ -97,11 +97,22 @@ class CloudSyncCoordinator {
   bool _inFlightIsRestore = false;
   int _localMutationEpoch = 0;
   bool _disposed = false;
+  bool _reviewing = false;
+  bool _needsReviewedSync = false;
+  static const _prefPartial = 'cloud_sync_needs_review_after_publish';
+  SyncReview? _activeReview;
+  String? _rootAccount, _rootClient, _verifiedRoot;
+  int _settingsEpoch = 0, _reviewSettingsEpoch = 0;
+  static const _prefTimeline = 'cloud_sync_safe_timeline_v1';
+  final _timeline = <SyncLogEntry>[];
+  SyncDiagnostic? _diagnostic;
+  SyncDiagnostic? get diagnostic => _diagnostic;
+  List<SyncLogEntry> get timeline => List.unmodifiable(_timeline);
 
   CloudSyncConfig get config => _config;
   bool get hasWebDavPassword => _hasWebDavPassword;
   bool get hasE2eePassphrase => _hasE2eePassphrase;
-  bool get isSyncing => _isSyncing;
+  bool get isSyncing => _isSyncing || _reviewing;
   bool get isAuthenticatingOneDrive => _isAuthenticatingOneDrive;
   String? get lastError => _lastError;
   CloudSyncOutcome? get lastOutcome => _lastOutcome;
@@ -128,6 +139,13 @@ class CloudSyncCoordinator {
 
   Future<void> initialize() async {
     final prefs = await SharedPreferences.getInstance();
+    _needsReviewedSync = prefs.getBool(_prefPartial) ?? false;
+    if (_needsReviewedSync) _diagnostic = const SyncDiagnostic(SyncIssue.published);
+    _rootAccount = prefs.getString('cloud_sync_root_account');
+    _rootClient = prefs.getString('cloud_sync_root_client');
+    _verifiedRoot = prefs.getString('cloud_sync_root_id');
+    _timeline.clear();
+    _timeline.addAll((prefs.getStringList(_prefTimeline) ?? []).take(80).map(SyncLogEntry.decode).nonNulls);
     var deviceId = (prefs.getString(_prefDeviceId) ?? '').trim();
     if (deviceId.isEmpty) {
       deviceId = _uuid.v4();
@@ -232,6 +250,8 @@ class CloudSyncCoordinator {
   }
 
   Future<void> updateBackend(CloudSyncBackend backend) async {
+    if (_isSyncing) throw const SyncReviewException(SyncIssue.busy);
+    _settingsEpoch++;
     if (_config.backend == backend) return;
     final switchingBackend = _config.backend != CloudSyncBackend.none &&
         backend != CloudSyncBackend.none &&
@@ -253,6 +273,8 @@ class CloudSyncCoordinator {
     bool? autoSyncAfterReply,
     bool? syncImages,
   }) async {
+    if (_isSyncing) throw const SyncReviewException(SyncIssue.busy);
+    _settingsEpoch++;
     _config = _config.copyWith(
       autoSyncOnStartup: autoSyncOnStartup,
       autoSyncAfterReply: autoSyncAfterReply,
@@ -270,11 +292,14 @@ class CloudSyncCoordinator {
     String? password,
     bool clearPassword = false,
   }) async {
+    if (_isSyncing) throw const SyncReviewException(SyncIssue.busy);
+    _settingsEpoch++;
     final normalizedDir = remoteDir.trim().isEmpty ? '/DearFriend' : remoteDir.trim();
-    final endpointChanged = _config.webDavUrl.trim() != url.trim() ||
+    final credentialsChanged = _config.webDavUsername != username.trim() || _config.webDavUrl.trim() != url.trim();
+    final endpointChanged = credentialsChanged ||
         _config.normalizedWebDavRemoteDir != normalizedDir;
 
-    if (clearPassword) {
+    if (clearPassword || credentialsChanged && (password == null || password.isEmpty)) {
       await _secretStore.delete(_secretWebDavPasswordKey);
       _hasWebDavPassword = false;
     } else if (password != null && password.isNotEmpty) {
@@ -298,6 +323,8 @@ class CloudSyncCoordinator {
   }
 
   Future<void> saveOneDriveCustomClientId(String clientId) async {
+    if (_isSyncing) throw const SyncReviewException(SyncIssue.busy);
+    _settingsEpoch++;
     _config = _config.copyWith(oneDriveCustomClientId: clientId.trim());
     await _persistConfig(_config);
     _notify();
@@ -309,6 +336,8 @@ class CloudSyncCoordinator {
     String? passphrase,
     bool clearPassphrase = false,
   }) async {
+    if (_isSyncing) throw const SyncReviewException(SyncIssue.busy);
+    _settingsEpoch++;
     if (clearPassphrase) {
       await _secretStore.delete(_secretE2eePassphraseKey);
       _hasE2eePassphrase = false;
@@ -348,7 +377,8 @@ class CloudSyncCoordinator {
       await _applyOneDriveSignIn(result.account);
       return result.account;
     } catch (e) {
-      _lastError = CloudSyncTransport.redactError(e);
+      _diagnostic = SyncDiagnostic.from(e);
+      _lastError = null;
       rethrow;
     } finally {
       _isAuthenticatingOneDrive = false;
@@ -386,7 +416,8 @@ class CloudSyncCoordinator {
       await _applyOneDriveSignIn(result.account);
       return result.account;
     } catch (e) {
-      _lastError = CloudSyncTransport.redactError(e);
+      _diagnostic = SyncDiagnostic.from(e);
+      _lastError = null;
       rethrow;
     } finally {
       _isAuthenticatingOneDrive = false;
@@ -401,6 +432,8 @@ class CloudSyncCoordinator {
   }
 
   Future<void> signOutOneDrive() async {
+    if (_isSyncing) throw const SyncReviewException(SyncIssue.busy);
+    _settingsEpoch++;
     await _oneDriveAuth.signOut();
     _config = _config.copyWith(
       oneDriveAccountName: '',
@@ -416,6 +449,8 @@ class CloudSyncCoordinator {
   }
 
   Future<void> _applyOneDriveSignIn(CloudAccountInfo account) async {
+    if (_isSyncing) throw const SyncReviewException(SyncIssue.busy);
+    _settingsEpoch++;
     final accountChanged = _config.oneDriveAccountId.isNotEmpty &&
         account.accountId.isNotEmpty &&
         _config.oneDriveAccountId != account.accountId;
@@ -441,9 +476,11 @@ class CloudSyncCoordinator {
     String? webDavPassword,
   }) async {
     if (webDavUrl != null) {
+      final sameCredentialScope = webDavUrl.trim() == _config.webDavUrl.trim() &&
+          (webDavUsername ?? _config.webDavUsername).trim() == _config.webDavUsername.trim();
       final pwd = (webDavPassword != null && webDavPassword.isNotEmpty)
           ? webDavPassword
-          : (await _secretStore.read(_secretWebDavPasswordKey) ?? '');
+          : sameCredentialScope ? (await _secretStore.read(_secretWebDavPasswordKey) ?? '') : '';
       final probeConfig = _config.copyWith(
         backend: CloudSyncBackend.webDav,
         webDavPreset: webDavPreset ?? _config.webDavPreset,
@@ -462,9 +499,11 @@ class CloudSyncCoordinator {
       }
     }
 
+    final generation = _settingsEpoch;
     final transport = await _createActiveTransport();
     try {
       final info = await transport.testConnection();
+      if (generation != _settingsEpoch) throw const SyncReviewException(SyncIssue.stale);
       if (_config.backend == CloudSyncBackend.oneDrive) {
         _config = _config.copyWith(
           oneDriveAccountName: info.displayName,
@@ -474,6 +513,15 @@ class CloudSyncCoordinator {
               ? info.accountId
               : _config.oneDriveAccountId,
         );
+        if(transport is OneDriveTransport && transport.verifiedRootId != null) {
+          _rootAccount = _config.oneDriveAccountId;
+          _rootClient = _config.oneDriveCustomClientId;
+          _verifiedRoot = transport.verifiedRootId;
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('cloud_sync_root_account',_rootAccount!);
+          await prefs.setString('cloud_sync_root_client',_rootClient!);
+          await prefs.setString('cloud_sync_root_id',_verifiedRoot!);
+        }
         await _persistConfig(_config);
         _notify();
       }
@@ -483,12 +531,64 @@ class CloudSyncCoordinator {
     }
   }
 
+  /// Hold auto-sync/restore while a human is looking at precisely these records.
+  Future<SyncReview> beginReview() async {
+    if (_reviewing || _isSyncing || _inFlightSync != null || (isBusyGenerating?.call() ?? false)) throw const SyncReviewException(SyncIssue.busy);
+    _reviewing = true;
+    _notify();
+    final generation = _settingsEpoch;
+    CloudSyncTransport? transport;
+    try {
+      final config = _config;
+      transport = await _createActiveTransport(readOnly:true);
+      final pass = await _secretStore.read(_secretE2eePassphraseKey);
+      final review = await _engine.preview(transport:transport,config:config,e2eePassphrase:pass, readLocalMutationEpoch:()=>_localMutationEpoch);
+      if (_disposed || generation != _settingsEpoch) throw const SyncReviewException(SyncIssue.stale);
+      _activeReview = review;
+      _reviewSettingsEpoch = generation;
+      return review;
+    } catch(e) {
+      _reviewing = false;
+      _notify();
+      rethrow;
+    } finally { if (transport != null) _disposeTransport(transport); }
+  }
+
+  void cancelReview(SyncReview plan) {
+    if (!identical(plan,_activeReview)) return;
+    _activeReview = null;
+    _reviewing = false;
+    _notify();
+  }
+
+  Future<CloudSyncOutcome> applyReview(SyncReview plan, Map<(String,String),SyncSide> choices) async {
+    if (!identical(plan,_activeReview) || _reviewSettingsEpoch != _settingsEpoch) throw const SyncReviewException(SyncIssue.stale);
+    if (isBusyGenerating?.call() ?? false) throw const SyncReviewException(SyncIssue.busy);
+    _activeReview = null;
+    try { return await _runSync(silent:false,forcePush:false,review:plan, choices:Map.of(choices)); }
+    finally { _reviewing = false; _notify(); }
+  }
+
+  Future<void> _record(String operation,int revision,{SyncDiagnostic? failure}) async {
+    _timeline.insert(0,SyncLogEntry(clock(),_config.backend,operation,revision,failure));
+    if (_timeline.length > 80) _timeline.removeRange(80,_timeline.length);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefTimeline,_timeline.map((e)=>e.encode()).toList());
+    } catch (_) { /* Successful synchronization is independent of log retention. */ }
+  }
+
   /// Executes one cloud sync cycle. Coalesces concurrent requests safely while
   /// preserving each caller's [silent] error semantics and [forcePush] intent.
   Future<CloudSyncOutcome> syncNow({
     bool silent = false,
     bool forcePush = false,
   }) async {
+    if (_needsReviewedSync || _reviewing) {
+      if (!silent && _needsReviewedSync) throw const SyncReviewException(SyncIssue.published);
+      if (!silent) throw const SyncReviewException(SyncIssue.busy);
+      return CloudSyncOutcome(action:CloudSyncAction.upToDate,revision:_config.lastSyncedRevision,syncedAt:_config.lastSyncedAt ?? clock());
+    }
     final existing = _inFlightSync;
     if (existing != null) {
       if ((forcePush && !_inFlightForcePush) || _inFlightIsRestore) {
@@ -539,7 +639,7 @@ class CloudSyncCoordinator {
 
   Future<CloudSyncOutcome> _runSync({
     required bool silent,
-    required bool forcePush,
+    required bool forcePush, SyncReview? review, Map<(String,String),SyncSide> choices = const {},
   }) async {
     _autoSyncTimer?.cancel();
     _autoSyncTimer = null;
@@ -559,14 +659,15 @@ class CloudSyncCoordinator {
     try {
       transport = await _createActiveTransport();
       final passphrase = await _secretStore.read(_secretE2eePassphraseKey);
-      final outcome = await _engine.sync(
-        transport: transport,
-        config: _config,
-        e2eePassphrase: passphrase,
-        forcePush: forcePush,
-        readLocalMutationEpoch: () => _localMutationEpoch,
-      );
-
+      final generation = _settingsEpoch;
+      bool current() => !_disposed && generation == _settingsEpoch;
+      final outcome = review == null ? await _engine.sync(
+        transport:transport,config:_config,e2eePassphrase:passphrase,forcePush:forcePush,
+        readLocalMutationEpoch:()=>_localMutationEpoch,stillCurrent:current,
+      ) : await _engine.applyReview(plan:review,choices:choices,
+        transport:transport,config:_config,e2eePassphrase:passphrase,
+        readLocalMutationEpoch:()=>_localMutationEpoch,stillCurrent:current);
+      if (!current()) throw const SyncReviewException(SyncIssue.stale);
       final mutatedDuringSync = _localMutationEpoch != startMutationEpoch;
       _config = _config.copyWith(
         lastSyncedRevision: outcome.revision,
@@ -575,6 +676,10 @@ class CloudSyncCoordinator {
         lastSnapshotHash: outcome.snapshotHash,
         hasLocalChanges: mutatedDuringSync,
       );
+      _needsReviewedSync = false;
+      await (await SharedPreferences.getInstance()).remove(_prefPartial);
+      _diagnostic = null;
+      await _record(outcome.action.name,outcome.revision);
       _lastOutcome = outcome;
       _lastError = null;
       await _persistConfig(_config);
@@ -587,8 +692,13 @@ class CloudSyncCoordinator {
       }
       return outcome;
     } catch (e) {
-      final safeMsg = CloudSyncTransport.redactError(e);
-      _lastError = safeMsg;
+      _diagnostic = SyncDiagnostic.from(e);
+      _lastError = null;
+      if (e is SyncPublishedException) {
+        _needsReviewedSync = true;
+        await (await SharedPreferences.getInstance()).setBool(_prefPartial,true);
+      }
+      await _record(silent ? 'auto' : 'manual', e is SyncPublishedException ? e.outcome.revision : _config.lastSyncedRevision,failure:_diagnostic);
       rethrow;
     } finally {
       if (transport != null) {
@@ -611,6 +721,7 @@ class CloudSyncCoordinator {
   Future<CloudSyncOutcome> restoreHistorySnapshot(
     String historyRelativePath,
   ) async {
+    if (_reviewing) throw const SyncReviewException(SyncIssue.busy);
     while (_inFlightSync != null) {
       try {
         await _inFlightSync;
@@ -665,6 +776,10 @@ class CloudSyncCoordinator {
         lastSnapshotHash: outcome.snapshotHash,
         hasLocalChanges: mutatedDuringRestore,
       );
+      _needsReviewedSync = false;
+      await (await SharedPreferences.getInstance()).remove(_prefPartial);
+      _diagnostic = null;
+      await _record(outcome.action.name,outcome.revision);
       _lastOutcome = outcome;
       _lastError = null;
       await _persistConfig(_config);
@@ -674,7 +789,13 @@ class CloudSyncCoordinator {
       }
       return outcome;
     } catch (e) {
-      _lastError = CloudSyncTransport.redactError(e);
+      _diagnostic = SyncDiagnostic.from(e);
+      _lastError = null;
+      if (e is SyncPublishedException) {
+        _needsReviewedSync = true;
+        await (await SharedPreferences.getInstance()).setBool(_prefPartial,true);
+      }
+      await _record('restore', e is SyncPublishedException ? e.outcome.revision : _config.lastSyncedRevision,failure:_diagnostic);
       rethrow;
     } finally {
       if (transport != null) {
@@ -685,14 +806,14 @@ class CloudSyncCoordinator {
     }
   }
 
-  Future<CloudSyncTransport> _createActiveTransport() async {
+  Future<CloudSyncTransport> _createActiveTransport({bool readOnly=false}) async {
     final webDavPwd = await _secretStore.read(_secretWebDavPasswordKey) ?? '';
-    return _buildTransport(_config, webDavPwd);
+    return _buildTransport(_config, webDavPwd,readOnly:readOnly);
   }
 
   CloudSyncTransport _buildTransport(
     CloudSyncConfig config,
-    String webDavPassword,
+    String webDavPassword, {bool readOnly=false}
   ) {
     if (transportFactory != null) {
       return transportFactory!(config, webDavPassword, _oneDriveAuth);
@@ -700,6 +821,8 @@ class CloudSyncCoordinator {
     return switch (config.backend) {
       CloudSyncBackend.oneDrive => OneDriveTransport(
           authService: _oneDriveAuth,
+          readOnlyCredentials:readOnly,
+          readOnlyRootId:_rootAccount == config.oneDriveAccountId && _rootClient == config.oneDriveCustomClientId ? _verifiedRoot : null,
           clientId: config.oneDriveCustomClientId,
         ),
       CloudSyncBackend.webDav => WebDavTransport(

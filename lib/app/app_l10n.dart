@@ -7,9 +7,12 @@ import '../data/models/care_event.dart';
 import '../data/models/memory_item.dart';
 import 'app_state.dart';
 
+import '../services/sync/cloud_sync_engine.dart';
+
 part 'care_l10n.dart';
 part 'provider_routing_l10n.dart';
 part 'friend_manager_l10n.dart';
+part 'sync_review_l10n.dart';
 
 enum AppLanguage {
   zhHans('zh_hans', '简体中文', Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans')),

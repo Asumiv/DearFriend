@@ -76,6 +76,7 @@ abstract class CloudSyncTransport {
     Uint8List bytes, {
     String? contentType,
     String? ifMatchETag,
+    bool ifAbsent = false,
   });
 
   /// Deletes a file relative to the sync root (missing files are ignored).

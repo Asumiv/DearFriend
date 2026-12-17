@@ -38,6 +38,7 @@ import '../services/pacing_engine.dart';
 import '../services/proactive_checkin_service.dart';
 import '../services/prompt_builder.dart';
 import '../services/sync/cloud_sync_coordinator.dart';
+import '../services/sync/cloud_sync_engine.dart';
 import '../services/sync/onedrive_auth_service.dart';
 import '../services/token_estimator.dart';
 import 'app_info.dart';
@@ -809,6 +810,12 @@ class AppState extends ChangeNotifier {
     bool silent = false,
     bool forcePush = false,
   }) => _CloudActions(this)._syncCloudNowImpl(silent: silent, forcePush: forcePush);
+
+  Future<SyncReview> previewCloudSync() => _cloudSync.beginReview();
+  void cancelCloudSyncPreview(SyncReview plan) => _cloudSync.cancelReview(plan);
+  Future<CloudSyncOutcome> applyCloudSyncPreview(SyncReview plan,Map<(String,String),SyncSide> choices) => _cloudSync.applyReview(plan,choices);
+  List<SyncLogEntry> get cloudSyncTimeline => _cloudSync.timeline;
+  SyncDiagnostic? get cloudSyncDiagnostic => _cloudSync.diagnostic;
 
   Future<List<CloudHistoryEntry>> listCloudSyncHistory() => _CloudActions(this)._listCloudSyncHistoryImpl();
 

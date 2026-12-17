@@ -70,7 +70,11 @@ class _MemorySyncTransport implements CloudSyncTransport {
     Uint8List bytes, {
     String? contentType,
     String? ifMatchETag,
+    bool ifAbsent = false,
   }) async {
+    if (ifAbsent && files.containsKey(relativePath)) {
+      throw const CloudSyncTransportException('Already exists', isConflict:true,statusCode:412);
+    }
     files[relativePath] = Uint8List.fromList(bytes);
     final e = '"e-${++_seq}"';
     etags[relativePath] = e;
@@ -331,12 +335,15 @@ void main() {
         if (await dirB.exists()) await dirB.delete(recursive: true);
       });
 
+      final dbA = DatabaseHelper(customPath:'${dirA.path}/device.sqlite');
+      final dbB = DatabaseHelper(customPath:'${dirB.path}/device.sqlite');
+      addTearDown(() async { await dbA.close(); await dbB.close(); });
       final storeA = LocalStore(
-        DatabaseHelper(customPath: inMemoryDatabasePath),
+        dbA,
         secretStore: InMemorySecretStore(),
       );
       final storeB = LocalStore(
-        DatabaseHelper(customPath: inMemoryDatabasePath),
+        dbB,
         secretStore: InMemorySecretStore(),
       );
       final imgA = ChatImageStore(customRootDir: dirA);

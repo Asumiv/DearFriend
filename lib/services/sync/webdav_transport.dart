@@ -266,6 +266,7 @@ class WebDavTransport implements CloudSyncTransport {
     Uint8List bytes, {
     String? contentType,
     String? ifMatchETag,
+    bool ifAbsent = false,
   }) async {
     final segs = _splitSegments(relativePath);
     if (segs.length > 1) {
@@ -278,6 +279,7 @@ class WebDavTransport implements CloudSyncTransport {
     final headers = <String, String>{
       'Content-Type': contentType ?? 'application/octet-stream',
     };
+    if (ifAbsent) headers['If-None-Match'] = '*';
     if (ifMatchETag != null && ifMatchETag.trim().isNotEmpty) {
       headers['If-Match'] = ifMatchETag.trim();
     }
