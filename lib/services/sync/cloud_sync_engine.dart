@@ -868,6 +868,9 @@ class CloudSyncEngine {
         localWon = false;
       }
 
+      final barriers = [lp?.modelContextBarrier, rp?.modelContextBarrier].nonNulls.toList()
+        ..sort((a, b) => b.compareTo(a));
+      if (barriers.isNotEmpty) winner = winner.copyWith(modelContextBarrier: barriers.first);
       if (isDeleted(SyncEntityType.persona, id, winner.updatedAt)) {
         continue;
       }
@@ -893,9 +896,12 @@ class CloudSyncEngine {
         continue;
       }
       final existing = messageMap[msg.id];
-      if (existing == null ||
-          !msg.effectiveUpdatedAt.isBefore(existing.effectiveUpdatedAt)) {
+      if (existing == null) {
         messageMap[msg.id] = msg;
+      } else if (msg.effectiveUpdatedAt.isBefore(existing.effectiveUpdatedAt)) {
+        messageMap[msg.id] = ChatMessage.mergeVersions(existing, msg);
+      } else {
+        messageMap[msg.id] = ChatMessage.mergeVersions(msg, existing);
       }
     }
     final mergedMessages = messageMap.values.toList()

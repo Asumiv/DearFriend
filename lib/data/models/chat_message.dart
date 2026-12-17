@@ -17,6 +17,12 @@ class ChatMessage {
     this.source,
     this.imagePaths = const [],
     this.updatedAt,
+    this.replyToMessageId,
+    this.favorite = false,
+    this.pinned = false,
+    this.excludedFromContext = false,
+    this.alternativeToId,
+    this.hasManagementMetadata = false,
   });
 
   final String id;
@@ -25,6 +31,14 @@ class ChatMessage {
   final String content;
   final DateTime createdAt;
   final DateTime? updatedAt;
+  final String? replyToMessageId;
+  final bool favorite;
+  final bool pinned;
+  final bool excludedFromContext;
+  final String? alternativeToId;
+  final bool hasManagementMetadata;
+  bool get hasChatMetadata => hasManagementMetadata || favorite || pinned ||
+      excludedFromContext || replyToMessageId != null || alternativeToId != null;
 
   DateTime get effectiveUpdatedAt => updatedAt ?? createdAt;
 
@@ -53,6 +67,7 @@ class ChatMessage {
   bool get hasRenderableBody => content.trim().isNotEmpty || hasImages;
 
   bool get isValidHistoryMessage => !isError && hasRenderableBody;
+  bool get isModelContextAllowed => isValidHistoryMessage && !excludedFromContext;
 
   ChatMessage copyWith({
     String? id,
@@ -66,6 +81,14 @@ class ChatMessage {
     bool clearSource = false,
     List<String>? imagePaths,
     DateTime? updatedAt,
+    String? replyToMessageId,
+    bool clearReplyTo = false,
+    bool? favorite,
+    bool? pinned,
+    bool? excludedFromContext,
+    String? alternativeToId,
+    bool clearAlternativeTo = false,
+    bool? hasManagementMetadata,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -78,6 +101,12 @@ class ChatMessage {
       source: clearSource ? null : (source ?? this.source),
       imagePaths: imagePaths ?? this.imagePaths,
       updatedAt: updatedAt ?? this.updatedAt,
+      replyToMessageId: clearReplyTo ? null : replyToMessageId ?? this.replyToMessageId,
+      favorite: favorite ?? this.favorite,
+      pinned: pinned ?? this.pinned,
+      excludedFromContext: excludedFromContext ?? this.excludedFromContext,
+      alternativeToId: clearAlternativeTo ? null : alternativeToId ?? this.alternativeToId,
+      hasManagementMetadata: hasManagementMetadata ?? this.hasManagementMetadata,
     );
   }
 
@@ -105,6 +134,26 @@ class ChatMessage {
     return const [];
   }
 
+  /// A pre-v10 client cannot erase metadata by reserializing an edited row.
+  static ChatMessage mergeVersions(ChatMessage latest, ChatMessage other) {
+    if (latest.hasChatMetadata || !other.hasChatMetadata ||
+        latest.personaId != other.personaId) {
+      return latest;
+    }
+    return latest.copyWith(
+      // A legacy export never had the hidden content or attachment paths.
+      content: other.excludedFromContext ? other.content : latest.content,
+      imagePaths: other.excludedFromContext ? other.imagePaths : latest.imagePaths,
+      isError: other.excludedFromContext ? other.isError : latest.isError,
+      replyToMessageId: other.replyToMessageId,
+      favorite: other.favorite,
+      pinned: other.pinned,
+      excludedFromContext: other.excludedFromContext,
+      alternativeToId: other.alternativeToId,
+      hasManagementMetadata: true,
+    );
+  }
+
   Map<String, dynamic> toDbMap() {
     return {
       'id': id,
@@ -117,6 +166,12 @@ class ChatMessage {
       'source': source,
       'image_paths': imagePaths.isEmpty ? '' : jsonEncode(imagePaths),
       'updated_at': effectiveUpdatedAt.millisecondsSinceEpoch,
+      'reply_to_message_id': replyToMessageId,
+      'favorite': favorite ? 1 : 0,
+      'pinned': pinned ? 1 : 0,
+      'context_excluded': excludedFromContext ? 1 : 0,
+      'alternative_to_id': alternativeToId,
+      'management_version': hasChatMetadata ? 1 : 0,
     };
   }
 
@@ -138,6 +193,12 @@ class ChatMessage {
       isError: (map['is_error'] as int? ?? 0) == 1,
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
       imagePaths: decodeImagePaths(map['image_paths']),
+      replyToMessageId: map['reply_to_message_id'] as String?,
+      favorite: map['favorite'] == 1,
+      pinned: map['pinned'] == 1,
+      excludedFromContext: map['context_excluded'] == 1,
+      alternativeToId: map['alternative_to_id'] as String?,
+      hasManagementMetadata: map['management_version'] == 1,
       updatedAt: (rawUpdated != null && rawUpdated > 0)
           ? DateTime.fromMillisecondsSinceEpoch(rawUpdated)
           : createdAt,
@@ -149,18 +210,32 @@ class ChatMessage {
       'id': id,
       'personaId': personaId,
       'role': role.name,
-      'content': content,
+      // Older app versions see an empty error placeholder, not model context.
+      'content': excludedFromContext ? '' : content,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': effectiveUpdatedAt.toIso8601String(),
       'groupId': groupId,
-      'isError': isError,
+      'isError': excludedFromContext || isError,
       if (source != null && source!.isNotEmpty) 'source': source,
-      if (imagePaths.isNotEmpty) 'imagePaths': imagePaths,
+      if (imagePaths.isNotEmpty && !excludedFromContext) 'imagePaths': imagePaths,
+      if (hasChatMetadata) 'chatMeta': {
+        'version': 1,
+        if (replyToMessageId != null) 'replyTo': replyToMessageId,
+        if (favorite) 'favorite': true,
+        if (pinned) 'pinned': true,
+        if (alternativeToId != null) 'alternativeTo': alternativeToId,
+        if (excludedFromContext) 'localBody': {
+          'content': content, 'isError': isError,
+          if (imagePaths.isNotEmpty) 'imagePaths': imagePaths,
+        },
+      },
     };
   }
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final rawSource = (json['source'] as String?)?.trim();
+    final meta = json['chatMeta'] is Map ? json['chatMeta'] as Map : const {};
+    final local = meta['localBody'] is Map ? meta['localBody'] as Map : null;
     final createdAt = json['createdAt'] != null
         ? DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now()
         : DateTime.now();
@@ -173,12 +248,18 @@ class ChatMessage {
       role: (json['role'] as String) == 'user'
           ? MessageRole.user
           : MessageRole.assistant,
-      content: json['content'] as String? ?? '',
+      content: (local?['content'] as String?) ?? (json['content'] as String? ?? ''),
       createdAt: createdAt,
       groupId: json['groupId'] as String?,
-      isError: json['isError'] as bool? ?? false,
+      isError: (local?['isError'] as bool?) ?? (json['isError'] as bool? ?? false),
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
-      imagePaths: decodeImagePaths(json['imagePaths']),
+      imagePaths: decodeImagePaths(local == null ? json['imagePaths'] : local['imagePaths']),
+      replyToMessageId: meta['replyTo'] as String?,
+      favorite: meta['favorite'] == true,
+      pinned: meta['pinned'] == true,
+      excludedFromContext: local != null,
+      alternativeToId: meta['alternativeTo'] as String?,
+      hasManagementMetadata: meta['version'] == 1,
       updatedAt: updatedAt,
     );
   }

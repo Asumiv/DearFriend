@@ -12,6 +12,7 @@ class ContextSummaryChunk {
     this.level = 0,
     required this.createdAt,
     this.updatedAt,
+    this.modelContextBarrier,
   });
 
   final String id;
@@ -29,6 +30,7 @@ class ContextSummaryChunk {
   final int level;
   final DateTime createdAt;
   final DateTime? updatedAt;
+  final DateTime? modelContextBarrier;
 
   DateTime get effectiveUpdatedAt => updatedAt ?? createdAt;
 
@@ -45,6 +47,7 @@ class ContextSummaryChunk {
     int? level,
     DateTime? createdAt,
     DateTime? updatedAt,
+    DateTime? modelContextBarrier,
   }) {
     return ContextSummaryChunk(
       id: id ?? this.id,
@@ -59,6 +62,7 @@ class ContextSummaryChunk {
       level: level ?? this.level,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      modelContextBarrier: modelContextBarrier ?? this.modelContextBarrier,
     );
   }
 
@@ -76,6 +80,7 @@ class ContextSummaryChunk {
       'level': level,
       'created_at': createdAt.millisecondsSinceEpoch,
       'updated_at': effectiveUpdatedAt.millisecondsSinceEpoch,
+      'model_context_barrier': modelContextBarrier?.millisecondsSinceEpoch,
     };
   }
 
@@ -107,6 +112,8 @@ class ContextSummaryChunk {
       estimatedTokens: (map['estimated_tokens'] as num?)?.toInt() ?? 0,
       level: (map['level'] as num?)?.toInt() ?? 0,
       createdAt: createdAt,
+      modelContextBarrier: map['model_context_barrier'] is int
+          ? DateTime.fromMillisecondsSinceEpoch(map['model_context_barrier'] as int) : null,
       updatedAt: (rawUpdated != null && rawUpdated > 0)
           ? DateTime.fromMillisecondsSinceEpoch(rawUpdated)
           : createdAt,
@@ -127,6 +134,7 @@ class ContextSummaryChunk {
       'level': level,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': effectiveUpdatedAt.toIso8601String(),
+      if (modelContextBarrier != null) 'modelContextBarrier': modelContextBarrier!.toUtc().toIso8601String(),
     };
   }
 
@@ -155,6 +163,8 @@ class ContextSummaryChunk {
       level: (json['level'] as num?)?.toInt() ?? 0,
       createdAt: createdAt,
       updatedAt: updatedAt,
+      modelContextBarrier: json['modelContextBarrier'] is String
+          ? DateTime.tryParse(json['modelContextBarrier'] as String) : null,
     );
   }
 }

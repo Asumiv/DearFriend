@@ -12,6 +12,9 @@ class Persona {
     this.humanizedPacing = true,
     this.providerId,
     this.conversationSummary = '',
+    this.modelContextBarrier,
+    this.rollingSummaryAt,
+    this.rollingSummaryBarrier,
     this.turnsSinceMemoryExtract = 0,
     this.compressedUntilMessageId,
     this.compressedUntilTime,
@@ -21,6 +24,10 @@ class Persona {
     required this.createdAt,
     required this.updatedAt,
   });
+
+  static DateTime? _fromMillis(Object? raw) =>
+      raw is int ? DateTime.fromMillisecondsSinceEpoch(raw) : null;
+  static DateTime? _fromIso(Object? raw) => raw is String ? DateTime.tryParse(raw) : null;
 
   static const int defaultProactiveIdleHours = 8;
   static const List<int> proactiveIdleHourOptions = [4, 8, 12, 24, 48, 72];
@@ -37,6 +44,13 @@ class Persona {
   final bool humanizedPacing;
   final String? providerId;
   final String conversationSummary;
+  final DateTime? modelContextBarrier;
+  final DateTime? rollingSummaryAt;
+  final DateTime? rollingSummaryBarrier;
+
+  bool mayUseRollingSummary(DateTime? barrier) => barrier == null ||
+      (rollingSummaryBarrier?.millisecondsSinceEpoch == barrier.millisecondsSinceEpoch &&
+          !(rollingSummaryAt?.isBefore(barrier) ?? true));
   final int turnsSinceMemoryExtract;
 
   /// Watermark: ID of the last message already folded into `context_summaries`.
@@ -73,6 +87,11 @@ class Persona {
     String? providerId,
     bool clearProviderId = false,
     String? conversationSummary,
+    DateTime? modelContextBarrier,
+    DateTime? rollingSummaryAt,
+    DateTime? rollingSummaryBarrier,
+    bool clearModelContextBarrier = false,
+    bool clearRollingSummaryAt = false,
     int? turnsSinceMemoryExtract,
     String? compressedUntilMessageId,
     DateTime? compressedUntilTime,
@@ -98,6 +117,9 @@ class Persona {
       humanizedPacing: humanizedPacing ?? this.humanizedPacing,
       providerId: clearProviderId ? null : (providerId ?? this.providerId),
       conversationSummary: conversationSummary ?? this.conversationSummary,
+      modelContextBarrier: clearModelContextBarrier ? null : modelContextBarrier ?? this.modelContextBarrier,
+      rollingSummaryAt: clearRollingSummaryAt ? null : rollingSummaryAt ?? this.rollingSummaryAt,
+      rollingSummaryBarrier: clearRollingSummaryAt ? null : rollingSummaryBarrier ?? this.rollingSummaryBarrier,
       turnsSinceMemoryExtract:
           turnsSinceMemoryExtract ?? this.turnsSinceMemoryExtract,
       compressedUntilMessageId: clearCompressionWatermark
@@ -131,6 +153,9 @@ class Persona {
       'humanized_pacing': humanizedPacing ? 1 : 0,
       'provider_id': providerId,
       'conversation_summary': conversationSummary,
+      'model_context_barrier': modelContextBarrier?.millisecondsSinceEpoch,
+      'rolling_summary_at': rollingSummaryAt?.millisecondsSinceEpoch,
+      'rolling_summary_barrier': rollingSummaryBarrier?.millisecondsSinceEpoch,
       'turns_since_memory_extract': turnsSinceMemoryExtract,
       'compressed_until_message_id': compressedUntilMessageId,
       'compressed_until_time': compressedUntilTime?.millisecondsSinceEpoch,
@@ -156,6 +181,9 @@ class Persona {
       humanizedPacing: (map['humanized_pacing'] as int? ?? 1) == 1,
       providerId: map['provider_id'] as String?,
       conversationSummary: map['conversation_summary'] as String? ?? '',
+      modelContextBarrier: _fromMillis(map['model_context_barrier']),
+      rollingSummaryAt: _fromMillis(map['rolling_summary_at']),
+      rollingSummaryBarrier: _fromMillis(map['rolling_summary_barrier']),
       turnsSinceMemoryExtract:
           (map['turns_since_memory_extract'] as num?)?.toInt() ?? 0,
       compressedUntilMessageId: map['compressed_until_message_id'] as String?,
@@ -192,7 +220,13 @@ class Persona {
       'userNickname': userNickname,
       'humanizedPacing': humanizedPacing,
       'providerId': providerId,
-      'conversationSummary': conversationSummary,
+      'conversationSummary': mayUseRollingSummary(modelContextBarrier) ? conversationSummary : '',
+      if (modelContextBarrier != null) 'modelContextBarrier': modelContextBarrier!.toUtc().toIso8601String(),
+      if (rollingSummaryAt != null) 'rollingSummaryAt': rollingSummaryAt!.toUtc().toIso8601String(),
+      if (rollingSummaryBarrier != null)
+        'rollingSummaryBarrier': rollingSummaryBarrier!.toUtc().toIso8601String(),
+      if (!mayUseRollingSummary(modelContextBarrier))
+        'localConversationSummary': conversationSummary,
       'turnsSinceMemoryExtract': turnsSinceMemoryExtract,
       if (compressedUntilMessageId != null)
         'compressedUntilMessageId': compressedUntilMessageId,
@@ -224,7 +258,11 @@ class Persona {
       userNickname: json['userNickname'] as String? ?? '',
       humanizedPacing: json['humanizedPacing'] as bool? ?? true,
       providerId: json['providerId'] as String?,
-      conversationSummary: json['conversationSummary'] as String? ?? '',
+      conversationSummary: (json['localConversationSummary'] as String?) ??
+          (json['conversationSummary'] as String? ?? ''),
+      modelContextBarrier: _fromIso(json['modelContextBarrier']),
+      rollingSummaryAt: _fromIso(json['rollingSummaryAt']),
+      rollingSummaryBarrier: _fromIso(json['rollingSummaryBarrier']),
       turnsSinceMemoryExtract:
           (json['turnsSinceMemoryExtract'] as num?)?.toInt() ?? 0,
       compressedUntilMessageId: json['compressedUntilMessageId'] as String?,

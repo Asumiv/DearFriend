@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 9;
+  static const _dbVersion = 10;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -153,6 +153,7 @@ class DatabaseHelper {
 
     await _addMemoryV9Columns(db);
     await _createContextSummariesTable(db);
+    await _addChatV10Columns(db);
     await _createImChannelsTable(db);
     await _createSyncTombstonesTable(db);
   }
@@ -192,6 +193,32 @@ class DatabaseHelper {
 
     for (final column in _memoryV9Columns.entries) {
       await _addColumnIfMissing(db, 'memories', column.key, column.value);
+    }
+  }
+
+  Future<void> _addChatV10Columns(Database db) async {
+    const fields = <String, String>{
+      'reply_to_message_id': 'TEXT',
+      'favorite': 'INTEGER NOT NULL DEFAULT 0',
+      'pinned': 'INTEGER NOT NULL DEFAULT 0',
+      'context_excluded': 'INTEGER NOT NULL DEFAULT 0',
+      'alternative_to_id': 'TEXT',
+      'management_version': 'INTEGER NOT NULL DEFAULT 0',
+    };
+    // Some historical databases and migration fixtures are partial.
+    if ((await db.rawQuery('PRAGMA table_info(messages)')).isNotEmpty) {
+      for (final field in fields.entries) {
+        await _addColumnIfMissing(db, 'messages', field.key, field.value);
+      }
+    }
+    if ((await db.rawQuery('PRAGMA table_info(personas)')).isNotEmpty) {
+      await _addColumnIfMissing(db, 'personas', 'model_context_barrier', 'INTEGER');
+      await _addColumnIfMissing(db, 'personas', 'rolling_summary_at', 'INTEGER');
+      await _addColumnIfMissing(db, 'personas', 'rolling_summary_barrier', 'INTEGER');
+    }
+    await _addColumnIfMissing(db, 'memories', 'source_role', 'TEXT');
+    if ((await db.rawQuery('PRAGMA table_info(context_summaries)')).isNotEmpty) {
+      await _addColumnIfMissing(db, 'context_summaries', 'model_context_barrier', 'INTEGER');
     }
   }
 
@@ -301,6 +328,9 @@ class DatabaseHelper {
     }
     if (oldVersion < 9) {
       await _addMemoryV9Columns(db);
+    }
+    if (oldVersion < 10) {
+      await _addChatV10Columns(db);
     }
     if (oldVersion < 8) {
       await db.execute('''

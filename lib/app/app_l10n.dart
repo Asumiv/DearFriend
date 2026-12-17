@@ -244,6 +244,66 @@ class AppL10n {
   String get copyContent => _pick('复制内容', '複製內容', 'Copy message');
   String get regenerateReply => _pick('重新生成回复', '重新生成回覆', 'Regenerate reply');
   String get regenerate => _pick('重新生成', '重新生成', 'Regenerate');
+  String get chatQuoteReply => _pick('引用回复', '引用回覆', 'Quote reply');
+  String get chatFavorite => _pick('收藏消息', '收藏訊息', 'Favorite message');
+  String get chatUnfavorite => _pick('取消收藏', '取消收藏', 'Remove favorite');
+  String get chatFavorites => _pick('收藏与置顶', '收藏與置頂', 'Favorites and pinned');
+  String get chatNoFavorites => _pick('还没有收藏或置顶的消息。', '尚未收藏或置頂訊息。', 'No favorite or pinned messages yet.');
+  String get chatPin => _pick('置顶消息', '置頂訊息', 'Pin message');
+  String get chatUnpin => _pick('取消置顶', '取消置頂', 'Unpin message');
+  String get chatSaveMemory => _pick('存为长期记忆', '存為長期記憶', 'Save as long-term memory');
+  String get chatMemorySaved => _pick('已保存为长期记忆', '已儲存為長期記憶', 'Saved as long-term memory');
+  String get chatExclude => _pick('从模型上下文排除', '從模型上下文排除', 'Exclude from model context');
+  String get chatInclude => _pick('恢复模型上下文', '恢復模型上下文', 'Include in model context');
+  String get chatLocalOnly => _pick('仅在本地显示', '僅本機顯示', 'Kept out of model context');
+  String get chatExcludedHint => _pick(
+    '消息仍保留在聊天记录中，不会用于后续模型请求。已发送过的请求无法撤回。',
+    '訊息仍保留於聊天紀錄，不會用於後續模型請求。已傳送的請求無法撤回。',
+    'The message stays in chat and is omitted from future model requests. Earlier requests cannot be recalled.',
+  );
+  String get chatQuoteUnavailable => _pick('引用原消息不可用', '引用原訊息無法查看', 'Quoted message unavailable');
+  String get chatImageAttachment => _pick('图片消息', '圖片訊息', 'Image message');
+  String get chatEditMessage => _pick('编辑消息', '編輯訊息', 'Edit message');
+  String get chatAlternative => _pick('备选回复', '備選回覆', 'Alternative reply');
+  String get chatAlternativeReady => _pick(
+    '已创建备选回复，保留原回复。', '已建立備選回覆，保留原回覆。',
+    'Alternative created. The original reply was kept.',
+  );
+  String get chatRegenerateNote => _pick(
+    '使用这条回复之前的对话生成一个备选版本，保留原回复及后续消息。',
+    '使用這則回覆之前的對話產生備選版本，保留原回覆及後續訊息。',
+    'Generate an alternative from earlier messages without changing the original or later messages.',
+  );
+  String get chatBranch => _pick('从这里创建分支', '從這裡建立分支', 'Branch from here');
+  String get chatBranchHint => _pick(
+    '复制截止此处的消息到一个新的独立会话，原聊天不会更改。',
+    '複製到這裡的訊息到新的獨立對話，原聊天不會變更。',
+    'Copy messages up to this point into a new conversation without changing the original.',
+  );
+  String chatBranchName(String name) => _pick('$name · 分支', '$name · 分支', '$name · Branch');
+  String get chatSelect => _pick('多选消息', '多選訊息', 'Select messages');
+  String chatSelected(int count) => _pick('已选 $count 条', '已選 $count 則', '$count selected');
+  String get chatSelectAll => _pick('全选', '全選', 'Select all');
+  String get chatExportUser => _pick('我', '我', 'Me');
+  String get chatExportText => _pick('导出为文本', '匯出為文字', 'Export as text');
+  String get chatExportImage => _pick('导出聊天长图', '匯出聊天長圖', 'Export long image');
+  String get chatExportTooLong => _pick(
+    '长图超过尺寸限制，请选择较少的消息后再导出。',
+    '長圖超過尺寸限制，請選較少的訊息再匯出。',
+    'The image exceeds the size limit. Select fewer messages and try again.',
+  );
+  String get chatExportDone => _pick('聊天已导出', '聊天已匯出', 'Chat exported');
+  String chatDeleteSelected(int count) => _pick('删除 $count 条消息？', '刪除 $count 則訊息？', 'Delete $count selected messages?');
+  String get chatDeleteSelectedHint => _pick(
+    '只删除所选消息。此操作无法撤消。',
+    '只刪除所選訊息。此操作無法復原。',
+    'Only the selected messages will be removed. This cannot be undone.',
+  );
+  String get chatManageFailed => _pick(
+    '操作未完成，消息可能已变动。', '操作未完成，訊息可能已變動。',
+    'Could not complete the action. The message may have changed.',
+  );
+
   String get deleteMessage => _pick('删除此条消息', '刪除此則訊息', 'Delete message');
 
   String formatFriendlyTime(DateTime dt, {DateTime? now}) {

@@ -487,6 +487,7 @@ class LocalStore {
     String personaId, {
     required int turnLimit,
     int pageSize = 128,
+    bool forModel = false,
   }) async {
     if (turnLimit <= 0) return const [];
     if (pageSize <= 0) throw ArgumentError.value(pageSize, 'pageSize');
@@ -510,7 +511,7 @@ class LocalStore {
         );
         for (final row in rows) {
           final message = ChatMessage.fromDbMap(row);
-          if (!message.isValidHistoryMessage) continue;
+          if (forModel ? !message.isModelContextAllowed : !message.isValidHistoryMessage) continue;
           if (message.role != previousRole) {
             if (turns == turnLimit) return newestFirst.reversed.toList();
             turns++;
@@ -585,6 +586,107 @@ class LocalStore {
           : null,
       lastValidMessageIsProactive: source == 'proactive',
     );
+  }
+
+  Future<ChatMessage?> getChatMessage(String personaId, String id) async {
+    final db = await _db;
+    final rows = await db.query('messages', where: 'persona_id = ? AND id = ?',
+        whereArgs: [personaId, id], limit: 1);
+    return rows.isEmpty ? null : ChatMessage.fromDbMap(rows.single);
+  }
+
+  Future<DateTime?> inferredModelContextBarrier(String personaId) async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT MAX(updated_at) AS latest FROM messages WHERE persona_id = ? '
+      'AND context_excluded = 1 AND alternative_to_id IS NULL', [personaId]);
+    final ms = rows.single['latest'] as int?;
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  Future<void> _invalidateDerivedContext(
+    DatabaseExecutor db, String personaId, DateTime at,
+  ) async {
+    final millis = at.millisecondsSinceEpoch;
+    await db.rawUpdate(
+      'UPDATE personas SET model_context_barrier = MAX(COALESCE(model_context_barrier, 0), ?), '
+      'updated_at = MAX(updated_at + 1, ?) WHERE id = ?',
+      [millis, millis, personaId],
+    );
+  }
+
+  Future<ChatMessage?> updateChatMessageManagement(
+    String personaId, String id, {
+    String? content, bool? favorite, bool? pinned, bool? excludedFromContext,
+  }) async {
+    final db = await _db;
+    final next = await db.transaction((txn) async {
+      final rows = await txn.query('messages', where: 'persona_id = ? AND id = ?',
+          whereArgs: [personaId, id], limit: 1);
+      if (rows.isEmpty) return null;
+      final original = ChatMessage.fromDbMap(rows.single);
+      final now = DateTime.now();
+      final updatedAt = now.isAfter(original.effectiveUpdatedAt)
+          ? now : original.effectiveUpdatedAt.add(const Duration(milliseconds: 1));
+      final proposed = original.copyWith(
+        content: content, favorite: favorite, pinned: pinned,
+        excludedFromContext: excludedFromContext, updatedAt: updatedAt,
+        hasManagementMetadata: true,
+      );
+      if (!proposed.hasRenderableBody) return null;
+      await txn.update('messages', proposed.toDbMap(), where: 'persona_id = ? AND id = ?',
+          whereArgs: [personaId, id]);
+      if (proposed.content != original.content ||
+          (proposed.excludedFromContext && !original.excludedFromContext)) {
+        await _invalidateDerivedContext(txn, personaId, updatedAt);
+      }
+      return proposed;
+    });
+    if (next != null) _notifyMutated();
+    return next;
+  }
+
+  Future<List<ChatMessage>> deleteSelectedChatMessages(
+    String personaId, Set<String> ids,
+  ) async {
+    if (ids.isEmpty) return const [];
+    final db = await _db;
+    final at = DateTime.now();
+    final removed = await db.transaction((txn) async {
+      final result = <ChatMessage>[];
+      final ordered = ids.toList();
+      for (var start = 0; start < ordered.length; start += 250) {
+        final page = ordered.skip(start).take(250).toList();
+        final where = 'persona_id = ? AND id IN (${List.filled(page.length, '?').join(',')})';
+        final args = [personaId, ...page];
+        final rows = await txn.query('messages', where: where, whereArgs: args);
+        if (rows.isEmpty) continue;
+        await txn.delete('messages', where: where, whereArgs: args);
+        for (final row in rows) {
+          final message = ChatMessage.fromDbMap(row);
+          result.add(message);
+          await _recordTombstone(txn, SyncEntityType.message, message.id, at: at);
+        }
+      }
+      if (result.isNotEmpty) await _invalidateDerivedContext(txn, personaId, at);
+      return result;
+    });
+    if (removed.isNotEmpty) _notifyMutated();
+    return removed;
+  }
+
+  Future<void> createChatBranch(Persona branch, List<ChatMessage> messages) async {
+    final db = await _db;
+    await db.transaction((txn) async {
+      await txn.insert('personas', branch.toDbMap());
+      final batch = txn.batch();
+      for (final message in messages) {
+        if (message.personaId != branch.id) throw ArgumentError('Mismatched branch history');
+        batch.insert('messages', message.toDbMap());
+      }
+      await batch.commit(noResult: true);
+    });
+    _notifyMutated();
   }
 
   Future<void> insertMessage(ChatMessage message) async {
@@ -706,6 +808,25 @@ class LocalStore {
     return rows.map(MemoryItem.fromDbMap).toList();
   }
 
+  Future<List<MemoryItem>> getModelMemories(
+    String personaId, {required bool contextInvalidated}
+  ) async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT m.* FROM memories m '
+      'LEFT JOIN messages source ON source.id = m.source_message_id '
+      'AND source.persona_id = m.persona_id '
+      'WHERE m.persona_id = ? AND COALESCE(source.context_excluded, 0) = 0 '
+      'AND (? = 0 OR (m.source_message_id IS NULL AND m.importance IS NOT NULL) '
+      'OR (source.id IS NOT NULL AND (m.source_text IS NULL '
+      'OR (m.source_text = ? AND TRIM(source.image_paths) != ?) '
+      'OR (m.source_text != ? AND instr(source.content, m.source_text) > 0)))) '
+      'ORDER BY m.created_at DESC, m.rowid DESC',
+      [personaId, contextInvalidated ? 1 : 0, '', '', ''],
+    );
+    return rows.map(MemoryItem.fromDbMap).toList();
+  }
+
   Future<List<MemoryItem>> getAllMemories() async {
     final db = await _db;
     final rows = await db.query(
@@ -754,9 +875,9 @@ class LocalStore {
     );
     if (rows.isEmpty) return null;
     final message = ChatMessage.fromDbMap(rows.single);
-    if (message.role != MessageRole.user || message.isError ||
+    if (message.role != source.role || message.isError ||
         !message.createdAt.isAtSameMomentAs(source.createdAt) ||
-        !message.content.contains(source.text)) {
+        (source.text.isEmpty ? !message.hasImages : !message.content.contains(source.text))) {
       return null;
     }
     return message;
@@ -1308,7 +1429,16 @@ class LocalStore {
       }
 
       for (final persona in bundle.personas) {
+        final previous = mode == ImportMode.merge ? await txn.query(
+          'personas', columns: ['model_context_barrier'], where: 'id = ?',
+          whereArgs: [persona.id], limit: 1,
+        ) : const <Map<String, Object?>>[];
+        final keepBarrier = previous.firstOrNull?['model_context_barrier'] as int?;
         final map = persona.toDbMap();
+        if (keepBarrier != null &&
+            keepBarrier > (persona.modelContextBarrier?.millisecondsSinceEpoch ?? 0)) {
+          map['model_context_barrier'] = keepBarrier;
+        }
         final updated = await txn.update(
           'personas',
           map,
@@ -1328,9 +1458,18 @@ class LocalStore {
       final batch = txn.batch();
       for (final msg in bundle.messages) {
         if (!validPersonaIds.contains(msg.personaId)) continue;
+        final previousRows = mode == ImportMode.merge ? await txn.query(
+          'messages', where: 'id = ?', whereArgs: [msg.id], limit: 1,
+        ) : const <Map<String, Object?>>[];
+        final previous = previousRows.isEmpty ? null : ChatMessage.fromDbMap(previousRows.single);
+        if (previous != null && previous.personaId != msg.personaId) continue;
+        final effective = previous == null ? msg
+            : msg.effectiveUpdatedAt.isBefore(previous.effectiveUpdatedAt)
+              ? ChatMessage.mergeVersions(previous, msg)
+              : ChatMessage.mergeVersions(msg, previous);
         batch.insert(
           'messages',
-          msg.toDbMap(),
+          effective.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
         importedMessages++;

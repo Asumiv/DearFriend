@@ -115,7 +115,8 @@ normal 普通偏好和经历；temporary 短期计划或事件。临时事件可
         TokenEstimator.estimateMessages(messages()) <= (ceiling ?? limit);
 
     if (!fits()) return null;
-    final query = history.reversed.where((m) => m.role == MessageRole.user)
+    final query = history.reversed.where((m) =>
+        m.role == MessageRole.user && m.isModelContextAllowed)
         .map((m) => clip(m.content, 260)).take(3).join('\n');
     final ranked = MemoryRetrieval.rank(
       memories: memories.where((m) => m.personaId == personaId),
@@ -143,7 +144,7 @@ normal 普通偏好和经历；temporary 短期计划或事件。临时事件可
     }
 
     final valid = history.where((m) =>
-        m.personaId == personaId && m.isValidHistoryMessage).toList();
+        m.personaId == personaId && m.isModelContextAllowed).toList();
     for (final message in (oldestFirst ? valid : valid.reversed)) {
       final plain = clip(message.content, 1800);
       final record = {
@@ -242,7 +243,7 @@ normal 普通偏好和经历；temporary 短期计划或事件。临时事件可
       final evidence = sourceId is String ? (sources?[sourceId]) : null;
       MemorySource? source;
       if (evidence != null && evidence.role == MessageRole.user &&
-          evidence.personaId == personaId && evidence.isValidHistoryMessage &&
+          evidence.personaId == personaId && evidence.isModelContextAllowed &&
           quote is String && quote.trim().length >= 2 &&
           quote.length <= _maxEvidenceLength && evidence.content.contains(quote)) {
         source = MemorySource(evidence.id, evidence.createdAt, quote);

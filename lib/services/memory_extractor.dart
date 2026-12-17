@@ -4,6 +4,7 @@ import '../data/models/api_provider.dart';
 import '../data/models/chat_message.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
+import 'chat_context_policy.dart';
 import 'llm_response_utils.dart';
 import 'openai_chat_service.dart';
 
@@ -32,6 +33,8 @@ class MemoryExtractor {
     required List<MemoryItem> existingMemories,
     required List<ChatMessage> recentMessages,
   }) async {
+    final barrier = ChatContextPolicy.barrier(persona, recentMessages);
+    final eligibleMemories = ChatContextPolicy.memories(existingMemories, recentMessages, barrier);
     final input = LlmResponseUtils.prepareEvidence(
       provider: provider,
       requestedOutput: 1024,
@@ -42,8 +45,8 @@ ${LlmResponseUtils.evidenceInstruction}
 严格返回 JSON：{"memories":[${LlmResponseUtils.memorySchema}],"summary":"简短摘要"}
 ''',
       history: _recentWindow(recentMessages, persona.id),
-      memories: existingMemories,
-      summaries: [persona.conversationSummary],
+      memories: eligibleMemories,
+      summaries: [if (persona.mayUseRollingSummary(barrier)) persona.conversationSummary],
       personaId: persona.id,
     );
     if (input == null || input.covered.length < 2 || input.sources.isEmpty) {
@@ -59,7 +62,7 @@ ${LlmResponseUtils.evidenceInstruction}
     return parseExtractionResponse(
       raw: raw,
       personaId: persona.id,
-      existingMemories: existingMemories,
+      existingMemories: eligibleMemories,
       sources: input.sources,
       visibleReferences: input.references,
     );
@@ -70,7 +73,7 @@ ${LlmResponseUtils.evidenceInstruction}
     MessageRole? previous;
     var turns = 0;
     for (final message in history.reversed) {
-      if (message.personaId != personaId || !message.isValidHistoryMessage) continue;
+      if (message.personaId != personaId || !message.isModelContextAllowed) continue;
       if (message.role != previous) {
         if (++turns > recentTurnLimit) break;
         previous = message.role;

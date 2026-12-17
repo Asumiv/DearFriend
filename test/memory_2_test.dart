@@ -90,7 +90,7 @@ void main() {
       await databaseFactory.deleteDatabase(path);
       await dir.delete();
     });
-    expect(await (await db.database).getVersion(), 9);
+    expect(await (await db.database).getVersion(), greaterThanOrEqualTo(9));
     final item = (await _store(db).getMemories('p')).single;
     expect(item.content, '旧版喜欢咖啡');
     expect(item.enabled, isFalse);

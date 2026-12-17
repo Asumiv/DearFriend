@@ -8,6 +8,7 @@ import '../data/models/chat_message.dart';
 import '../data/models/context_summary_chunk.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
+import 'chat_context_policy.dart';
 import 'llm_response_utils.dart';
 import 'openai_chat_service.dart';
 import 'token_estimator.dart';
@@ -79,12 +80,13 @@ class ContextCompressor {
     bool extractMemories = true,
   }) async {
     final valid = messagesToCompress
-        .where((m) => !m.isError && m.hasRenderableBody)
+        .where((m) => m.isModelContextAllowed)
         .toList();
     if (valid.isEmpty) {
       return const ContextCompressionResult(summary: '', parsedJson: false);
     }
 
+    final barrier = ChatContextPolicy.barrier(persona, messagesToCompress);
     final input = LlmResponseUtils.prepareEvidence(
       provider: provider,
       requestedOutput: 1200,
@@ -97,8 +99,9 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
 严格返回 JSON：{"summary":"压缩摘要"${extractMemories ? ',"memories":[${LlmResponseUtils.memorySchema}]' : ''}}
 ''',
       history: valid,
-      memories: extractMemories ? existingMemories : const [],
-      summaries: existingSummaries.map((c) => c.summary).toList(),
+      memories: extractMemories
+          ? ChatContextPolicy.memories(existingMemories, messagesToCompress, barrier) : const [],
+      summaries: ChatContextPolicy.summaries(existingSummaries, barrier).map((c) => c.summary).toList(),
       personaId: persona.id,
       oldestFirst: true,
     );
@@ -200,6 +203,7 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
       estimatedTokens: TokenEstimator.estimateText(mergedText),
       level: maxLevel + 1,
       createdAt: DateTime.now(),
+      modelContextBarrier: persona.modelContextBarrier,
     );
   }
 

@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
@@ -14,6 +17,7 @@ import '../../data/models/history_search.dart';
 import '../../data/models/im_channel_binding.dart';
 import '../../data/models/persona.dart';
 import '../../services/app_update_service.dart';
+import '../../services/chat_export_service.dart';
 import '../../services/chat_image_store.dart';
 import '../../services/desktop_window_service.dart';
 import '../../services/token_estimator.dart';
@@ -66,6 +70,8 @@ class _HomeScreenState extends State<HomeScreen> {
   int _heroPromptIndex = 0;
   DateTime? _lastBackPressedAt;
   bool _updateModalOpen = false;
+  final _quoteByPersona = <String, String>{};
+  final _selectionByPersona = <String, Set<String>>{};
 
   @override
   void dispose() {
@@ -233,8 +239,14 @@ class _HomeScreenState extends State<HomeScreen> {
     String text,
     List<PendingChatImage> images,
   ) async {
+    final personaId = state.activePersonaId;
+    final quoteId = _quoteByPersona[personaId];
     try {
-      await state.sendMessage(text, images: images);
+      await state.sendMessage(text, images: images, replyToMessageId: quoteId);
+      if (mounted && personaId != null && quoteId != null &&
+          _quoteByPersona[personaId] == quoteId) {
+        setState(() => _quoteByPersona.remove(personaId));
+      }
     } catch (e) {
       if (!mounted) return;
       showCladeToast(
@@ -244,6 +256,234 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
   }
+
+  String _messagePreview(ChatMessage message, AppL10n l10n) {
+    final plain = message.content.trim().replaceAll(RegExp(r'\s+'), ' ');
+    return plain.isEmpty ? l10n.chatImageAttachment
+        : String.fromCharCodes(plain.runes.take(100));
+  }
+
+  Future<String?> _askMessageText({
+    required String title, required String initial, String? hint, bool singleLine = false,
+  }) async {
+    var text = initial;
+    final saved = await showCladeModal<bool>(
+      context: context, title: title, subtitle: hint, maxWidth: 520,
+      bodyBuilder: (ctx) => TextFormField(
+        initialValue: initial, autofocus: true,
+        minLines: singleLine ? 1 : 3, maxLines: singleLine ? 1 : 8,
+        onChanged: (value) => text = value,
+      ),
+      actionsBuilder: (ctx) => [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(ctx.l10n.cancel)),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.l10n.save)),
+      ],
+    );
+    return saved == true ? text.trim() : null;
+  }
+
+  void _toggleSelected(ChatMessage message) {
+    setState(() {
+      final selected = _selectionByPersona.putIfAbsent(message.personaId, () => {});
+      if (!selected.add(message.id)) selected.remove(message.id);
+      if (selected.isEmpty) _selectionByPersona.remove(message.personaId);
+    });
+  }
+
+  Future<void> _confirmMessageDeletion(
+    AppState state, Persona persona, Set<String> ids,
+  ) async {
+    if (ids.isEmpty) return;
+    final l10n = context.l10n;
+    final confirmed = await showCladeModal<bool>(
+      context: context, title: l10n.chatDeleteSelected(ids.length), subtitle: persona.name,
+      bodyBuilder: (ctx) => Text(ctx.l10n.chatDeleteSelectedHint),
+      actionsBuilder: (ctx) => [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(ctx.l10n.cancel)),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.l10n.confirmDelete)),
+      ],
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await state.deleteSelectedMessages(persona.id, ids);
+      if (mounted) {
+        setState(() {
+          _selectionByPersona[persona.id]?.removeAll(ids);
+          if (ids.contains(_quoteByPersona[persona.id])) _quoteByPersona.remove(persona.id);
+        });
+      }
+    } catch (_) {
+      if (mounted) showCladeToast(context, l10n.chatManageFailed, isError: true);
+    }
+  }
+
+  Future<void> _showChatFavorites(AppState state, Persona persona) async {
+    final rows = state.messages.where((m) => m.pinned || m.favorite).toList().reversed.toList();
+    final l10n = context.l10n;
+    final id = await showCladeModal<String>(
+      context: context, title: l10n.chatFavorites, subtitle: persona.name, maxWidth: 580,
+      bodyBuilder: (ctx) => ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 360),
+        child: rows.isEmpty ? Text(ctx.l10n.chatNoFavorites)
+            : ListView(shrinkWrap: true, children: [
+                for (final message in rows)
+                  ListTile(
+                    leading: Icon(message.pinned ? Icons.push_pin : Icons.star),
+                    title: Text(_messagePreview(message, ctx.l10n), overflow: TextOverflow.ellipsis),
+                    subtitle: Text(ctx.l10n.formatFriendlyTime(message.createdAt)),
+                    onTap: () => Navigator.pop(ctx, message.id),
+                  ),
+              ]),
+      ),
+      actionsBuilder: (ctx) => [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(ctx.l10n.close)),
+      ],
+    );
+    if (mounted && id != null && state.activePersonaId == persona.id) {
+      _selectTab(_WorkspaceTab.chat, messageId: id);
+    }
+  }
+
+  String _exportChatText(List<ChatMessage> messages, Persona persona, AppL10n l10n) =>
+      ChatExportService.asText(
+        messages: messages, personaName: persona.name,
+        userName: persona.userNickname.trim().isEmpty ? l10n.chatExportUser : persona.userNickname,
+        attachmentLabel: l10n.chatImageAttachment,
+      );
+
+  Future<void> _exportChat(
+    AppState state, Persona persona, List<ChatMessage> messages, {required bool image}
+  ) async {
+    if (messages.isEmpty) return;
+    final l10n = context.l10n;
+    try {
+      final bytes = image ? await ChatExportService.asPng(
+        messages: messages, personaName: persona.name,
+        userName: persona.userNickname.trim().isEmpty ? l10n.chatExportUser : persona.userNickname,
+        attachmentLabel: l10n.chatImageAttachment, resolveImage: state.resolveChatImageFile,
+      ) : Uint8List.fromList(utf8.encode(_exportChatText(messages, persona, l10n)));
+      if (!mounted) return;
+      final ext = image ? 'png' : 'txt';
+      final saved = await FilePicker.saveFile(
+        dialogTitle: image ? l10n.chatExportImage : l10n.chatExportText,
+        fileName: 'dear_friend_chat_${DateTime.now().millisecondsSinceEpoch}.$ext',
+        mimeType: image ? 'image/png' : 'text/plain',
+        bytes: bytes,
+        darwinOptions: DarwinOptions(saveExtensions: [ext]),
+        windowsOptions: WindowsOptions(saveExtensions: [ext]),
+      );
+      if (mounted && saved != null) showCladeToast(context, l10n.chatExportDone);
+    } on ChatExportTooLong {
+      if (mounted) showCladeToast(context, l10n.chatExportTooLong, isError: true);
+    } catch (_) {
+      if (mounted) showCladeToast(context, l10n.chatManageFailed, isError: true);
+    }
+  }
+
+  Future<void> _handleMessageAction(
+    AppState state, Persona persona, ChatMessage message, ChatMessageAction action,
+  ) async {
+    final l10n = context.l10n;
+    try {
+      switch (action) {
+        case ChatMessageAction.copy:
+          await Clipboard.setData(ClipboardData(text: message.content));
+        case ChatMessageAction.quote:
+          setState(() => _quoteByPersona[persona.id] = message.id);
+        case ChatMessageAction.favorite:
+          await state.updateChatMessage(message, favorite: !message.favorite);
+        case ChatMessageAction.pin:
+          await state.updateChatMessage(message, pinned: !message.pinned);
+        case ChatMessageAction.exclude:
+          final excluded = !message.excludedFromContext;
+          final ok = await state.updateChatMessage(message, excludedFromContext: excluded);
+          if (mounted && excluded && ok) showCladeToast(context, l10n.chatExcludedHint);
+        case ChatMessageAction.saveMemory:
+          final draft = await state.memoryDraftFromMessage(message);
+          if (!mounted) return;
+          if (draft == null) {
+            showCladeToast(context, l10n.chatManageFailed, isError: true);
+          } else {
+            await MemoryView.openEditor(context, seed: draft);
+          }
+        case ChatMessageAction.edit:
+          final content = await _askMessageText(
+              title: l10n.chatEditMessage, initial: message.content);
+          if (content != null && (content.isNotEmpty || message.hasImages)) {
+            await state.updateChatMessage(message, content: content);
+          }
+        case ChatMessageAction.regenerate:
+          final confirmed = await showCladeModal<bool>(
+            context: context, title: l10n.regenerateReply,
+            bodyBuilder: (ctx) => Text(ctx.l10n.chatRegenerateNote),
+            actionsBuilder: (ctx) => [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: Text(ctx.l10n.cancel)),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.l10n.regenerate)),
+            ],
+          );
+          if (confirmed != true || !mounted) return;
+          final ok = await state.regenerateMessageVersion(message);
+          if (mounted) {
+            showCladeToast(context,
+              ok ? l10n.chatAlternativeReady : l10n.chatManageFailed, isError: !ok);
+          }
+        case ChatMessageAction.branch:
+          final name = await _askMessageText(
+            title: l10n.chatBranch, initial: l10n.chatBranchName(persona.name),
+            hint: l10n.chatBranchHint, singleLine: true,
+          );
+          if (name != null && name.isNotEmpty && mounted) {
+            final newChat = await state.branchChatFrom(message, name);
+            if (mounted && newChat != null) _openChatTab();
+          }
+        case ChatMessageAction.select:
+          _toggleSelected(message);
+        case ChatMessageAction.delete:
+          await _confirmMessageDeletion(state, persona, {message.id});
+      }
+    } catch (_) {
+      if (mounted) showCladeToast(context, l10n.chatManageFailed, isError: true);
+    }
+  }
+
+  Widget _buildMessageSelection(
+    BuildContext context, AppState state, Persona persona, List<ChatMessage> selected,
+  ) {
+    final t = context.l10n;
+    final ids = selected.map((m) => m.id).toSet();
+    return ColoredBox(
+      color: context.warm.primaryWash,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center, spacing: 6, runSpacing: 2,
+          children: [
+            Text(t.chatSelected(selected.length)),
+            TextButton(onPressed: () => setState(() {
+              _selectionByPersona[persona.id] = state.messages.map((m) => m.id).toSet();
+            }), child: Text(t.chatSelectAll)),
+            IconButton(
+              tooltip: t.copy,
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: _exportChatText(selected, persona, t)));
+                if (mounted) showCladeToast(this.context, t.copiedToClipboard);
+              },
+            ),
+            IconButton(tooltip: t.chatExportText, icon: const Icon(Icons.file_download_outlined, size: 18),
+                onPressed: () => _exportChat(state, persona, selected, image: false)),
+            IconButton(tooltip: t.chatExportImage, icon: const Icon(Icons.image_outlined, size: 18),
+                onPressed: () => _exportChat(state, persona, selected, image: true)),
+            IconButton(tooltip: t.deleteMessage, icon: const Icon(Icons.delete_outline, size: 18),
+                onPressed: () => _confirmMessageDeletion(state, persona, ids)),
+            IconButton(tooltip: t.close, icon: const Icon(Icons.close, size: 18),
+                onPressed: () => setState(() => _selectionByPersona.remove(persona.id))),
+          ],
+        ),
+      ),
+    );
+  }
+
 
   Future<void> _triggerProactiveCheckin(AppState state, Persona persona) async {
     final l10n = context.l10n;
@@ -1024,6 +1264,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final contextUsage = state.activeContextUsage;
     final showContextPill =
         contextUsage != null && MediaQuery.sizeOf(context).width >= 480;
+    final selectedIds = _selectionByPersona[persona.id] ?? const <String>{};
+    final selected = state.messages.where((m) => selectedIds.contains(m.id)).toList();
+    final quoteTarget = state.messages.where((m) => m.id == _quoteByPersona[persona.id]).firstOrNull;
+    final latestPinned = state.messages.where((m) => m.pinned).lastOrNull;
 
     return Column(
       children: [
@@ -1152,6 +1396,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       setState(() => _activeTab = _WorkspaceTab.memory);
                     case 'settings':
                       setState(() => _activeTab = _WorkspaceTab.settings);
+                    case 'favorites':
+                      unawaited(_showChatFavorites(state, persona));
+                    case 'exportImage':
+                      unawaited(_exportChat(state, persona, state.messages, image: true));
+                    case 'exportText':
+                      unawaited(_exportChat(state, persona, state.messages, image: false));
                     case 'clear':
                       _confirmClearChat(persona);
                   }
@@ -1207,6 +1457,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       ],
                     ),
                   ),
+                  PopupMenuItem(value: 'favorites', child: Text(l10n.chatFavorites)),
+                  PopupMenuItem(value: 'exportText', child: Text(l10n.chatExportText)),
+                  PopupMenuItem(value: 'exportImage', child: Text(l10n.chatExportImage)),
                   const PopupMenuDivider(),
                   PopupMenuItem(
                     value: 'clear',
@@ -1272,6 +1525,21 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
+        if (selected.isNotEmpty)
+          _buildMessageSelection(context, state, persona, selected),
+        if (latestPinned != null && selected.isEmpty)
+          InkWell(
+            onTap: () => _selectTab(_WorkspaceTab.chat, messageId: latestPinned.id),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 18),
+              child: Row(children: [
+                Icon(Icons.push_pin, size: 15, color: warm.primary),
+                const SizedBox(width: 7),
+                Expanded(child: Text(_messagePreview(latestPinned, l10n),
+                    maxLines: 1, overflow: TextOverflow.ellipsis)),
+              ]),
+            ),
+          ),
         // Single-column editorial conversation stream
         Expanded(
           child: _ChatMessageList(
@@ -1279,6 +1547,10 @@ class _HomeScreenState extends State<HomeScreen> {
             persona: persona,
             scrollSignal: _chatScrollSignal,
             targetId: _chatTargetId,
+            selectedIds: selected.map((m) => m.id).toSet(),
+            onMessageAction: (message, action) =>
+                unawaited(_handleMessageAction(state, persona, message, action)),
+            onOpenQuote: (id) => _selectTab(_WorkspaceTab.chat, messageId: id),
           ),
         ),
 
@@ -1362,6 +1634,23 @@ class _HomeScreenState extends State<HomeScreen> {
               : const SizedBox.shrink(),
         ),
 
+        if (quoteTarget != null)
+          Padding(
+            key: const ValueKey('chat-reply-preview'),
+            padding: const EdgeInsets.fromLTRB(20, 2, 20, 0),
+            child: Row(
+              children: [
+                const Icon(Icons.reply, size: 18),
+                const SizedBox(width: 8),
+                Expanded(child: Text(
+                  quoteTarget.excludedFromContext ? l10n.chatLocalOnly : _messagePreview(quoteTarget, l10n),
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                )),
+                IconButton(tooltip: l10n.cancel, icon: const Icon(Icons.close, size: 18),
+                    onPressed: () => setState(() => _quoteByPersona.remove(persona.id))),
+              ],
+            ),
+          ),
         // Bottom floating Clade paper composer
         ChatComposer(
           personaName: persona.name,
@@ -2545,12 +2834,18 @@ class _ChatMessageList extends StatefulWidget {
     required this.persona,
     required this.scrollSignal,
     required this.targetId,
+    required this.selectedIds,
+    required this.onMessageAction,
+    required this.onOpenQuote,
   });
 
   final AppState state;
   final Persona persona;
   final int scrollSignal;
   final String? targetId;
+  final Set<String> selectedIds;
+  final void Function(ChatMessage, ChatMessageAction) onMessageAction;
+  final ValueChanged<String> onOpenQuote;
 
   @override
   State<_ChatMessageList> createState() => _ChatMessageListState();
@@ -2670,6 +2965,7 @@ class _ChatMessageListState extends State<_ChatMessageList> {
     final totalCount = messages.length + (hasGeneratingTail ? 1 : 0);
     final useShrinkWrap = totalCount <= _shortThreadShrinkWrapLimit;
 
+    final byId = {for (final message in messages) message.id: message};
     Widget buildRow(BuildContext context, int index) {
       if (index == messages.length) {
         return ValueListenableBuilder<String>(
@@ -2725,8 +3021,14 @@ class _ChatMessageListState extends State<_ChatMessageList> {
             showAssistantHeader: showAssistantHeader,
             isLastAssistant: isLastAssistant,
             imageFileResolver: state.resolveChatImageFile,
-            onRegenerate: isLastAssistant ? state.regenerateLastReply : null,
-            onDelete: () => state.deleteMessage(msg),
+            onRegenerate: isLastAssistant
+                ? () => widget.onMessageAction(msg, ChatMessageAction.regenerate) : null,
+            onAction: (action) => widget.onMessageAction(msg, action),
+            quotedMessage: byId[msg.replyToMessageId],
+            onOpenQuote: byId.containsKey(msg.replyToMessageId)
+                ? () => widget.onOpenQuote(msg.replyToMessageId!) : null,
+            selectionMode: widget.selectedIds.isNotEmpty,
+            selected: widget.selectedIds.contains(msg.id),
           ),
         ],
       );

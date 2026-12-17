@@ -19,6 +19,7 @@ import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
 import '../services/app_update_service.dart';
+import '../services/chat_context_policy.dart';
 import '../services/chat_image_store.dart';
 import '../services/context_compressor.dart';
 import '../services/desktop_window_service.dart';
@@ -973,6 +974,9 @@ class AppState extends ChangeNotifier {
         oldAvatarPath = latest.avatarImagePath;
         toSave = persona.copyWith(
           conversationSummary: latest.conversationSummary,
+          modelContextBarrier: ChatContextPolicy.newestBarrier(persona.modelContextBarrier, latest.modelContextBarrier),
+          rollingSummaryAt: latest.rollingSummaryAt,
+          rollingSummaryBarrier: latest.rollingSummaryBarrier,
           turnsSinceMemoryExtract: latest.turnsSinceMemoryExtract,
           compressedUntilMessageId: latest.compressedUntilMessageId,
           compressedUntilTime: latest.compressedUntilTime,
@@ -1057,6 +1061,7 @@ class AppState extends ChangeNotifier {
   Future<void> sendMessage(
     String rawText, {
     List<PendingChatImage> images = const [],
+    String? replyToMessageId,
   }) async {
     final text = rawText.trim();
     final persona = activePersona;
@@ -1081,12 +1086,15 @@ class AppState extends ChangeNotifier {
       await _flushAndStopGeneration(savePartial: true, recordTurn: true);
     }
 
+    final replyTarget = replyToMessageId == null ? null
+        : await _store.getChatMessage(persona.id, replyToMessageId);
     final userMsg = ChatMessage(
       id: _uuid.v4(),
       personaId: persona.id,
       role: MessageRole.user,
       content: text,
       imagePaths: storedImagePaths,
+      replyToMessageId: replyTarget?.id,
       createdAt: DateTime.now(),
     );
 
@@ -1204,34 +1212,175 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> regenerateLastReply() async {
-    final persona = activePersona;
-    if (persona == null || _messages.isEmpty || _isGenerating) return;
-    _cancelInAppDebounce();
-
-    // Remove trailing assistant messages belonging to the last turn.
-    final lastMsg = _messages.last;
-    if (lastMsg.role == MessageRole.assistant) {
-      if (lastMsg.groupId != null) {
-        await _store.deleteMessageGroup(persona.id, lastMsg.groupId!);
-      } else {
-        await _store.deleteMessage(lastMsg.id);
-      }
-      _messages = await _store.getMessages(persona.id);
-      _safeNotifyListeners();
+    final last = _messages.lastOrNull;
+    if (last != null && last.role == MessageRole.assistant) {
+      await regenerateMessageVersion(last);
     }
-
-    if (_messages.isEmpty || _messages.last.role != MessageRole.user) return;
-    final latestPersona = await _store.getPersona(persona.id) ?? persona;
-    await _generateAssistantReply(latestPersona);
   }
 
-  Future<void> deleteMessage(ChatMessage message) async {
-    await _store.deleteMessage(message.id);
-    if (message.hasImages) {
-      unawaited(_imageStore.deleteImages(message.imagePaths));
-    }
-    _messages = _messages.where((m) => m.id != message.id).toList();
+  Future<void> deleteMessage(ChatMessage message) =>
+      deleteSelectedMessages(message.personaId, {message.id});
+
+  Future<void> _refreshManagedChat(String personaId) async {
+    final messages = await _store.getMessages(personaId);
+    final personas = await _store.getPersonas();
+    if (_disposed) return;
+    _personas = personas;
+    if (_activePersonaId == personaId) _messages = messages;
     _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) _cloudSync.scheduleAutoSyncAfterTurn();
+  }
+
+  Future<void> _cancelStaleContext(String personaId) async {
+    _bumpConversationEpoch(personaId);
+    if (_generatingPersonaId == personaId) {
+      await _flushAndStopGeneration(savePartial: false, recordTurn: false);
+    }
+  }
+
+  Future<bool> updateChatMessage(
+    ChatMessage message, {
+    String? content, bool? favorite, bool? pinned, bool? excludedFromContext,
+  }) async {
+    if (content != null || excludedFromContext == true) {
+      await _cancelStaleContext(message.personaId);
+    }
+    final result = await _store.updateChatMessageManagement(
+      message.personaId, message.id, content: content?.trim(), favorite: favorite,
+      pinned: pinned, excludedFromContext: excludedFromContext,
+    );
+    await _refreshManagedChat(message.personaId);
+    return result != null;
+  }
+
+  Future<void> deleteSelectedMessages(String personaId, Set<String> ids) async {
+    await _cancelStaleContext(personaId);
+    final removed = await _store.deleteSelectedChatMessages(personaId, ids);
+    final images = removed.expand((m) => m.imagePaths).toSet();
+    if (images.isNotEmpty) {
+      final stillReferenced = (await _store.getAllMessages()).expand((m) => m.imagePaths).toSet();
+      unawaited(_imageStore.deleteImages(images.difference(stillReferenced)));
+    }
+    await _refreshManagedChat(personaId);
+  }
+
+  Future<MemoryItem?> memoryDraftFromMessage(ChatMessage selected) async {
+    final message = await _store.getChatMessage(selected.personaId, selected.id);
+    if (message == null || !message.isModelContextAllowed) return null;
+    final quote = String.fromCharCodes(message.content.trim().runes.take(380));
+    return MemoryItem(
+      id: _uuid.v4(), personaId: message.personaId, content: quote,
+      createdAt: DateTime.now(), source: MemorySource(
+        message.id, message.createdAt, quote, role: message.role,
+      ),
+    );
+  }
+
+  final _regeneratingHistoryIds = <String>{};
+
+  /// Generates with history ending before the selected answer. The new
+  /// version stays local until explicitly included; the original is untouched.
+  Future<bool> regenerateMessageVersion(ChatMessage selected) async {
+    final persona = await _store.getPersona(selected.personaId);
+    if (persona == null || selected.role != MessageRole.assistant ||
+        _isGenerating || !_regeneratingHistoryIds.add(selected.id)) {
+      return false;
+    }
+    try {
+      final provider = resolveProviderFor(persona);
+      if (provider == null) throw OpenAiApiException(AppL10n.of(_language).noApiRuntimeError);
+      final epoch = _conversationEpochFor(persona.id);
+      final all = await _store.getMessages(persona.id);
+      final end = all.indexWhere((m) => m.id == selected.id);
+      if (end < 0) return false;
+      final prior = all.sublist(0, end);
+      final userAt = prior.lastIndexWhere((m) =>
+          m.role == MessageRole.user && m.isModelContextAllowed);
+      if (userAt < 0) return false;
+      final payload = await PromptBuilder.buildRequestMessagesAsync(
+        persona: persona.copyWith(conversationSummary: '', clearCompressionWatermark: true),
+        memories: const [],
+        history: prior.sublist(0, userAt + 1),
+        contextLimit: provider.contextMessageLimit,
+        contextTokenLimit: provider.contextTokenLimit,
+        maxOutputTokens: provider.maxTokens,
+        imageDataUrlResolver: _imageStore.encodeAsDataUrl,
+      );
+      if (_disposed || epoch != _conversationEpochFor(persona.id)) return false;
+      final raw = await _chatService.completeChat(provider: provider, messages: payload);
+      if (_disposed || epoch != _conversationEpochFor(persona.id) || raw.trim().isEmpty) return false;
+      final target = await _store.getChatMessage(persona.id, selected.id);
+      if (target == null || epoch != _conversationEpochFor(persona.id)) return false;
+      await _store.insertMessage(ChatMessage(
+        id: _uuid.v4(), personaId: persona.id, role: MessageRole.assistant,
+        content: raw.trim(), createdAt: target.createdAt,
+        updatedAt: DateTime.now(), excludedFromContext: true, alternativeToId: target.id,
+      ));
+      await _refreshManagedChat(persona.id);
+      return true;
+    } finally {
+      _regeneratingHistoryIds.remove(selected.id);
+    }
+  }
+
+  /// A branch is an independent chat using the same persona settings and a
+  /// copied prefix; images and IDs are remapped, never moved from the source.
+  Future<Persona?> branchChatFrom(ChatMessage selected, String name) async {
+    final source = await _store.getPersona(selected.personaId);
+    if (source == null || name.trim().isEmpty) return null;
+    final history = await _store.getMessages(source.id);
+    final end = history.indexWhere((m) => m.id == selected.id);
+    if (end < 0) return null;
+    final now = DateTime.now();
+    final fork = source.copyWith(
+      id: _uuid.v4(), name: name.trim(), conversationSummary: '',
+      createdAt: now, updatedAt: now, turnsSinceMemoryExtract: 0,
+      clearCompressionWatermark: true, clearModelContextBarrier: true,
+      clearRollingSummaryAt: true, proactiveEnabled: false,
+      clearLastProactiveAt: true,
+      clearAvatarImage: !(source.avatarImagePath?.startsWith('assets/') ?? false),
+    );
+    final prefix = history.sublist(0, end + 1);
+    final ids = {for (final message in prefix) message.id: _uuid.v4()};
+    final groups = <String, String>{};
+    final imageCopies = <String, String>{};
+    final copies = <ChatMessage>[];
+    try {
+      for (final message in prefix) {
+        final images = <String>[];
+        for (final path in message.imagePaths) {
+          var copied = imageCopies[path];
+          if (copied == null) {
+            final file = await _imageStore.resolveFile(path);
+            if (file != null && await file.exists()) {
+              copied = await _imageStore.saveImageBytes(
+                personaId: fork.id, bytes: await file.readAsBytes(),
+                originalFileName: file.uri.pathSegments.last,
+              );
+              imageCopies[path] = copied;
+            }
+          }
+          if (copied != null) images.add(copied);
+        }
+        final group = message.groupId;
+        copies.add(message.copyWith(
+          id: ids[message.id], personaId: fork.id, imagePaths: images,
+          groupId: group == null ? null : groups.putIfAbsent(group, _uuid.v4),
+          replyToMessageId: ids[message.replyToMessageId],
+          clearReplyTo: !ids.containsKey(message.replyToMessageId),
+          alternativeToId: ids[message.alternativeToId],
+          clearAlternativeTo: !ids.containsKey(message.alternativeToId),
+          updatedAt: now,
+        ));
+      }
+      await _store.createChatBranch(fork, copies);
+    } catch (_) {
+      await _imageStore.deleteImages(imageCopies.values);
+      rethrow;
+    }
+    await _refreshManagedChat(fork.id);
+    await selectPersona(fork.id);
+    return fork;
   }
 
   Future<void> clearCurrentConversation() async {
@@ -1619,6 +1768,10 @@ class AppState extends ChangeNotifier {
   Future<bool> saveMemory(MemoryItem item, {MemoryItem? expected}) async {
     final bool changed;
     if (expected == null) {
+      if (item.source != null) {
+        final message = await _store.getMemoryOriginal(item);
+        if (message == null || !message.isModelContextAllowed) return false;
+      }
       await _store.upsertMemory(item);
       changed = true;
     } else {
@@ -1673,7 +1826,11 @@ class AppState extends ChangeNotifier {
     final p = activePersona;
     if (p == null) return;
     final latest = await _store.getPersona(p.id) ?? p;
-    final updated = latest.copyWith(conversationSummary: summary.trim());
+    final updated = latest.copyWith(
+      conversationSummary: summary.trim(), rollingSummaryAt: DateTime.now(),
+      rollingSummaryBarrier: ChatContextPolicy.newestBarrier(
+          latest.modelContextBarrier, await _store.inferredModelContextBarrier(p.id)),
+    );
     await _store.upsertPersona(updated);
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
@@ -1718,16 +1875,21 @@ class AppState extends ChangeNotifier {
 
     try {
       final startEpoch = _conversationEpochFor(personaId);
-      final existingMemories = await _store.getMemories(personaId);
+      final barrier = ChatContextPolicy.newestBarrier(persona.modelContextBarrier,
+          await _store.inferredModelContextBarrier(personaId));
+      final safePersona = ChatContextPolicy.persona(persona, const [], barrier);
+      final existingMemories = await _store.getModelMemories(personaId,
+          contextInvalidated: barrier != null);
       final recentMessages = await _store.getRecentMessageTurns(
         personaId,
         turnLimit: MemoryExtractor.recentTurnLimit,
+        forModel: true,
       );
       final capturedTurns = persona.turnsSinceMemoryExtract;
 
       final result = await _memoryExtractor.extract(
         provider: provider,
-        persona: persona,
+        persona: safePersona,
         existingMemories: existingMemories,
         recentMessages: recentMessages,
       );
@@ -1761,6 +1923,10 @@ class AppState extends ChangeNotifier {
             ? result.updatedSummary! : latestPersona.conversationSummary;
         final updatedPersona = latestPersona.copyWith(
           conversationSummary: nextSummary,
+          rollingSummaryAt: !hasNewConflict && (result.updatedSummary?.isNotEmpty ?? false)
+              ? DateTime.now() : latestPersona.rollingSummaryAt,
+          rollingSummaryBarrier: !hasNewConflict && (result.updatedSummary?.isNotEmpty ?? false)
+              ? barrier : latestPersona.rollingSummaryBarrier,
           turnsSinceMemoryExtract: remainingTurns,
         );
         await _store.upsertPersona(updatedPersona);
@@ -1837,12 +2003,15 @@ class AppState extends ChangeNotifier {
     try {
       final startEpoch = _conversationEpochFor(personaId);
       final allMessages = await _store.getMessages(personaId);
-      final existingSummaries = await _store.getContextSummaries(personaId);
-      final existingMemories = await _store.getMemories(personaId);
-
+      final barrier = ChatContextPolicy.barrier(persona, allMessages);
+      final existingSummaries = ChatContextPolicy.summaries(
+          await _store.getContextSummaries(personaId), barrier);
+      final existingMemories = await _store.getModelMemories(personaId,
+          contextInvalidated: barrier != null);
+      final safePersona = ChatContextPolicy.persona(persona, existingSummaries, barrier);
       final uncompressed = PromptBuilder.sliceUncompressedHistory(
         allMessages,
-        persona,
+        safePersona,
       );
       final turns = PromptBuilder.mergeIntoLogicalTurns(
         uncompressed,
@@ -1885,7 +2054,7 @@ class AppState extends ChangeNotifier {
 
       final result = await _contextCompressor.compressBatch(
         provider: compressProvider,
-        persona: persona,
+        persona: safePersona,
         messagesToCompress: batchMessages,
         existingSummaries: existingSummaries,
         existingMemories: existingMemories,
@@ -1923,6 +2092,7 @@ class AppState extends ChangeNotifier {
         estimatedTokens: TokenEstimator.estimateText(summaryText),
         level: 0,
         createdAt: DateTime.now(),
+        modelContextBarrier: barrier,
       );
       await _store.upsertContextSummary(chunk);
 
@@ -1940,7 +2110,8 @@ class AppState extends ChangeNotifier {
 
       // Level-2 hierarchical archive merge when summary chunks pile up.
       var archived = false;
-      final freshChunks = await _store.getContextSummaries(personaId);
+      final freshChunks = ChatContextPolicy.summaries(
+          await _store.getContextSummaries(personaId), barrier);
       if (freshChunks.length > maxSummaryChunksBeforeArchive &&
           !_disposed &&
           _conversationEpochFor(personaId) == startEpoch) {
@@ -1948,7 +2119,7 @@ class AppState extends ChangeNotifier {
           final oldest = freshChunks.take(archiveMergeBatchSize).toList();
           final merged = await _contextCompressor.archiveChunks(
             provider: compressProvider,
-            persona: updatedPersona,
+            persona: updatedPersona.copyWith(modelContextBarrier: barrier),
             chunksToMerge: oldest,
           );
           if (!_disposed && _conversationEpochFor(personaId) == startEpoch) {
@@ -2412,10 +2583,12 @@ class AppState extends ChangeNotifier {
     }
 
     final groupId = _uuid.v4();
+    final epoch = _conversationEpochFor(persona.id);
+    bool contextChanged() => _disposed || _conversationEpochFor(persona.id) != epoch;
     unawaited(adapter.sendTyping(message.target, isTyping: true));
     try {
       var payload = await buildFreshPayload();
-      if (_disposed) return;
+      if (contextChanged()) return;
 
       String fullText;
       try {
@@ -2435,7 +2608,7 @@ class AppState extends ChangeNotifier {
           if (_disposed) return;
           if (outcome.didCompress) {
             payload = await buildFreshPayload();
-            if (_disposed) return;
+            if (contextChanged()) return;
             fullText = await _chatService.completeChat(
               provider: provider,
               messages: payload,
@@ -2449,8 +2622,9 @@ class AppState extends ChangeNotifier {
         }
       }
 
-      if (_disposed) return;
+      if (contextChanged()) return;
       final freshPersona = await _store.getPersona(persona.id) ?? touchedPersona;
+      if (contextChanged()) return;
       final segments = ImPacingScheduler.planSegments(
         fullText,
         personaHumanizedPacing: freshPersona.humanizedPacing,
@@ -2459,7 +2633,7 @@ class AppState extends ChangeNotifier {
       if (segments.isEmpty) return;
 
       for (var i = 0; i < segments.length; i++) {
-        if (_disposed) return;
+        if (contextChanged()) return;
         final seg = segments[i];
         if (i > 0) {
           unawaited(adapter.sendTyping(message.target, isTyping: true));
@@ -2695,6 +2869,7 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
 
     try {
+      final epoch = _conversationEpochFor(personaId);
       final current = now ?? clock();
       final memories = await _store.getMemories(personaId);
       final history = await _store.getMessages(personaId);
@@ -2713,6 +2888,9 @@ class AppState extends ChangeNotifier {
         onMemoriesSelected: (ids) => selectedMemoryIds = ids,
       );
 
+      if (_disposed || _conversationEpochFor(personaId) != epoch) {
+        return const ProactiveCheckinOutcome(sent: false);
+      }
       final rawReply = await _chatService.completeChat(
         provider: provider,
         messages: payload,
@@ -2722,7 +2900,9 @@ class AppState extends ChangeNotifier {
           math.min(provider.maxTokens, 512),
         ),
       );
-      if (_disposed) return const ProactiveCheckinOutcome(sent: false);
+      if (_disposed || _conversationEpochFor(personaId) != epoch) {
+        return const ProactiveCheckinOutcome(sent: false);
+      }
 
       final split = PacingEngine.splitReply(
         rawReply,

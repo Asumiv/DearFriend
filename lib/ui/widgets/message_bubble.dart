@@ -44,6 +44,11 @@ class TimeDivider extends StatelessWidget {
   }
 }
 
+enum ChatMessageAction {
+  copy, quote, favorite, saveMemory, exclude, pin, edit,
+  regenerate, branch, select, delete,
+}
+
 class MessageBubble extends StatefulWidget {
   const MessageBubble({
     super.key,
@@ -54,6 +59,11 @@ class MessageBubble extends StatefulWidget {
     this.imageFileResolver,
     this.onRegenerate,
     this.onDelete,
+    this.onAction,
+    this.quotedMessage,
+    this.onOpenQuote,
+    this.selectionMode = false,
+    this.selected = false,
   });
 
   final ChatMessage message;
@@ -63,6 +73,11 @@ class MessageBubble extends StatefulWidget {
   final File? Function(String storedPath)? imageFileResolver;
   final VoidCallback? onRegenerate;
   final VoidCallback? onDelete;
+  final ValueChanged<ChatMessageAction>? onAction;
+  final ChatMessage? quotedMessage;
+  final VoidCallback? onOpenQuote;
+  final bool selectionMode;
+  final bool selected;
 
   @override
   State<MessageBubble> createState() => _MessageBubbleState();
@@ -88,76 +103,146 @@ class _MessageBubbleState extends State<MessageBubble> {
     );
   }
 
-  void _showMobileActions() {
-    final warm = context.warm;
-    showModalBottomSheet<void>(
+  List<(ChatMessageAction, IconData, String)> _menuItems(AppL10n t) {
+    final message = widget.message;
+    final managed = widget.onAction != null;
+    return [
+      if (message.content.trim().isNotEmpty)
+        (ChatMessageAction.copy, Icons.copy_rounded, t.copyContent),
+      if (managed && message.isValidHistoryMessage) ...[
+        (ChatMessageAction.quote, Icons.reply_rounded, t.chatQuoteReply),
+        (ChatMessageAction.favorite, message.favorite ? Icons.star : Icons.star_border, message.favorite ? t.chatUnfavorite : t.chatFavorite),
+        if (!message.excludedFromContext)
+          (ChatMessageAction.saveMemory, Icons.bookmark_add_outlined, t.chatSaveMemory),
+        (ChatMessageAction.exclude, Icons.visibility_off_outlined, message.excludedFromContext ? t.chatInclude : t.chatExclude),
+        (ChatMessageAction.pin, Icons.push_pin_outlined, message.pinned ? t.chatUnpin : t.chatPin),
+        (ChatMessageAction.edit, Icons.edit_outlined, t.chatEditMessage),
+      ],
+      if (message.role == MessageRole.assistant && (managed || widget.onRegenerate != null))
+        (ChatMessageAction.regenerate, Icons.refresh_rounded, t.regenerateReply),
+      if (managed) ...[
+        (ChatMessageAction.branch, Icons.call_split_rounded, t.chatBranch),
+        (ChatMessageAction.select, Icons.checklist_rounded, t.chatSelect),
+      ],
+      if (managed || widget.onDelete != null)
+        (ChatMessageAction.delete, Icons.delete_outline_rounded, t.deleteMessage),
+    ];
+  }
+
+  void _takeAction(ChatMessageAction action) {
+    if (action == ChatMessageAction.copy) {
+      _copyContent();
+    } else if (widget.onAction case final callback?) {
+      callback(action);
+    } else if (action == ChatMessageAction.regenerate) {
+      widget.onRegenerate?.call();
+    } else if (action == ChatMessageAction.delete) {
+      widget.onDelete?.call();
+    }
+  }
+
+  Future<void> _showDesktopActions(TapDownDetails details) async {
+    final options = _menuItems(context.l10n);
+    if (options.isEmpty) return;
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final point = overlay.globalToLocal(details.globalPosition);
+    final result = await showMenu<ChatMessageAction>(
       context: context,
+      position: RelativeRect.fromSize(point & const Size(1, 1), overlay.size),
+      items: [
+        for (final (action, icon, title) in options)
+          PopupMenuItem(
+            value: action,
+            child: Row(children: [
+              Icon(icon, size: 18),
+              const SizedBox(width: 8),
+              Flexible(child: Text(title)),
+            ]),
+          ),
+      ],
+    );
+    if (mounted && result != null) _takeAction(result);
+  }
+
+  Future<void> _showMobileActions() async {
+    final warm = context.warm;
+    final options = _menuItems(context.l10n);
+    if (options.isEmpty) return;
+    final result = await showModalBottomSheet<ChatMessageAction>(
+      context: context,
+      isScrollControlled: true,
       backgroundColor: warm.canvas,
       shape: RoundedRectangleBorder(
-        borderRadius:
-            const BorderRadius.vertical(top: Radius.circular(CladeRadius.modal)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(CladeRadius.modal)),
         side: BorderSide(color: warm.hairline),
       ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Padding(
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * .78),
+          child: ListView(
+            shrinkWrap: true,
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 34,
-                  height: 3.5,
-                  decoration: BoxDecoration(
-                    color: warm.hairline,
-                    borderRadius: BorderRadius.circular(CladeRadius.full),
+            children: [
+              Center(child: Text(ctx.l10n.formatFriendlyTime(widget.message.createdAt))),
+              const SizedBox(height: 10),
+              CladeSetCard(children: [
+                for (final (action, icon, title) in options)
+                  CladeSetRow(
+                    leading: Icon(icon, size: 18,
+                        color: action == ChatMessageAction.delete ? warm.danger : warm.muted),
+                    title: title,
+                    onTap: () => Navigator.pop(ctx, action),
                   ),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  ctx.l10n.formatFriendlyTime(widget.message.createdAt),
-                  style: CladeFonts.mono(ctx, size: 11.5, color: warm.mutedSoft),
-                ),
-                const SizedBox(height: 10),
-                CladeSetCard(
-                  children: [
-                    if (widget.message.content.trim().isNotEmpty)
-                      CladeSetRow(
-                        leading: Icon(Icons.copy_rounded,
-                            size: 18, color: warm.muted),
-                        title: ctx.l10n.copyContent,
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          _copyContent();
-                        },
-                      ),
-                    if (widget.isLastAssistant && widget.onRegenerate != null)
-                      CladeSetRow(
-                        leading: Icon(Icons.refresh_rounded,
-                            size: 18, color: warm.muted),
-                        title: ctx.l10n.regenerateReply,
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          widget.onRegenerate!();
-                        },
-                      ),
-                    if (widget.onDelete != null)
-                      CladeSetRow(
-                        leading: Icon(Icons.delete_outline_rounded,
-                            size: 18, color: warm.danger),
-                        title: ctx.l10n.deleteMessage,
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          widget.onDelete!();
-                        },
-                      ),
-                  ],
-                ),
-              ],
-            ),
+              ]),
+            ],
           ),
-        );
-      },
+        ),
+      ),
+    );
+    if (mounted && result != null) _takeAction(result);
+  }
+
+  Widget _managementHeader(BuildContext context, bool isUser) {
+    final message = widget.message;
+    final quoted = widget.quotedMessage;
+    if (message.replyToMessageId == null && !message.favorite && !message.pinned &&
+        !message.excludedFromContext && message.alternativeToId == null) {
+      return const SizedBox.shrink();
+    }
+    final t = context.l10n;
+    final warm = context.warm;
+    final quote = quoted == null ? t.chatQuoteUnavailable
+        : quoted.content.trim().isEmpty ? t.chatImageAttachment
+        : quoted.content.trim().replaceAll('\n', ' ');
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 2),
+        child: Wrap(
+          spacing: 8, runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (message.replyToMessageId != null)
+              InkWell(
+                key: ValueKey('chat-quote-${message.id}'),
+                onTap: widget.onOpenQuote,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 210),
+                  child: Text('↪ $quote', maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: warm.muted)),
+                ),
+              ),
+            if (message.favorite) Tooltip(message: t.chatFavorite,
+                child: Icon(Icons.star, size: 14, color: warm.primary)),
+            if (message.pinned) Tooltip(message: t.chatPin,
+                child: Icon(Icons.push_pin, size: 14, color: warm.primary)),
+            if (message.alternativeToId != null) Text(t.chatAlternative,
+                style: TextStyle(fontSize: 11, color: warm.muted)),
+            if (message.excludedFromContext) Text(t.chatLocalOnly,
+                style: TextStyle(fontSize: 11, color: warm.muted)),
+          ],
+        ),
+      ),
     );
   }
 
@@ -168,8 +253,32 @@ class _MessageBubbleState extends State<MessageBubble> {
       onEnter: (_) => _hoveredNotifier.value = true,
       onExit: (_) => _hoveredNotifier.value = false,
       child: GestureDetector(
+        key: ValueKey('managed-message-${widget.message.id}'),
+        behavior: HitTestBehavior.opaque,
         onLongPress: _showMobileActions,
-        child: isUser ? _buildUserBubble(context) : _buildAssistantBubble(context),
+        onSecondaryTapDown: _showDesktopActions,
+        onTap: widget.selectionMode ? () => widget.onAction?.call(ChatMessageAction.select) : null,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: widget.selected ? context.warm.primaryWash : null,
+            borderRadius: BorderRadius.circular(CladeRadius.tile),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _managementHeader(context, isUser),
+              isUser ? _buildUserBubble(context) : _buildAssistantBubble(context),
+              if (widget.selectionMode)
+                Align(
+                  alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Checkbox(
+                    value: widget.selected,
+                    onChanged: (_) => widget.onAction?.call(ChatMessageAction.select),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -415,6 +524,12 @@ class _MessageBubbleState extends State<MessageBubble> {
                 icon: Icons.refresh_rounded,
                 tooltip: context.l10n.regenerate,
                 onTap: widget.onRegenerate!,
+              ),
+            if (widget.onAction != null)
+              _TinyActionButton(
+                icon: Icons.more_horiz_rounded,
+                tooltip: context.l10n.moreActions,
+                onTap: _showMobileActions,
               ),
             if (widget.onDelete != null)
               _TinyActionButton(

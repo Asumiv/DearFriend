@@ -77,16 +77,20 @@ class MemoryView extends StatefulWidget {
 
   final bool showPersonaSwitcher;
 
-  static Future<void> openEditor(BuildContext context, {MemoryItem? existing}) async {
+  static Future<void> openEditor(
+    BuildContext context, {MemoryItem? existing, MemoryItem? seed}
+  ) async {
     final state = context.read<AppState>();
-    final persona = existing == null ? state.activePersona
-        : state.personas.where((p) => p.id == existing.personaId).firstOrNull;
+    final initial = existing ?? seed;
+    final persona = initial == null ? state.activePersona
+        : state.personas.where((p) => p.id == initial.personaId).firstOrNull;
     if (persona == null || existing?.isPendingConflict == true) return;
     final l10n = context.l10n;
 
-    var currentContent = existing?.content ?? '';
-    var selectedCategory = existing?.category ?? MemoryItem.categories.first;
-    var importance = existing?.importance ?? MemoryImportance.normal;
+    var currentContent = initial?.content ?? '';
+    var selectedCategory = (initial == null || seed != null)
+        ? MemoryItem.categories.first : initial.category;
+    var importance = initial?.importance ?? MemoryImportance.normal;
     var expiryText = existing?.effectiveExpiry == null
         ? '' : _MemoryViewState._dateFmt.format(existing!.effectiveExpiry!.subtract(
           const Duration(milliseconds: 1),
@@ -148,14 +152,18 @@ class MemoryView extends StatefulWidget {
               ? existing?.effectiveExpiry
               : current.add(MemoryItem.defaultTemporaryLifetime))
           : null;
-      final item = (existing ?? MemoryItem(
+      final item = (initial ?? MemoryItem(
         id: const Uuid().v4(), personaId: persona.id, content: text, createdAt: current,
       )).copyWith(
         content: text, category: selectedCategory, importance: importance,
         expiresAt: expires, clearExpiry: expires == null,
       );
       final changed = await state.saveMemory(item, expected: existing);
-      if (!changed && context.mounted) showCladeToast(context, l10n.memoryChanged, isError: true);
+      if (!changed && context.mounted) {
+        showCladeToast(context, l10n.memoryChanged, isError: true);
+      } else if (seed != null && context.mounted) {
+        showCladeToast(context, l10n.chatMemorySaved);
+      }
     }
   }
 

@@ -1,3 +1,5 @@
+import 'chat_message.dart';
+
 enum MemoryImportance {
   core,
   important,
@@ -11,16 +13,20 @@ enum MemoryImportance {
 /// An actual user chat bubble supplied as evidence during extraction, not a
 /// model-generated quote or a date inferred from when the memory was saved.
 class MemorySource {
-  const MemorySource(this.messageId, this.createdAt, this.text);
+  const MemorySource(this.messageId, this.createdAt, this.text, {
+    this.role = MessageRole.user,
+  });
 
   final String messageId;
   final DateTime createdAt;
   final String text;
+  final MessageRole role;
 
   Map<String, Object> toJson() => {
         'messageId': messageId,
         'createdAt': createdAt.toUtc().toIso8601String(),
         'text': text,
+        if (role != MessageRole.user) 'role': role.name,
       };
 
   static MemorySource? fromJson(Object? raw) {
@@ -29,8 +35,9 @@ class MemorySource {
     final date = _jsonDate(raw['createdAt']);
     final text = raw['text'];
     return id is String && id.isNotEmpty &&
-            date != null && text is String && text.trim().isNotEmpty
-        ? MemorySource(id, date, text)
+            date != null && text is String
+        ? MemorySource(id, date, text, role: raw['role'] == 'assistant'
+            ? MessageRole.assistant : MessageRole.user)
         : null;
   }
 }
@@ -179,6 +186,7 @@ class MemoryItem {
         'source_message_id': source?.messageId,
         'source_created_at': source?.createdAt.millisecondsSinceEpoch,
         'source_text': source?.text,
+        'source_role': source?.role.name,
         'last_used_at': lastUsedAt?.millisecondsSinceEpoch,
         'expires_at': expiresAt?.millisecondsSinceEpoch,
         'archived_at': archivedAt?.millisecondsSinceEpoch,
@@ -203,7 +211,8 @@ class MemoryItem {
       importance: MemoryImportance.fromWire(map['importance']),
       pinned: map['pinned'] == 1,
       source: sourceId != null && sourceDate != null && sourceText != null
-          ? MemorySource(sourceId, sourceDate, sourceText)
+          ? MemorySource(sourceId, sourceDate, sourceText, role:
+              map['source_role'] == 'assistant' ? MessageRole.assistant : MessageRole.user)
           : null,
       lastUsedAt: _dbDate(map['last_used_at']),
       expiresAt: _dbDate(map['expires_at']),
