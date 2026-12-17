@@ -56,8 +56,10 @@ class ChatMessage {
   final List<String> imagePaths;
 
   static const String proactiveSource = 'proactive';
+  static const String localCareSource = 'local_care';
 
-  bool get isProactive => source == proactiveSource;
+  bool get isLocalCare => source == localCareSource;
+  bool get isProactive => source == proactiveSource || isLocalCare;
 
   bool get isFromExternalIm =>
       source != null && source!.trim().isNotEmpty && !isProactive;
@@ -67,7 +69,8 @@ class ChatMessage {
   bool get hasRenderableBody => content.trim().isNotEmpty || hasImages;
 
   bool get isValidHistoryMessage => !isError && hasRenderableBody;
-  bool get isModelContextAllowed => isValidHistoryMessage && !excludedFromContext;
+  bool get isModelContextAllowed =>
+      isValidHistoryMessage && !excludedFromContext && !isLocalCare;
 
   ChatMessage copyWith({
     String? id,

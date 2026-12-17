@@ -1341,9 +1341,27 @@ class AppState extends ChangeNotifier {
         _messages.isEmpty || !_messages.last.isError || _messages.last.id != errorId || _messages.last.source != null) {
       return;
     }
+    final lastUser = _messages.reversed.where(
+      (message) => message.role == MessageRole.user,
+    ).firstOrNull;
+    if (lastUser == null || !lastUser.isModelContextAllowed) return;
     _retryingReply = true;
     try {
-      await regenerateLastReply();
+      final persona = await _store.getPersona(personaId);
+      if (persona == null || _activePersonaId != personaId ||
+          _messages.lastOrNull?.id != errorId) {
+        return;
+      }
+      // Clear only the failed placeholder. Retry neither appends a new user
+      // turn nor uses the historical-alternative workflow.
+      await _store.deleteMessage(errorId);
+      final fresh = await _store.getMessages(personaId);
+      if (_activePersonaId != personaId) return;
+      _messages = fresh;
+      _safeNotifyListeners();
+      if (_messages.lastOrNull?.id == lastUser.id && lastUser.isModelContextAllowed) {
+        await _generateAssistantReply(persona);
+      }
     } finally {
       _retryingReply = false;
     }
@@ -1380,6 +1398,7 @@ class AppState extends ChangeNotifier {
     ChatMessage message, {
     String? content, bool? favorite, bool? pinned, bool? excludedFromContext,
   }) async {
+    if (message.isLocalCare && excludedFromContext == false) return false;
     if (content != null || excludedFromContext == true) {
       await _cancelStaleContext(message.personaId);
     }
@@ -1387,8 +1406,21 @@ class AppState extends ChangeNotifier {
       message.personaId, message.id, content: content?.trim(), favorite: favorite,
       pinned: pinned, excludedFromContext: excludedFromContext,
     );
-    await _refreshManagedChat(message.personaId);
-    return result != null;
+    if (result == null || _disposed) return false;
+    if (_activePersonaId == message.personaId) {
+      _messages = _messages.map((m) => m.id == result.id ? result : m).toList();
+    }
+    if ((content != null && result.content != message.content) ||
+        (excludedFromContext == true && !message.excludedFromContext)) {
+      _personas = _personas.map((p) => p.id != message.personaId ? p : p.copyWith(
+        modelContextBarrier: ChatContextPolicy.newestBarrier(
+          p.modelContextBarrier, result.effectiveUpdatedAt,
+        ),
+      )).toList();
+    }
+    _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) _cloudSync.scheduleAutoSyncAfterTurn();
+    return true;
   }
 
   Future<void> deleteSelectedMessages(String personaId, Set<String> ids) async {

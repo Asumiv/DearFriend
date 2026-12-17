@@ -590,7 +590,8 @@ class LocalStore {
       lastValidMessageAt: createdAtMs != null
           ? DateTime.fromMillisecondsSinceEpoch(createdAtMs)
           : null,
-      lastValidMessageIsProactive: source == 'proactive',
+      lastValidMessageIsProactive: source == ChatMessage.proactiveSource ||
+          source == ChatMessage.localCareSource,
     );
   }
 
@@ -605,7 +606,8 @@ class LocalStore {
     final db = await _db;
     final rows = await db.rawQuery(
       'SELECT MAX(updated_at) AS latest FROM messages WHERE persona_id = ? '
-      'AND context_excluded = 1 AND alternative_to_id IS NULL', [personaId]);
+      'AND context_excluded = 1 AND alternative_to_id IS NULL '
+      'AND COALESCE(source, ?) != ?', [personaId, '', ChatMessage.localCareSource]);
     final ms = rows.single['latest'] as int?;
     return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
   }
@@ -896,7 +898,7 @@ class LocalStore {
     if (rows.isEmpty) return null;
     final message = ChatMessage.fromDbMap(rows.single);
     if (message.role != source.role || message.isError ||
-        !message.createdAt.isAtSameMomentAs(source.createdAt) ||
+        message.createdAt.millisecondsSinceEpoch != source.createdAt.millisecondsSinceEpoch ||
         (source.text.isEmpty ? !message.hasImages : !message.content.contains(source.text))) {
       return null;
     }
@@ -1324,6 +1326,17 @@ class LocalStore {
       final validPersonaIds =
           validPersonaRows.map((e) => e['id'] as String).toSet();
 
+      // Care approval lives only on this device. The batched message swap
+      // cascades FK rows, so carry forward only approvals for unchanged,
+      // still-eligible source messages. Never move consent to another source.
+      final localCare = await txn.rawQuery(
+        'SELECT e.*, m.content AS old_content, m.created_at AS old_created_at '
+        'FROM care_events e JOIN messages m ON m.id = e.source_id '
+        'WHERE m.context_excluded = 0 AND m.role = ? AND m.is_error = 0',
+        ['user'],
+      );
+      final incomingMessages = {for (final msg in payload.messages) msg.id: msg};
+
       // 3. Replace messages, memories, context summaries, and tombstones using
       //    a single batched commit to avoid per-row IPC round-trips.
       final batch = txn.batch();
@@ -1367,6 +1380,19 @@ class LocalStore {
           t.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
+      }
+      for (final row in localCare) {
+        final current = incomingMessages[row['source_id']];
+        if (current == null || !validPersonaIds.contains(current.personaId) ||
+            current.personaId != row['persona_id'] || current.role != MessageRole.user ||
+            current.isFromExternalIm || !current.isModelContextAllowed ||
+            current.content != row['old_content'] ||
+            current.createdAt.millisecondsSinceEpoch != row['old_created_at']) {
+          continue;
+        }
+        final care = Map<String, Object?>.from(row)
+          ..remove('old_content')..remove('old_created_at');
+        batch.insert('care_events', care, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       await batch.commit(noResult: true);
     });
@@ -1487,11 +1513,12 @@ class LocalStore {
             : msg.effectiveUpdatedAt.isBefore(previous.effectiveUpdatedAt)
               ? ChatMessage.mergeVersions(previous, msg)
               : ChatMessage.mergeVersions(msg, previous);
-        batch.insert(
-          'messages',
-          effective.toDbMap(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        if (previous == null) {
+          batch.insert('messages', effective.toDbMap(),
+              conflictAlgorithm: ConflictAlgorithm.replace);
+        } else {
+          batch.update('messages', effective.toDbMap(), where: 'id = ?', whereArgs: [effective.id]);
+        }
         importedMessages++;
       }
 

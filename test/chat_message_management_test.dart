@@ -242,17 +242,30 @@ void main() {
     await settle();
     expect(find.text(t.chatQuoteReply), findsOneWidget);
     expect(find.text(t.chatExclude), findsOneWidget);
-    await tester.runAsync(() async {
-      await tester.tap(find.text(t.chatExclude));
-      for (var i = 0; i < 40 && !state.messages.any(
-          (m) => m.id == 'menu-target' && m.excludedFromContext); i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      expect((await store.getChatMessage(friend, 'menu-target'))?.excludedFromContext, isTrue);
-      expect(state.messages.any((m) => m.id == 'menu-target' && m.excludedFromContext), isTrue);
-    });
+    await tester.tap(find.text(t.chatExclude));
+    for (var i = 0; i < 80 && !state.messages.any(
+        (m) => m.id == 'menu-target' && m.excludedFromContext); i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
+      await tester.pump(const Duration(milliseconds: 35));
+    }
+    expect(state.messages.any((m) => m.id == 'menu-target' && m.excludedFromContext), isTrue);
+    final saved = await tester.runAsync(() => store.getChatMessage(friend, 'menu-target'));
+    expect(saved?.excludedFromContext, isTrue);
     await settle();
     expect(find.text(t.chatLocalOnly), findsWidgets);
+    await tester.tapAt(point(), kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+    await settle();
+    await tester.tap(find.text(t.chatSelect));
+    await settle();
+    expect(find.text(t.chatSelected(1)), findsOneWidget);
+    expect(find.byTooltip(t.chatExportText), findsOneWidget);
+    expect(find.byTooltip(t.chatExportImage), findsOneWidget);
+    await tester.tap(find.byTooltip(t.deleteMessage));
+    await settle();
+    expect(find.text(t.chatDeleteSelected(1)), findsOneWidget);
+    await tester.tap(find.text(t.cancel).last);
+    await settle();
+    expect(state.messages.any((m) => m.id == 'menu-target'), isTrue);
     expect(tester.takeException(), isNull);
   });
 }

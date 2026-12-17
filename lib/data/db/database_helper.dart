@@ -218,7 +218,9 @@ class DatabaseHelper {
       await _addColumnIfMissing(db, 'personas', 'rolling_summary_at', 'INTEGER');
       await _addColumnIfMissing(db, 'personas', 'rolling_summary_barrier', 'INTEGER');
     }
-    await _addColumnIfMissing(db, 'memories', 'source_role', 'TEXT');
+    if ((await db.rawQuery('PRAGMA table_info(memories)')).isNotEmpty) {
+      await _addColumnIfMissing(db, 'memories', 'source_role', 'TEXT');
+    }
     if ((await db.rawQuery('PRAGMA table_info(context_summaries)')).isNotEmpty) {
       await _addColumnIfMissing(db, 'context_summaries', 'model_context_barrier', 'INTEGER');
     }

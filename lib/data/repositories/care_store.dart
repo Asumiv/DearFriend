@@ -224,6 +224,7 @@ extension CareStore on LocalStore {
       );
       if (latest.isEmpty ||
           latest.first['source'] == ChatMessage.proactiveSource ||
+          latest.first['source'] == ChatMessage.localCareSource ||
           !mayDeliver()) {
         return null;
       }
@@ -233,7 +234,8 @@ extension CareStore on LocalStore {
         role: MessageRole.assistant,
         content: text(e.kind),
         createdAt: now,
-        source: ChatMessage.proactiveSource,
+        source: ChatMessage.localCareSource,
+        excludedFromContext: true,
       );
       await txn.insert('messages', message.toDbMap());
       await txn.update(

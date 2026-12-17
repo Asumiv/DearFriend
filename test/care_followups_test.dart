@@ -6,10 +6,13 @@ import 'package:dear_friend/app/theme.dart';
 import 'package:dear_friend/data/db/database_helper.dart';
 import 'package:dear_friend/data/models/care_event.dart';
 import 'package:dear_friend/data/models/chat_message.dart';
+import 'package:dear_friend/data/models/cloud_sync_models.dart';
+import 'package:dear_friend/data/models/backup_bundle.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
 import 'package:dear_friend/data/repositories/secret_store.dart';
 import 'package:dear_friend/services/care_planner.dart';
 import 'package:dear_friend/services/openai_chat_service.dart';
+import 'package:dear_friend/services/prompt_builder.dart';
 import 'package:dear_friend/ui/screens/home_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
@@ -154,6 +157,63 @@ void main() {
     expect(await h.state.runProactiveCheckCycle(), 0);
     expect(h.requests, 0);
   });
+  test('unchanged sync and backup keep approved local care; edited, deleted, hidden sources revoke it', () async {
+    final h = Harness(inMemoryDatabasePath);
+    await h.open();
+    addTearDown(h.close);
+    await h.enable();
+    final event = await h.propose();
+    await h.state.allowCare(h.id, event.sourceId);
+    final stored = await h.store.exportSyncSnapshot(deviceId: 'local', now: h.now);
+    await h.store.applySyncSnapshot(stored);
+    expect((await h.store.upcomingCare(h.id, h.now)).single.approved, isTrue);
+    final backup = await h.store.exportBackup();
+    await h.store.importBackup(BackupBundle.fromJsonString(backup.toPrettyJson()));
+    expect((await h.store.upcomingCare(h.id, h.now)).single.approved, isTrue);
+
+    for (final mode in ['edit', 'hide', 'delete']) {
+      final original = stored.messages.singleWhere((m) => m.id == event.sourceId);
+      await h.store.applySyncSnapshot(stored);
+      await h.store.proposeCareEvent(original);
+      await h.store.approveCare(h.id, original.id, h.now);
+      expect((await h.store.upcomingCare(h.id, h.now)).single.approved, isTrue);
+      final changed = CloudSyncSnapshotPayload(
+        exportedAt: stored.exportedAt, deviceId: stored.deviceId, personas: stored.personas,
+        memories: stored.memories, contextSummaries: stored.contextSummaries,
+        messages: [
+          for (final m in stored.messages)
+            if (m.id != event.sourceId) m
+            else if (mode == 'edit') m.copyWith(content: '安排取消了')
+            else if (mode == 'hide') m.copyWith(excludedFromContext: true),
+        ],
+      );
+      await h.store.applySyncSnapshot(changed);
+      expect(await h.store.upcomingCare(h.id, h.now), isEmpty, reason: mode);
+    }
+  });
+
+  test('delivered local care stays out of model prompts after hiding its source', () async {
+    final h = Harness(inMemoryDatabasePath);
+    await h.open();
+    addTearDown(h.close);
+    await h.enable();
+    final event = await h.propose();
+    await h.state.allowCare(h.id, event.sourceId);
+    h.now = event.dueAt;
+    expect(await h.state.runProactiveCheckCycle(), 1);
+    final local = (await h.store.getMessages(h.id)).singleWhere((m) => m.isLocalCare);
+    expect(local.isProactive, isTrue);
+    expect(local.isModelContextAllowed, isFalse);
+    await h.store.updateChatMessageManagement(h.id, event.sourceId, excludedFromContext: true);
+    final persona = (await h.store.getPersona(h.id))!;
+    final payload = PromptBuilder.buildRequestMessages(
+      persona: persona, memories: const [], history: await h.store.getMessages(h.id),
+      contextLimit: 30,
+    );
+    expect(payload.toString(), isNot(contains('面试')));
+    expect(payload.toString(), isNot(contains(local.content)));
+  });
+
   test(
     'v10 migration revokes consent on exclusion even after re-including source',
     () async {
@@ -320,8 +380,8 @@ void main() {
     final l = AppL10n.zhHans;
     await tester.enterText(find.byType(EditableText).last, message);
     await tester.pump();
-    await tester.tap(find.byTooltip(l.sendDesktopTooltip));
-    await tester.pump();
+    await tester.tap(find.byIcon(Icons.arrow_upward_rounded).last);
+    await tester.pump(const Duration(seconds: 3));
     final review = find.text(l.careReview);
     await waitFor(review);
     await tester.tap(review);

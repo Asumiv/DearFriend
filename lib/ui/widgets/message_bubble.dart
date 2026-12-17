@@ -114,7 +114,8 @@ class _MessageBubbleState extends State<MessageBubble> {
         (ChatMessageAction.favorite, message.favorite ? Icons.star : Icons.star_border, message.favorite ? t.chatUnfavorite : t.chatFavorite),
         if (!message.excludedFromContext)
           (ChatMessageAction.saveMemory, Icons.bookmark_add_outlined, t.chatSaveMemory),
-        (ChatMessageAction.exclude, Icons.visibility_off_outlined, message.excludedFromContext ? t.chatInclude : t.chatExclude),
+        if (!message.isLocalCare)
+          (ChatMessageAction.exclude, Icons.visibility_off_outlined, message.excludedFromContext ? t.chatInclude : t.chatExclude),
         (ChatMessageAction.pin, Icons.push_pin_outlined, message.pinned ? t.chatUnpin : t.chatPin),
         (ChatMessageAction.edit, Icons.edit_outlined, t.chatEditMessage),
       ],

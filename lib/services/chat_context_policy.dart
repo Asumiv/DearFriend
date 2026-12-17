@@ -10,7 +10,7 @@ class ChatContextPolicy {
     DateTime? inferred = persona.modelContextBarrier;
     for (final message in history) {
       if (message.personaId == persona.id && message.excludedFromContext &&
-          message.alternativeToId == null &&
+          message.alternativeToId == null && !message.isLocalCare &&
           (inferred == null || message.effectiveUpdatedAt.isAfter(inferred))) {
         inferred = message.effectiveUpdatedAt;
       }
