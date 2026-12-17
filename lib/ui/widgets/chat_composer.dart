@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -8,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
+import '../../data/repositories/chat_draft_store.dart';
 import '../../services/chat_image_store.dart';
 import '../../services/clipboard_image_service.dart';
 import 'clade_ui.dart';
@@ -17,7 +17,16 @@ class ChatComposer extends StatefulWidget {
     super.key,
     required this.personaName,
     required this.isGenerating,
-    required this.onSend,
+    required this.onDispatch,
+    this.draft = const ChatDraft(),
+    this.onDraftChanged,
+    this.canDispatch,
+    this.navigationRevision = 0,
+    this.readDraftRevision,
+    this.commitInProgress = false,
+    this.ctrlEnterToSend = false,
+    this.onToggleShortcut,
+    this.onRetry,
     required this.onStop,
     this.humanizedPacing = true,
     this.onTogglePacing,
@@ -27,7 +36,18 @@ class ChatComposer extends StatefulWidget {
 
   final String personaName;
   final bool isGenerating;
-  final void Function(String text, List<PendingChatImage> images) onSend;
+  /// Call accept only after the local user turn has been committed. Nothing has
+  /// reached a provider or IM merely because the Undo button was displayed.
+  final Future<void> Function(String, List<PendingChatImage>, int?, VoidCallback) onDispatch;
+  final int Function()? readDraftRevision;
+  final ChatDraft draft;
+  final Future<void> Function(ChatDraft draft, bool imagesChanged)? onDraftChanged;
+  final bool Function()? canDispatch;
+  final int navigationRevision;
+  final bool commitInProgress;
+  final bool ctrlEnterToSend;
+  final VoidCallback? onToggleShortcut;
+  final VoidCallback? onRetry;
   final VoidCallback onStop;
   final bool humanizedPacing;
   final VoidCallback? onTogglePacing;
@@ -38,24 +58,84 @@ class ChatComposer extends StatefulWidget {
   State<ChatComposer> createState() => _ChatComposerState();
 }
 
-class _ChatComposerState extends State<ChatComposer> {
+class _ChatComposerState extends State<ChatComposer> with WidgetsBindingObserver {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
   final List<PendingChatImage> _pendingImages = [];
   bool _hasText = false;
   bool _focused = false;
+  Timer? _pending;
+  int? _armedRevision;
+  bool _dispatching = false;
+  bool _restoring = false;
+  bool _draftWriteWarning = false;
+  bool get _locked => _pending != null || _dispatching || widget.commitInProgress;
+  static const _grace = Duration(seconds: 3);
+
+  void _persist({bool imagesChanged = false}) {
+    if (_restoring) return;
+    final save = widget.onDraftChanged;
+    if (save == null) return;
+    final snapshot = ChatDraft(text: _controller.text, images: List.unmodifiable(_pendingImages));
+    unawaited(save(snapshot, imagesChanged).then<void>((_) {
+      _draftWriteWarning = false;
+    }, onError: (Object _) {
+      if (mounted && !_draftWriteWarning) {
+        _draftWriteWarning = true;
+        showCladeToast(context, context.l10n.draftSaveFailed, isError: true);
+      }
+    }));
+  }
+
+  void _restore(ChatDraft draft) {
+    _restoring = true;
+    if (_controller.text != draft.text) {
+      _controller.value = TextEditingValue(text: draft.text, selection: TextSelection.collapsed(offset: draft.text.length));
+    }
+    _pendingImages..clear()..addAll(draft.images);
+    _hasText = draft.text.trim().isNotEmpty;
+    _restoring = false;
+  }
+
+  @override
+  void didUpdateWidget(ChatComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.navigationRevision != oldWidget.navigationRevision ||
+        !(widget.canDispatch?.call() ?? true)) {
+      _cancel();
+    }
+    if (!identical(oldWidget.draft, widget.draft)) _restore(widget.draft);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _cancel();
+  }
+
+  void _cancel() {
+    if (_pending == null) return;
+    _pending!.cancel();
+    setState(() => _pending = null);
+  }
 
   bool get _canSend => _hasText || _pendingImages.isNotEmpty;
 
   bool get _isDesktop =>
-      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+      !kIsWeb && const {TargetPlatform.windows, TargetPlatform.macOS, TargetPlatform.linux}.contains(defaultTargetPlatform);
 
   bool get _isMacOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _restore(widget.draft);
+    var lastText = _controller.text;
     _controller.addListener(() {
+      final changed = lastText != _controller.text;
+      lastText = _controller.text;
+      if (_restoring || !changed) return;
+      _persist();
       final has = _controller.text.trim().isNotEmpty;
       if (has != _hasText) {
         setState(() => _hasText = has);
@@ -73,25 +153,47 @@ class _ChatComposerState extends State<ChatComposer> {
 
   @override
   void dispose() {
+    _pending?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
   void _submit() {
+    if (_locked || !_canSend || widget.isGenerating || !(widget.canDispatch?.call() ?? true)) return;
+    _armedRevision = widget.readDraftRevision?.call();
+    setState(() => _pending = Timer(_grace, _dispatch));
+  }
+
+  Future<void> _dispatch() async {
+    if (!mounted || _pending == null) return;
+    final allowed = (widget.canDispatch?.call() ?? true) && !widget.isGenerating &&
+        (ModalRoute.of(context)?.isCurrent ?? true);
+    _pending!.cancel();
+    setState(() { _pending = null; _dispatching = allowed; });
+    if (!allowed) return;
     final text = _controller.text.trim();
-    if (text.isEmpty && _pendingImages.isEmpty) return;
-    final images = List<PendingChatImage>.from(_pendingImages);
-    _controller.clear();
-    if (_pendingImages.isNotEmpty) {
-      setState(() => _pendingImages.clear());
+    final images = List<PendingChatImage>.of(_pendingImages);
+    var accepted = false;
+    void accept() {
+      accepted = true;
+      if (!mounted) return;
+      setState(() { _restore(const ChatDraft()); _dispatching = false; });
     }
-    widget.onSend(text, images);
-    _focusNode.requestFocus();
+    try {
+      await widget.onDispatch(text, images, _armedRevision, accept);
+    } catch (_) {
+      if (mounted && !accepted) {
+        showCladeToast(context, context.l10n.sendFailedLocal, isError: true);
+      }
+    } finally {
+      if (!accepted && mounted) setState(() => _dispatching = false);
+    }
   }
 
   void _stageImages(List<PendingChatImage> candidates) {
-    if (candidates.isEmpty || !mounted) return;
+    if (candidates.isEmpty || !mounted || _locked) return;
     final l10n = context.l10n;
     final remaining =
         ChatImageStore.maxImagesPerMessage - _pendingImages.length;
@@ -125,6 +227,7 @@ class _ChatComposerState extends State<ChatComposer> {
 
     if (added.isNotEmpty) {
       setState(() => _pendingImages.addAll(added));
+      _persist(imagesChanged: true);
       widget.onTypingActivity?.call();
       _focusNode.requestFocus();
     }
@@ -148,7 +251,7 @@ class _ChatComposerState extends State<ChatComposer> {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
     final pasted = data?.text;
-    if (pasted == null || pasted.isEmpty) return;
+    if (_locked || pasted == null || pasted.isEmpty) return;
 
     final value = _controller.value;
     final text = value.text;
@@ -165,6 +268,7 @@ class _ChatComposerState extends State<ChatComposer> {
   }
 
   Future<void> _pickImages() async {
+    if (_locked) return;
     final l10n = context.l10n;
     final remaining =
         ChatImageStore.maxImagesPerMessage - _pendingImages.length;
@@ -187,7 +291,11 @@ class _ChatComposerState extends State<ChatComposer> {
       if (picked.isEmpty || !mounted) return;
 
       final candidates = <PendingChatImage>[];
-      for (final file in picked) {
+      for (final file in picked.take(remaining)) {
+        if ((await file.length() ?? 0) > ChatImageStore.maxRawFileBytes) {
+          if (mounted) showCladeToast(context, l10n.imagePickFailedToast('Max 15 MB'), isError: true);
+          continue;
+        }
         final bytes = await file.readAsBytes();
         if (bytes.isEmpty) continue;
         candidates.add(PendingChatImage(bytes: bytes, fileName: file.name));
@@ -202,8 +310,9 @@ class _ChatComposerState extends State<ChatComposer> {
   }
 
   void _removePendingImage(int index) {
-    if (index < 0 || index >= _pendingImages.length) return;
+    if (_locked || index < 0 || index >= _pendingImages.length) return;
     setState(() => _pendingImages.removeAt(index));
+    _persist(imagesChanged: true);
   }
 
   @override
@@ -269,6 +378,16 @@ class _ChatComposerState extends State<ChatComposer> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (widget.onRetry != null)
+                  Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                    icon: const Icon(Icons.refresh, size: 15),
+                    label: Text(l10n.retryLastReply), onPressed: _locked ? null : widget.onRetry,
+                  )),
+                if (_pending != null)
+                  Row(children: [
+                    Expanded(child: Text(l10n.pendingSendHint)),
+                    TextButton.icon(onPressed: _cancel, icon: const Icon(Icons.undo, size: 16), label: Text(l10n.undoPendingSend)),
+                  ]),
                 AnimatedSize(
                   duration: CladeMotion.fast,
                   curve: CladeMotion.editorial,
@@ -301,8 +420,16 @@ class _ChatComposerState extends State<ChatComposer> {
                     if (!_isDesktop || event is! KeyDownEvent) {
                       return KeyEventResult.ignored;
                     }
-                    if (event.logicalKey == LogicalKeyboardKey.enter &&
-                        !HardwareKeyboard.instance.isShiftPressed) {
+                    final kb = HardwareKeyboard.instance;
+                    final enter = event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter;
+                    if (enter) {
+                      // Let the platform IME commit its candidate rather than submit.
+                      final composing = _controller.value.composing;
+                      if (composing.isValid && !composing.isCollapsed) return KeyEventResult.skipRemainingHandlers;
+                      if (kb.isShiftPressed || kb.isAltPressed || kb.isMetaPressed ||
+                          kb.isControlPressed != widget.ctrlEnterToSend) {
+                        return KeyEventResult.ignored;
+                      }
                       _submit();
                       return KeyEventResult.handled;
                     }
@@ -323,6 +450,7 @@ class _ChatComposerState extends State<ChatComposer> {
                   },
                   child: TextField(
                     controller: _controller,
+                    readOnly: _locked,
                     focusNode: _focusNode,
                     minLines: 1,
                     maxLines: 6,
@@ -379,6 +507,11 @@ class _ChatComposerState extends State<ChatComposer> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (_isDesktop && widget.onToggleShortcut != null) ...[
+                              _ComposerIconButton(tooltip: l10n.switchSendShortcut, active: widget.ctrlEnterToSend,
+                                icon: Icons.keyboard_outlined, onTap: widget.onToggleShortcut!),
+                              const SizedBox(width: 6),
+                            ],
                             if (widget.allowImages) ...[
                               _ComposerIconButton(
                                 tooltip: l10n.attachImageTooltip,
@@ -410,7 +543,7 @@ class _ChatComposerState extends State<ChatComposer> {
                     const SizedBox(width: 8),
                     if (_isDesktop && MediaQuery.sizeOf(context).width >= 540) ...[
                       Text(
-                        l10n.composerDesktopHint,
+                        widget.ctrlEnterToSend ? l10n.ctrlEnterHint : l10n.composerDesktopHint,
                         style: CladeFonts.mono(
                           context,
                           size: 10.5,
@@ -430,9 +563,9 @@ class _ChatComposerState extends State<ChatComposer> {
                     else
                       _SendActionButton(
                         tooltip: _isDesktop
-                            ? l10n.sendDesktopTooltip
+                            ? (widget.ctrlEnterToSend ? l10n.ctrlEnterHint : l10n.sendDesktopTooltip)
                             : l10n.sendMobileTooltip,
-                        onTap: _canSend ? _submit : null,
+                        onTap: _canSend && !_locked ? _submit : null,
                         background: _canSend
                             ? warm.primary
                             : warm.primaryDisabled,

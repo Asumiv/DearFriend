@@ -18,6 +18,7 @@ import '../data/models/im_channel_binding.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
+import '../data/repositories/chat_draft_store.dart';
 import '../services/app_update_service.dart';
 import '../services/chat_context_policy.dart';
 import '../services/chat_image_store.dart';
@@ -116,6 +117,40 @@ class AppState extends ChangeNotifier {
 
   final LocalStore _store;
   final OpenAiChatService _chatService;
+
+  Set<String> _draftIds = {};
+  String? _draftOwner;
+  ChatDraft _activeDraft = const ChatDraft();
+  int _draftRevision = 0;
+  int get draftRevision => _draftRevision;
+  int _navigationRevision = 0;
+  int get navigationRevision => _navigationRevision;
+  bool _ctrlEnterToSend = false;
+  bool get ctrlEnterToSend => _ctrlEnterToSend;
+  bool hasDraft(String id) => _draftIds.contains(id);
+  ChatDraft get activeDraft => _draftOwner == _activePersonaId ? _activeDraft : const ChatDraft();
+  bool draftReady(String id) => _draftOwner == id && id == _activePersonaId;
+  final _committingDrafts = <String>{};
+  bool committingDraft(String id) => _committingDrafts.contains(id);
+  Future<void> get draftWritesSettled => _store.drafts.settled;
+
+  Future<void> setCtrlEnterToSend(bool value) async {
+    _ctrlEnterToSend = value;
+    _safeNotifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('composer_ctrl_enter_to_send', value);
+  }
+
+  Future<void> saveDraft(String id, ChatDraft draft, {required bool imagesChanged}) {
+    if (!draftReady(id) || committingDraft(id)) return Future.value();
+    _draftRevision++;
+    _activeDraft = draft;
+    final changed = draft.hasContent ? _draftIds.add(id) : _draftIds.remove(id);
+    final write = _store.drafts.save(id, draft, imagesChanged: imagesChanged);
+    if (changed) _safeNotifyListeners();
+    return write;
+  }
+
   final MemoryExtractor _memoryExtractor;
   final ContextCompressor _contextCompressor;
   final ImChannelManager _imManager;
@@ -525,6 +560,7 @@ class AppState extends ChangeNotifier {
       _ => ThemeMode.system,
     };
     _language = AppLanguage.fromCode(prefs.getString(_prefLanguage));
+    _ctrlEnterToSend = prefs.getBool('composer_ctrl_enter_to_send') ?? false;
     _defaultProviderId = prefs.getString(_prefDefaultProviderId);
     _activePersonaId = prefs.getString(_prefActivePersonaId);
     _autoMemoryEnabled = prefs.getBool(_prefAutoMemoryEnabled) ?? true;
@@ -702,6 +738,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _reloadAll() async {
+    _draftIds = await _store.drafts.listIds();
     _providers = await _store.getProviders();
     if (_providers.isNotEmpty &&
         !_providers.any((p) => p.id == _defaultProviderId)) {
@@ -739,11 +776,17 @@ class AppState extends ChangeNotifier {
       _contextSummaries = [];
       return;
     }
+    final revision = _draftRevision;
+    final draft = await _store.drafts.read(id);
     final msgs = await _store.getMessages(id);
     final mems = await _store.getMemories(id);
     final chunks = await _store.getContextSummaries(id);
     if (_disposed || seq != _personaLoadSeq || _activePersonaId != id) {
       return;
+    }
+    if (_draftOwner != id || revision == _draftRevision) {
+      _activeDraft = draft;
+      _draftOwner = id;
     }
     _messages = msgs;
     _memories = mems;
@@ -944,6 +987,7 @@ class AppState extends ChangeNotifier {
   Future<void> selectPersona(String personaId) async {
     final previousPersonaId = _activePersonaId;
     if (previousPersonaId == personaId) return;
+    _navigationRevision++;
 
     // Persist any already-generated bubbles or streamed partial text before
     // leaving the current persona so nothing is lost on switch.
@@ -966,6 +1010,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> savePersona(Persona persona, {bool isNew = false}) async {
+    if (isNew) _navigationRevision++;
     var toSave = persona;
     String? oldAvatarPath;
     if (!isNew) {
@@ -1026,6 +1071,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deletePersona(String personaId) async {
+    if (personaId == _activePersonaId) _navigationRevision++;
     if (_debouncePersonaId == personaId) {
       _cancelInAppDebounce();
     }
@@ -1035,7 +1081,10 @@ class AppState extends ChangeNotifier {
       await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     }
     final existing = await _store.getPersona(personaId);
+    await _store.drafts.settled;
     await _store.deletePersona(personaId);
+    _store.drafts.forget(personaId);
+    _draftIds.remove(personaId);
     unawaited(_imageStore.deletePersonaImages(personaId));
     if (existing?.avatarImagePath != null) {
       unawaited(_imageStore.deleteAvatar(existing!.avatarImagePath));
@@ -1058,47 +1107,105 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Chatting & Humanized Pacing
   // ---------------------------------------------------------------------------
+  static bool _sameStagedImages(List<PendingChatImage> a, List<PendingChatImage> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
   Future<void> sendMessage(
     String rawText, {
     List<PendingChatImage> images = const [],
     String? replyToMessageId,
+    String? consumeDraftFor,
+    int? expectedDraftRevision,
+    VoidCallback? onAccepted,
   }) async {
     final text = rawText.trim();
     final persona = activePersona;
     if ((text.isEmpty && images.isEmpty) || persona == null) return;
 
+    if (consumeDraftFor != null &&
+        (!draftReady(consumeDraftFor) ||
+            !_activeDraft.hasContent ||
+            (expectedDraftRevision != null && expectedDraftRevision != _draftRevision) ||
+            _activeDraft.text.trim() != text ||
+            !_sameStagedImages(_activeDraft.images, images) ||
+            !_committingDrafts.add(consumeDraftFor))) {
+      return;
+    }
+    final navigationAtDispatch = _navigationRevision;
+    bool leftDraft() => consumeDraftFor != null &&
+        (_disposed || _activePersonaId != persona.id || _navigationRevision != navigationAtDispatch);
     final storedImagePaths = <String>[];
-    if (images.isNotEmpty) {
-      final capped = images.take(ChatImageStore.maxImagesPerMessage);
-      for (final img in capped) {
-        final stored = await _imageStore.saveImageBytes(
-          personaId: persona.id,
-          bytes: img.bytes,
-          originalFileName: img.fileName,
-        );
-        storedImagePaths.add(stored);
+    late final ChatMessage userMsg;
+    try {
+      if (images.isNotEmpty) {
+        final capped = images.take(ChatImageStore.maxImagesPerMessage);
+        for (final img in capped) {
+          final stored = await _imageStore.saveImageBytes(
+            personaId: persona.id,
+            bytes: img.bytes,
+            originalFileName: img.fileName,
+          );
+          storedImagePaths.add(stored);
+        }
+      }
+
+      // Preparing a large attachment may outlive a conversation switch. Never
+      // interrupt the newly selected friend's stream or hand them this turn.
+      if (leftDraft()) {
+        await _imageStore.deleteImages(storedImagePaths);
+        return;
+      }
+      // If previous bubbles are still pacing in or streaming, flush already
+      // received text cleanly into SQLite before appending the new user turn.
+      if (_isPacingBubbles || _isGenerating) {
+        await _flushAndStopGeneration(savePartial: true, recordTurn: true);
+      }
+
+      if (leftDraft()) {
+        await _imageStore.deleteImages(storedImagePaths);
+        return;
+      }
+      final replyTarget = replyToMessageId == null ? null
+          : await _store.getChatMessage(persona.id, replyToMessageId);
+      if (leftDraft()) {
+        await _imageStore.deleteImages(storedImagePaths);
+        return;
+      }
+      userMsg = ChatMessage(
+        id: _uuid.v4(),
+        personaId: persona.id,
+        role: MessageRole.user,
+        content: text,
+        imagePaths: storedImagePaths,
+        replyToMessageId: replyTarget?.id,
+        createdAt: DateTime.now(),
+      );
+
+      if (consumeDraftFor != null) {
+        await _store.insertMessageFromDraft(userMsg);
+        if (_draftOwner == consumeDraftFor) {
+          _activeDraft = const ChatDraft();
+          _draftRevision++;
+        }
+        _draftIds.remove(consumeDraftFor);
+      } else {
+        await _store.insertMessage(userMsg);
+      }
+    } catch (_) {
+      await _imageStore.deleteImages(storedImagePaths);
+      rethrow;
+    } finally {
+      if (consumeDraftFor != null) {
+        _committingDrafts.remove(consumeDraftFor);
+        _safeNotifyListeners();
       }
     }
-
-    // If previous bubbles are still pacing in or streaming, flush already
-    // received text cleanly into SQLite before appending the new user turn.
-    if (_isPacingBubbles || _isGenerating) {
-      await _flushAndStopGeneration(savePartial: true, recordTurn: true);
-    }
-
-    final replyTarget = replyToMessageId == null ? null
-        : await _store.getChatMessage(persona.id, replyToMessageId);
-    final userMsg = ChatMessage(
-      id: _uuid.v4(),
-      personaId: persona.id,
-      role: MessageRole.user,
-      content: text,
-      imagePaths: storedImagePaths,
-      replyToMessageId: replyTarget?.id,
-      createdAt: DateTime.now(),
-    );
-
-    await _store.insertMessage(userMsg);
+    onAccepted?.call();
     if (_activePersonaId == persona.id) {
       _messages = [..._messages, userMsg];
     }
@@ -1112,6 +1219,7 @@ class AppState extends ChangeNotifier {
       _cloudSync.scheduleAutoSyncAfterTurn();
     }
 
+    if (leftDraft()) return;
     if (_messageDebounceEnabled) {
       _scheduleInAppDebounce(touchedPersona.id);
       return;
@@ -1208,6 +1316,20 @@ class AppState extends ChangeNotifier {
     }
     if (hadPending && notify) {
       _safeNotifyListeners();
+    }
+  }
+
+  bool _retryingReply = false;
+  Future<void> retryFailedReply(String personaId, String errorId) async {
+    if (_retryingReply || _isGenerating || _activePersonaId != personaId ||
+        _messages.isEmpty || !_messages.last.isError || _messages.last.id != errorId || _messages.last.source != null) {
+      return;
+    }
+    _retryingReply = true;
+    try {
+      await regenerateLastReply();
+    } finally {
+      _retryingReply = false;
     }
   }
 
@@ -1384,6 +1506,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> clearCurrentConversation() async {
+    _navigationRevision++;
     final persona = activePersona;
     if (persona == null) return;
     _bumpConversationEpoch(persona.id);

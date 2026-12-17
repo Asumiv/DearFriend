@@ -234,29 +234,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _handleSendFromComposer(
-    AppState state,
-    String text,
-    List<PendingChatImage> images,
-  ) async {
-    final personaId = state.activePersonaId;
-    final quoteId = _quoteByPersona[personaId];
-    try {
-      await state.sendMessage(text, images: images, replyToMessageId: quoteId);
-      if (mounted && personaId != null && quoteId != null &&
-          _quoteByPersona[personaId] == quoteId) {
-        setState(() => _quoteByPersona.remove(personaId));
-      }
-    } catch (e) {
-      if (!mounted) return;
-      showCladeToast(
-        context,
-        context.l10n.imagePickFailedToast(e),
-        isError: true,
-      );
-    }
-  }
-
   String _messagePreview(ChatMessage message, AppL10n l10n) {
     final plain = message.content.trim().replaceAll(RegExp(r'\s+'), ' ');
     return plain.isEmpty ? l10n.chatImageAttachment
@@ -1258,6 +1235,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final now = DateTime.now();
     final activeMemCount = state.memories.where((m) => m.isUsableAt(now)).length;
+    final composerNavigationRevision = state.navigationRevision;
+    final lastMessage = state.messages.lastOrNull;
     final pendingMemCount = state.memories.where(
       (m) => m.isPendingConflict && !m.isArchivedAt(now),
     ).length;
@@ -1653,13 +1632,41 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         // Bottom floating Clade paper composer
         ChatComposer(
+          key: ValueKey('composer:${persona.id}'),
+          draft: state.activeDraft,
+          commitInProgress: !state.draftReady(persona.id) ||
+              state.committingDraft(persona.id),
+          navigationRevision: state.navigationRevision,
+          readDraftRevision: () => state.draftRevision,
+          canDispatch: () => _activeTab == _WorkspaceTab.chat &&
+              state.draftReady(persona.id) &&
+              state.navigationRevision == composerNavigationRevision,
+          onDraftChanged: (draft, imagesChanged) =>
+              state.saveDraft(persona.id, draft, imagesChanged: imagesChanged),
+          ctrlEnterToSend: state.ctrlEnterToSend,
+          onToggleShortcut: () => state.setCtrlEnterToSend(!state.ctrlEnterToSend),
+          onRetry: !state.isGenerating && lastMessage != null &&
+                  lastMessage.isError && lastMessage.source == null
+              ? () => state.retryFailedReply(persona.id, lastMessage.id)
+              : null,
           personaName: persona.name,
           isGenerating: state.isGenerating,
           humanizedPacing: persona.humanizedPacing,
           onTogglePacing: state.toggleHumanizedPacingForActive,
           onTypingActivity: state.notifyUserTypingActivity,
-          onSend: (text, images) =>
-              unawaited(_handleSendFromComposer(state, text, images)),
+          onDispatch: (text, images, revision, accept) {
+            final quoteId = _quoteByPersona[persona.id];
+            return state.sendMessage(
+              text, images: images, replyToMessageId: quoteId,
+              consumeDraftFor: persona.id, expectedDraftRevision: revision,
+              onAccepted: () {
+                accept();
+                if (mounted && quoteId != null && _quoteByPersona[persona.id] == quoteId) {
+                  setState(() => _quoteByPersona.remove(persona.id));
+                }
+              },
+            );
+          },
           onStop: state.stopGeneration,
         ),
       ],
@@ -2597,6 +2604,8 @@ class _SidebarPersonaItemState extends State<_SidebarPersonaItem> {
                     ],
                   ),
                 ),
+                if (context.read<AppState>().hasDraft(p.id))
+                  CladePillBadge(label: context.l10n.draftBadge),
                 if (widget.onlineImTypes.isNotEmpty) ...[
                   const SizedBox(width: 6),
                   ImOnlinePill(
@@ -2732,6 +2741,10 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
                                     ),
                                   ),
                                 ),
+                                if (context.read<AppState>().hasDraft(p.id)) ...[
+                                  const SizedBox(width: 6),
+                                  CladePillBadge(label: l10n.draftBadge),
+                                ],
                                 if (widget.isSelected) ...[
                                   const SizedBox(width: 8),
                                   CladePillBadge(

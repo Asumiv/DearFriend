@@ -231,6 +231,14 @@ class AppL10n {
         '標準串流模式：單段即時串流輸出（點擊切換）',
         'Standard streaming: single live-streamed reply (click to toggle)',
       );
+  String get draftBadge => _pick('草稿', '草稿', 'Draft');
+  String get draftSaveFailed => _pick('草稿未能保存到设备，请勿关闭应用。', '草稿未能儲存到裝置，請勿關閉應用程式。', 'Could not save this draft on the device. Keep the app open.');
+  String get undoPendingSend => _pick('撤销发送', '復原傳送', 'Undo send');
+  String get pendingSendHint => _pick('3 秒后发送', '3 秒後傳送', 'Sending in 3 seconds');
+  String get switchSendShortcut => _pick('切换发送快捷键', '切換傳送快速鍵', 'Change send shortcut');
+  String get ctrlEnterHint => _pick('Ctrl+Enter 发送 · Enter 换行', 'Ctrl+Enter 發送 · Enter 換行', 'Ctrl+Enter to send · Enter for newline');
+  String get retryLastReply => _pick('重试上次回复', '重試上次回覆', 'Retry last reply');
+  String get sendFailedLocal => _pick('发送失败，草稿已保留。', '傳送失敗，草稿已保留。', 'Could not send. Your draft was kept.');
   String get composerDesktopHint => _pick(
         'Enter 发送 · Shift+Enter 换行',
         'Enter 發送 · Shift+Enter 換行',

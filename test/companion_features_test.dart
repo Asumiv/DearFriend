@@ -26,6 +26,7 @@ import 'package:dear_friend/services/token_estimator.dart';
 import 'package:dear_friend/ui/screens/home_screen.dart';
 import 'package:dear_friend/ui/widgets/chat_composer.dart';
 import 'package:dear_friend/ui/widgets/message_bubble.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -1008,6 +1009,7 @@ void main() {
     });
 
     testWidgets('ChatComposer icon-only image button and Ctrl+V image/text paste', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       List<PendingChatImage> clipboardImages = [
         PendingChatImage(bytes: _samplePngBytes, fileName: 'pasted.png'),
       ];
@@ -1026,9 +1028,10 @@ void main() {
               body: ChatComposer(
                 personaName: '大肥鱼',
                 isGenerating: false,
-                onSend: (text, images) {
+                onDispatch: (text, images, _, accept) async {
                   sentText = text;
                   sentImages = images;
+                  accept();
                 },
                 onStop: () {},
               ),
@@ -1058,6 +1061,9 @@ void main() {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
       await tester.pump(const Duration(milliseconds: 150));
+      expect(sentText, isNull);
+      await tester.pump(const Duration(seconds: 3));
+      debugDefaultTargetPlatformOverride = null;
 
       expect(sentText, '');
       expect(sentImages.length, 1);

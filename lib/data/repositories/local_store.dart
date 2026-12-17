@@ -14,6 +14,7 @@ import '../../services/llm_response_utils.dart';
 import '../../services/memory_retrieval.dart';
 import '../models/persona.dart';
 import 'secret_store.dart';
+import 'chat_draft_store.dart';
 
 enum ImportMode {
   merge,
@@ -41,6 +42,7 @@ class LocalStore {
       : _secretStore = secretStore ?? SecureSecretStore();
 
   final DatabaseHelper _dbHelper;
+  late final drafts = ChatDraftStore(_dbHelper);
   final SecretStore _secretStore;
   final _uuid = const Uuid();
 
@@ -686,6 +688,20 @@ class LocalStore {
       }
       await batch.commit(noResult: true);
     });
+    _notifyMutated();
+  }
+
+  /// Consume a local draft in the same transaction as its committed user turn.
+  Future<void> insertMessageFromDraft(ChatMessage message) async {
+    if (message.role != MessageRole.user) throw ArgumentError('Expected a user turn');
+    await drafts.settled;
+    final db = await _db;
+    await db.transaction((tx) async {
+      await tx.insert('messages', message.toDbMap());
+      await tx.delete('chat_drafts', where: 'persona_id=?', whereArgs: [message.personaId]);
+      await _clearTombstone(tx, SyncEntityType.message, message.id);
+    });
+    drafts.forget(message.personaId);
     _notifyMutated();
   }
 

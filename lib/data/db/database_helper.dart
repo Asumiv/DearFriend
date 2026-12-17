@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 10;
+  static const _dbVersion = 12;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -156,6 +156,7 @@ class DatabaseHelper {
     await _addChatV10Columns(db);
     await _createImChannelsTable(db);
     await _createSyncTombstonesTable(db);
+    await _createDraftTables(db);
   }
 
   static const _memoryV9Columns = <String, String>{
@@ -332,6 +333,7 @@ class DatabaseHelper {
     if (oldVersion < 10) {
       await _addChatV10Columns(db);
     }
+    if (oldVersion < 12) await _createDraftTables(db);
     if (oldVersion < 8) {
       await db.execute('''
         CREATE INDEX IF NOT EXISTS idx_messages_persona_group
@@ -339,6 +341,24 @@ class DatabaseHelper {
         WHERE group_id IS NOT NULL
       ''');
     }
+  }
+
+  // Local-only: no backup/sync serializers or tombstones for unsent content.
+  Future<void> _createDraftTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS chat_drafts (
+        persona_id TEXT PRIMARY KEY REFERENCES personas(id) ON DELETE CASCADE,
+        text TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS draft_image_chunks (
+        persona_id TEXT NOT NULL REFERENCES chat_drafts(persona_id) ON DELETE CASCADE,
+        image_no INTEGER NOT NULL, chunk_no INTEGER NOT NULL,
+        file_name TEXT, bytes BLOB NOT NULL,
+        PRIMARY KEY (persona_id, image_no, chunk_no)
+      )
+    ''');
   }
 
   Future<void> _createImChannelsTable(Database db) async {
