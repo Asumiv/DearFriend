@@ -64,14 +64,14 @@ extension _ImActions on AppState {
 
   void _cancelImDebouncesWhere(bool Function(_PendingImDebounce entry) test) {
     final toRemove = <String>[];
-    for (final entry in _pendingImDebounces.entries) {
+    for (final entry in _imWork.pending.entries) {
       if (test(entry.value)) {
         entry.value.timer.cancel();
         toRemove.add(entry.key);
       }
     }
     for (final key in toRemove) {
-      _pendingImDebounces.remove(key);
+      _imWork.pending.remove(key);
     }
   }
 
@@ -79,7 +79,7 @@ extension _ImActions on AppState {
     String personaId,
     Future<void> Function() task,
   ) {
-    final prev = _imReplyQueues[personaId] ?? Future<void>.value();
+    final prev = _imWork.queues[personaId] ?? Future<void>.value();
     late final Future<void> next;
     next = prev.then((_) async {
       if (_disposed) return;
@@ -89,11 +89,11 @@ extension _ImActions on AppState {
         // Errors are already surfaced safely inside _processIncomingImReply.
       }
     }).whenComplete(() {
-      if (identical(_imReplyQueues[personaId], next)) {
-        _imReplyQueues.remove(personaId);
+      if (identical(_imWork.queues[personaId], next)) {
+        _imWork.queues.remove(personaId);
       }
     });
-    _imReplyQueues[personaId] = next;
+    _imWork.queues[personaId] = next;
     return next;
   }
 
@@ -137,8 +137,8 @@ extension _ImActions on AppState {
 
     // If the user is actively chatting with this exact persona inside the app,
     // flush any in-progress local reply first so turns remain strictly ordered.
-    if (_generatingPersonaId == persona.id &&
-        (_isGenerating || _isPacingBubbles)) {
+    if (_chat.generatingPersonaId == persona.id &&
+        (_chat.isGenerating || _chat.isPacingBubbles)) {
       await _flushAndStopGeneration(savePartial: true, recordTurn: true);
     }
 
@@ -153,14 +153,14 @@ extension _ImActions on AppState {
       source: sourceTag,
     );
     await _store.insertMessage(userMsg);
-    if (_activePersonaId == persona.id) {
+    if (_roster.activeId == persona.id) {
       _messages = [..._messages, userMsg];
     }
 
     final latestPersona = await _store.getPersona(persona.id) ?? persona;
     final touchedPersona = latestPersona.copyWith(updatedAt: DateTime.now());
     await _store.upsertPersona(touchedPersona);
-    _personas = await _store.getPersonas();
+    _roster.entries = await _store.getPersonas();
     _safeNotifyListeners();
     if (cloudSyncSchedulerEnabled) {
       _cloudSync.scheduleAutoSyncAfterTurn();
@@ -176,14 +176,14 @@ extension _ImActions on AppState {
       );
     }
 
-    if (_messageDebounceEnabled) {
+    if (_settings.messageDebounceEnabled) {
       final key =
           '${binding.id}|${message.target.senderId}|${message.target.groupId ?? ''}';
-      _pendingImDebounces.remove(key)?.timer.cancel();
+      _imWork.pending.remove(key)?.timer.cancel();
       final timer = Timer(
         _effectiveDebounceDelay,
         () {
-          final pending = _pendingImDebounces.remove(key);
+          final pending = _imWork.pending.remove(key);
           if (pending == null || _disposed) return;
           unawaited(
             _enqueueImReply(
@@ -197,7 +197,7 @@ extension _ImActions on AppState {
           );
         },
       );
-      _pendingImDebounces[key] = _PendingImDebounce(
+      _imWork.pending[key] = _PendingImDebounce(
         binding: binding,
         adapter: adapter,
         message: message,
@@ -229,7 +229,7 @@ extension _ImActions on AppState {
 
     final provider = resolveProviderFor(touchedPersona);
     if (provider == null) {
-      final errText = AppL10n.of(_language).noApiRuntimeError;
+      final errText = AppL10n.of(_settings.language).noApiRuntimeError;
       final errMsg = ChatMessage(
         id: _uuid.v4(),
         personaId: persona.id,
@@ -240,7 +240,7 @@ extension _ImActions on AppState {
         source: sourceTag,
       );
       await _store.insertMessage(errMsg);
-      if (_activePersonaId == persona.id) {
+      if (_roster.activeId == persona.id) {
         _messages = [..._messages, errMsg];
       }
       _safeNotifyListeners();
@@ -262,7 +262,7 @@ extension _ImActions on AppState {
       final freshMemories = await _store.getMemories(persona.id);
       final freshHistory = await _store.getMessages(persona.id);
       final freshSummaries = await _store.getContextSummaries(persona.id);
-      if (_activePersonaId == persona.id) {
+      if (_roster.activeId == persona.id) {
         _memories = freshMemories;
         _contextSummaries = freshSummaries;
       }
@@ -354,7 +354,7 @@ extension _ImActions on AppState {
           source: sourceTag,
         );
         await _store.insertMessage(bubble);
-        if (_activePersonaId == persona.id) {
+        if (_roster.activeId == persona.id) {
           _messages = [..._messages, bubble];
         }
         _safeNotifyListeners();
@@ -372,15 +372,15 @@ extension _ImActions on AppState {
         personaId: persona.id,
         role: MessageRole.assistant,
         content: e is ContextBudgetExceeded
-            ? AppL10n.of(_language).contextBudgetExceeded(e.requiredTokens, e.inputBudget)
-            : AppL10n.of(_language).replyFailedPrefix(safeErr),
+            ? AppL10n.of(_settings.language).contextBudgetExceeded(e.requiredTokens, e.inputBudget)
+            : AppL10n.of(_settings.language).replyFailedPrefix(safeErr),
         createdAt: DateTime.now(),
         groupId: groupId,
         isError: true,
         source: sourceTag,
       );
       await _store.insertMessage(errorBubble);
-      if (_activePersonaId == persona.id) {
+      if (_roster.activeId == persona.id) {
         _messages = [..._messages, errorBubble];
       }
       _safeNotifyListeners();
@@ -467,4 +467,23 @@ extension _ImActions on AppState {
       for (final c in _imChannels) c.id == channelId ? updated : c,
     ];
   }
+}
+
+class _ImRuntime {
+  final Map<String, _PendingImDebounce> pending = {};
+  final Map<String, Future<void>> queues = {};
+}
+
+class _PendingImDebounce {
+  const _PendingImDebounce({
+    required this.binding,
+    required this.adapter,
+    required this.message,
+    required this.timer,
+  });
+
+  final ImChannelBinding binding;
+  final ImChannelAdapter adapter;
+  final ImInboundMessage message;
+  final Timer timer;
 }

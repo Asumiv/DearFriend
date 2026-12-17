@@ -5,42 +5,14 @@ extension _MemoryActions on AppState {
   ContextUsageSnapshot? get _activeContextUsageImpl {
     final persona = activePersona;
     if (persona == null) return null;
-    final provider = resolveProviderFor(persona);
-    final now = clock();
-    final minuteKey = now.millisecondsSinceEpoch ~/ 60000;
-
-    if (_cachedContextUsage != null &&
-        identical(_cachedContextPersona, persona) &&
-        identical(_cachedContextMessages, _messages) &&
-        identical(_cachedContextMemories, _memories) &&
-        identical(_cachedContextSummaries, _contextSummaries) &&
-        identical(_cachedContextProvider, provider) &&
-        _cachedContextMinuteKey == minuteKey) {
-      return _cachedContextUsage;
-    }
-
-    final computed = PromptBuilder.inspectContextUsage(
+    return _contextUsage.inspect(
       persona: persona,
+      provider: resolveProviderFor(persona),
+      now: clock(),
+      messages: _messages,
       memories: _memories,
-      history: _messages,
-      contextLimit:
-          provider?.contextMessageLimit ??
-          ApiProviderConfig.defaultContextMessageLimit,
-      contextSummaries: _contextSummaries,
-      contextTokenLimit:
-          provider?.contextTokenLimit ??
-          ApiProviderConfig.defaultContextTokenLimit,
-      maxOutputTokens: provider?.maxTokens,
-      now: now,
+      summaries: _contextSummaries,
     );
-    _cachedContextUsage = computed;
-    _cachedContextPersona = persona;
-    _cachedContextMessages = _messages;
-    _cachedContextMemories = _memories;
-    _cachedContextSummaries = _contextSummaries;
-    _cachedContextProvider = provider;
-    _cachedContextMinuteKey = minuteKey;
-    return computed;
   }
 
   Future<bool> _saveMemoryImpl(MemoryItem item, {MemoryItem? expected}) async {
@@ -60,9 +32,9 @@ extension _MemoryActions on AppState {
   }
 
   Future<void> _refreshMemories(String personaId) async {
-    if (_disposed || personaId != _activePersonaId) return;
+    if (_disposed || personaId != _roster.activeId) return;
     final updated = await _store.getMemories(personaId);
-    if (_disposed || personaId != _activePersonaId) return;
+    if (_disposed || personaId != _roster.activeId) return;
     _memories = updated;
     _safeNotifyListeners();
   }
@@ -110,7 +82,7 @@ extension _MemoryActions on AppState {
           latest.modelContextBarrier, await _store.inferredModelContextBarrier(p.id)),
     );
     await _store.upsertPersona(updated);
-    _personas = await _store.getPersonas();
+    _roster.entries = await _store.getPersonas();
     _safeNotifyListeners();
     if (cloudSyncSchedulerEnabled) {
       _cloudSync.scheduleAutoSyncAfterTurn();
@@ -118,7 +90,7 @@ extension _MemoryActions on AppState {
   }
 
   Future<int> _extractMemoriesNowImpl({bool silent = false}) async {
-    final id = _activePersonaId;
+    final id = _roster.activeId;
     if (id == null) return 0;
     return extractMemoriesForPersona(id, silent: silent);
   }
@@ -127,7 +99,7 @@ extension _MemoryActions on AppState {
     String personaId, {
     bool silent = false,
   }) async {
-    if (_disposed || _extractingPersonaIds.contains(personaId)) return 0;
+    if (_disposed || _memoryWork.extracting.contains(personaId)) return 0;
 
     Persona? persona;
     try {
@@ -141,12 +113,12 @@ extension _MemoryActions on AppState {
     final provider = resolveCompressionProviderFor(persona);
     if (provider == null) {
       if (!silent) {
-        throw OpenAiApiException(AppL10n.of(_language).needApiForMemoryError);
+        throw OpenAiApiException(AppL10n.of(_settings.language).needApiForMemoryError);
       }
       return 0;
     }
 
-    _extractingPersonaIds.add(personaId);
+    _memoryWork.extracting.add(personaId);
     _safeNotifyListeners();
 
     try {
@@ -208,8 +180,8 @@ extension _MemoryActions on AppState {
         await _store.upsertPersona(updatedPersona);
       }
 
-      _personas = await _store.getPersonas();
-      if (_activePersonaId == personaId) {
+      _roster.entries = await _store.getPersonas();
+      if (_roster.activeId == personaId) {
         _memories = await _store.getMemories(personaId);
       }
       return inserted;
@@ -217,7 +189,7 @@ extension _MemoryActions on AppState {
       if (!silent) rethrow;
       return 0;
     } finally {
-      _extractingPersonaIds.remove(personaId);
+      _memoryWork.extracting.remove(personaId);
       _safeNotifyListeners();
     }
   }
@@ -225,7 +197,7 @@ extension _MemoryActions on AppState {
   Future<ContextCompressionOutcome> _compressContextNowImpl({
     bool silent = false,
   }) async {
-    final id = _activePersonaId;
+    final id = _roster.activeId;
     if (id == null) {
       return const ContextCompressionOutcome(
         compressedTurns: 0,
@@ -245,7 +217,7 @@ extension _MemoryActions on AppState {
       compressedTurns: 0,
       compressedMessages: 0,
     );
-    if (_disposed || _compressingPersonaIds.contains(personaId)) {
+    if (_disposed || _memoryWork.compressing.contains(personaId)) {
       return emptyOutcome;
     }
 
@@ -262,12 +234,12 @@ extension _MemoryActions on AppState {
     final compressProvider = resolveCompressionProviderFor(persona);
     if (compressProvider == null) {
       if (!silent) {
-        throw OpenAiApiException(AppL10n.of(_language).needApiForMemoryError);
+        throw OpenAiApiException(AppL10n.of(_settings.language).needApiForMemoryError);
       }
       return emptyOutcome;
     }
 
-    _compressingPersonaIds.add(personaId);
+    _memoryWork.compressing.add(personaId);
     _safeNotifyListeners();
 
     try {
@@ -328,7 +300,7 @@ extension _MemoryActions on AppState {
         messagesToCompress: batchMessages,
         existingSummaries: existingSummaries,
         existingMemories: existingMemories,
-        extractMemories: _autoMemoryEnabled && !emergency,
+        extractMemories: _settings.autoMemoryEnabled && !emergency,
       );
 
       if (_disposed || _conversationEpochFor(personaId) != startEpoch) {
@@ -404,8 +376,8 @@ extension _MemoryActions on AppState {
         }
       }
 
-      _personas = await _store.getPersonas();
-      if (_activePersonaId == personaId) {
+      _roster.entries = await _store.getPersonas();
+      if (_roster.activeId == personaId) {
         _contextSummaries = await _store.getContextSummaries(personaId);
         if (inserted > 0) {
           _memories = await _store.getMemories(personaId);
@@ -424,7 +396,7 @@ extension _MemoryActions on AppState {
       if (!silent) rethrow;
       return emptyOutcome;
     } finally {
-      _compressingPersonaIds.remove(personaId);
+      _memoryWork.compressing.remove(personaId);
       _safeNotifyListeners();
     }
   }
@@ -437,14 +409,14 @@ extension _MemoryActions on AppState {
       estimatedTokens: TokenEstimator.estimateText(trimmed),
     );
     await _store.upsertContextSummary(updated);
-    if (chunk.personaId == _activePersonaId) {
+    if (chunk.personaId == _roster.activeId) {
       _contextSummaries = await _store.getContextSummaries(chunk.personaId);
       _safeNotifyListeners();
     }
   }
 
   Future<void> _deleteContextSummaryChunkImpl(String chunkId) async {
-    final personaId = _activePersonaId;
+    final personaId = _roster.activeId;
     if (personaId == null) return;
     await _store.deleteContextSummary(chunkId);
     final remaining = await _store.getContextSummaries(personaId);
@@ -463,9 +435,9 @@ extension _MemoryActions on AppState {
           ),
         );
       }
-      _personas = await _store.getPersonas();
+      _roster.entries = await _store.getPersonas();
     }
-    if (_activePersonaId == personaId) {
+    if (_roster.activeId == personaId) {
       _contextSummaries = remaining;
     }
     _safeNotifyListeners();
@@ -478,8 +450,8 @@ extension _MemoryActions on AppState {
     await _store.clearContextSummaries(persona.id);
     final latest = await _store.getPersona(persona.id) ?? persona;
     await _store.upsertPersona(latest.copyWith(clearCompressionWatermark: true));
-    _personas = await _store.getPersonas();
-    if (_activePersonaId == persona.id) {
+    _roster.entries = await _store.getPersonas();
+    if (_roster.activeId == persona.id) {
       _contextSummaries = [];
     }
     _safeNotifyListeners();
@@ -489,7 +461,7 @@ extension _MemoryActions on AppState {
     Persona persona,
     ApiProviderConfig provider,
   ) async {
-    if (!_autoCompressEnabled || _compressingPersonaIds.contains(persona.id)) {
+    if (!_settings.autoCompressEnabled || _memoryWork.compressing.contains(persona.id)) {
       return false;
     }
     final allMessages = await _store.getMessages(persona.id);
@@ -525,8 +497,8 @@ extension _MemoryActions on AppState {
 
   Future<void> _maybeExtractMemoryOnLeave(String personaId) async {
     if (_disposed ||
-        !_autoMemoryEnabled ||
-        _extractingPersonaIds.contains(personaId)) {
+        !_settings.autoMemoryEnabled ||
+        _memoryWork.extracting.contains(personaId)) {
       return;
     }
     try {
@@ -554,7 +526,7 @@ extension _MemoryActions on AppState {
       updatedAt: DateTime.now(),
     );
     await _store.upsertPersona(updated);
-    _personas = await _store.getPersonas();
+    _roster.entries = await _store.getPersonas();
     _safeNotifyListeners();
     if (cloudSyncSchedulerEnabled) {
       _cloudSync.scheduleAutoSyncAfterTurn();
@@ -565,10 +537,75 @@ extension _MemoryActions on AppState {
       return;
     }
 
-    if (_autoMemoryEnabled &&
-        nextTurns >= _autoMemoryInterval &&
-        !_extractingPersonaIds.contains(personaId)) {
+    if (_settings.autoMemoryEnabled &&
+        nextTurns >= _settings.autoMemoryInterval &&
+        !_memoryWork.extracting.contains(personaId)) {
       unawaited(extractMemoriesForPersona(personaId, silent: true));
     }
   }
+}
+
+/// Memoizes the planner result on the exact active snapshot and local minute.
+/// This owner has no store, scheduler or notifier side effects.
+class _ContextUsageCache {
+  ({
+    Persona persona,
+    List<ChatMessage> messages,
+    List<MemoryItem> memories,
+    List<ContextSummaryChunk> summaries,
+    ApiProviderConfig? provider,
+    int minute,
+    ContextUsageSnapshot usage,
+  })? _last;
+
+  ContextUsageSnapshot inspect({
+    required Persona persona,
+    required List<ChatMessage> messages,
+    required List<MemoryItem> memories,
+    required List<ContextSummaryChunk> summaries,
+    required ApiProviderConfig? provider,
+    required DateTime now,
+  }) {
+    final minute = now.millisecondsSinceEpoch ~/ 60000;
+    final last = _last;
+    if (last != null &&
+        identical(last.persona, persona) &&
+        identical(last.messages, messages) &&
+        identical(last.memories, memories) &&
+        identical(last.summaries, summaries) &&
+        identical(last.provider, provider) &&
+        last.minute == minute) {
+      return last.usage;
+    }
+
+    final usage = PromptBuilder.inspectContextUsage(
+      persona: persona,
+      memories: memories,
+      history: messages,
+      contextLimit: provider?.contextMessageLimit ??
+          ApiProviderConfig.defaultContextMessageLimit,
+      contextSummaries: summaries,
+      contextTokenLimit: provider?.contextTokenLimit ??
+          ApiProviderConfig.defaultContextTokenLimit,
+      maxOutputTokens: provider?.maxTokens,
+      now: now,
+    );
+    _last = (
+      persona: persona,
+      messages: messages,
+      memories: memories,
+      summaries: summaries,
+      provider: provider,
+      minute: minute,
+      usage: usage,
+    );
+    return usage;
+  }
+}
+
+/// In-flight work is tracked separately by friend and kind. The coordinator
+/// still uses these guards when deciding whether cloud data may be replaced.
+class _MemoryWork {
+  final Set<String> extracting = {};
+  final Set<String> compressing = {};
 }

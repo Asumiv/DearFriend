@@ -2,58 +2,10 @@ part of 'app_state.dart';
 
 // Compatibility slice: AppState keeps its public API and notification owner.
 extension _ChatActions on AppState {
-  void _pushStreamingContent(String nextContent) {
-    final wasEmpty = _streamingContent.isEmpty;
-    _streamingContent = nextContent;
-    if (_disposed) return;
+  void _pushStreamingContent(String nextContent) =>
+      _chat.output.push(nextContent, () => _disposed, _safeNotifyListeners);
 
-    final now = DateTime.now();
-    if (wasEmpty) {
-      _streamingFlushTimer?.cancel();
-      _streamingFlushTimer = null;
-      _lastStreamingUiPushAt = now;
-      streamingContentNotifier.value = nextContent;
-      // Notify global listeners once on first token so typing headers & tests
-      // react promptly without rebuilding the full page on every subsequent chunk.
-      _safeNotifyListeners();
-      return;
-    }
-
-    final elapsed = _lastStreamingUiPushAt == null
-        ? AppState._streamingUiThrottle
-        : now.difference(_lastStreamingUiPushAt!);
-    if (elapsed >= AppState._streamingUiThrottle) {
-      _streamingFlushTimer?.cancel();
-      _streamingFlushTimer = null;
-      _lastStreamingUiPushAt = now;
-      streamingContentNotifier.value = nextContent;
-    } else {
-      _streamingFlushTimer ??= Timer(AppState._streamingUiThrottle - elapsed, () {
-        _streamingFlushTimer = null;
-        if (_disposed) return;
-        _lastStreamingUiPushAt = DateTime.now();
-        streamingContentNotifier.value = _streamingContent;
-      });
-    }
-  }
-
-  void _resetStreamingContent() {
-    _streamingFlushTimer?.cancel();
-    _streamingFlushTimer = null;
-    _lastStreamingUiPushAt = null;
-    _streamingContent = '';
-    if (!_disposed && streamingContentNotifier.value.isNotEmpty) {
-      streamingContentNotifier.value = '';
-    }
-  }
-
-  static bool _sameStagedImages(List<PendingChatImage> a, List<PendingChatImage> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (!identical(a[i], b[i])) return false;
-    }
-    return true;
-  }
+  void _resetStreamingContent() => _chat.output.reset(_disposed);
 
   Future<void> _sendMessageImpl(
     String rawText, {
@@ -67,18 +19,20 @@ extension _ChatActions on AppState {
     final persona = activePersona;
     if ((text.isEmpty && images.isEmpty) || persona == null) return;
 
-    if (consumeDraftFor != null &&
-        (!draftReady(consumeDraftFor) ||
-            !_activeDraft.hasContent ||
-            (expectedDraftRevision != null && expectedDraftRevision != _draftRevision) ||
-            _activeDraft.text.trim() != text ||
-            !_sameStagedImages(_activeDraft.images, images) ||
-            !_committingDrafts.add(consumeDraftFor))) {
+    if (consumeDraftFor != null && !_drafts.claim(
+      consumeDraftFor,
+      _roster.activeId,
+      text: text,
+      images: images,
+      expectedRevision: expectedDraftRevision,
+    )) {
       return;
     }
-    final navigationAtDispatch = _navigationRevision;
+    final navigationAtDispatch = _drafts.navigationRevision;
     bool leftDraft() => consumeDraftFor != null &&
-        (_disposed || _activePersonaId != persona.id || _navigationRevision != navigationAtDispatch);
+        (_disposed || !_drafts.isCurrentDispatch(
+          persona.id, _roster.activeId, navigationAtDispatch,
+        ));
     final storedImagePaths = <String>[];
     late final ChatMessage userMsg;
     try {
@@ -102,7 +56,7 @@ extension _ChatActions on AppState {
       }
       // If previous bubbles are still pacing in or streaming, flush already
       // received text cleanly into SQLite before appending the new user turn.
-      if (_isPacingBubbles || _isGenerating) {
+      if (_chat.isPacingBubbles || _chat.isGenerating) {
         await _flushAndStopGeneration(savePartial: true, recordTurn: true);
       }
 
@@ -128,11 +82,7 @@ extension _ChatActions on AppState {
 
       if (consumeDraftFor != null) {
         await _store.insertMessageFromDraft(userMsg);
-        if (_draftOwner == consumeDraftFor) {
-          _activeDraft = const ChatDraft();
-          _draftRevision++;
-        }
-        _draftIds.remove(consumeDraftFor);
+        _drafts.acceptCommitted(consumeDraftFor);
       } else {
         await _store.insertMessage(userMsg);
       }
@@ -141,36 +91,35 @@ extension _ChatActions on AppState {
       rethrow;
     } finally {
       if (consumeDraftFor != null) {
-        _committingDrafts.remove(consumeDraftFor);
+        _drafts.release(consumeDraftFor);
         _safeNotifyListeners();
       }
     }
     onAccepted?.call();
-    if (_proactiveCheckinEnabled && persona.proactiveEnabled) {
+    if (_settings.proactiveCheckinEnabled && persona.proactiveEnabled) {
       try {
         if (await _store.proposeCareEvent(userMsg)) {
-          _newCarePersona = persona.id;
-          _careRevision++;
+          _care.recordProposal(persona.id);
         }
       } catch (_) {
         // A local suggestion is optional. The message is already committed.
       }
     }
-    if (_activePersonaId == persona.id) {
+    if (_roster.activeId == persona.id) {
       _messages = [..._messages, userMsg];
     }
 
     final latestPersona = await _store.getPersona(persona.id) ?? persona;
     final touchedPersona = latestPersona.copyWith(updatedAt: DateTime.now());
     await _store.upsertPersona(touchedPersona);
-    _personas = await _store.getPersonas();
+    _roster.entries = await _store.getPersonas();
     _safeNotifyListeners();
     if (cloudSyncSchedulerEnabled) {
       _cloudSync.scheduleAutoSyncAfterTurn();
     }
 
     if (leftDraft()) return;
-    if (_messageDebounceEnabled) {
+    if (_settings.messageDebounceEnabled) {
       _scheduleInAppDebounce(touchedPersona.id);
       return;
     }
@@ -179,40 +128,40 @@ extension _ChatActions on AppState {
   }
 
   Duration get _effectiveDebounceDelay =>
-      debounceDelayOverride ?? Duration(milliseconds: _messageDebounceMs);
+      debounceDelayOverride ?? Duration(milliseconds: _settings.messageDebounceMs);
 
   void _notifyUserTypingActivityImpl() {
-    if (!isWaitingDebounce || _debouncePersonaId == null) return;
-    final lastSent = _debounceLastSentAt;
+    if (!isWaitingDebounce || _chat.debouncePersonaId == null) return;
+    final lastSent = _chat.debounceLastSentAt;
     if (lastSent != null &&
         DateTime.now().difference(lastSent) >= AppState._maxDebounceTypingExtension) {
       return;
     }
-    final personaId = _debouncePersonaId!;
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(
+    final personaId = _chat.debouncePersonaId!;
+    _chat.debounceTimer?.cancel();
+    _chat.debounceTimer = Timer(
       _effectiveDebounceDelay,
       () => unawaited(_fireInAppDebounce(personaId)),
     );
   }
 
   Future<void> _flushPendingDebounceImpl() async {
-    final personaId = _debouncePersonaId;
-    if (personaId == null || _debounceTimer == null) return;
+    final personaId = _chat.debouncePersonaId;
+    if (personaId == null || _chat.debounceTimer == null) return;
     await _fireInAppDebounce(personaId);
   }
 
   void _scheduleInAppDebounce(String personaId) {
-    if (_debouncePersonaId != personaId) {
+    if (_chat.debouncePersonaId != personaId) {
       _cancelInAppDebounce(notify: false);
-      _debouncePersonaId = personaId;
-      _debounceMessageCount = 0;
+      _chat.debouncePersonaId = personaId;
+      _chat.debounceMessageCount = 0;
     }
-    _debounceMessageCount++;
-    _debounceLastSentAt = DateTime.now();
-    _debounceDoneCompleter ??= Completer<void>();
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(
+    _chat.debounceMessageCount++;
+    _chat.debounceLastSentAt = DateTime.now();
+    _chat.debounceDoneCompleter ??= Completer<void>();
+    _chat.debounceTimer?.cancel();
+    _chat.debounceTimer = Timer(
       _effectiveDebounceDelay,
       () => unawaited(_fireInAppDebounce(personaId)),
     );
@@ -220,18 +169,18 @@ extension _ChatActions on AppState {
   }
 
   Future<void> _fireInAppDebounce(String personaId) async {
-    if (_disposed || _debouncePersonaId != personaId) return;
-    final completer = _debounceDoneCompleter;
-    _debounceTimer?.cancel();
-    _debounceTimer = null;
-    _debouncePersonaId = null;
-    _debounceMessageCount = 0;
-    _debounceLastSentAt = null;
-    _debounceDoneCompleter = null;
+    if (_disposed || _chat.debouncePersonaId != personaId) return;
+    final completer = _chat.debounceDoneCompleter;
+    _chat.debounceTimer?.cancel();
+    _chat.debounceTimer = null;
+    _chat.debouncePersonaId = null;
+    _chat.debounceMessageCount = 0;
+    _chat.debounceLastSentAt = null;
+    _chat.debounceDoneCompleter = null;
     _safeNotifyListeners();
 
     try {
-      if (_activePersonaId != personaId) return;
+      if (_roster.activeId != personaId) return;
       final freshPersona = await _store.getPersona(personaId);
       if (_disposed || freshPersona == null) return;
       final freshMessages = await _store.getMessages(personaId);
@@ -248,14 +197,14 @@ extension _ChatActions on AppState {
   }
 
   void _cancelInAppDebounce({bool notify = true}) {
-    final hadPending = _debounceTimer != null || _debouncePersonaId != null;
-    _debounceTimer?.cancel();
-    _debounceTimer = null;
-    _debouncePersonaId = null;
-    _debounceMessageCount = 0;
-    _debounceLastSentAt = null;
-    final completer = _debounceDoneCompleter;
-    _debounceDoneCompleter = null;
+    final hadPending = _chat.debounceTimer != null || _chat.debouncePersonaId != null;
+    _chat.debounceTimer?.cancel();
+    _chat.debounceTimer = null;
+    _chat.debouncePersonaId = null;
+    _chat.debounceMessageCount = 0;
+    _chat.debounceLastSentAt = null;
+    final completer = _chat.debounceDoneCompleter;
+    _chat.debounceDoneCompleter = null;
     if (completer != null && !completer.isCompleted) {
       completer.complete();
     }
@@ -265,7 +214,7 @@ extension _ChatActions on AppState {
   }
 
   Future<void> _retryFailedReplyImpl(String personaId, String errorId) async {
-    if (_retryingReply || _isGenerating || _activePersonaId != personaId ||
+    if (_retryingReply || _chat.isGenerating || _roster.activeId != personaId ||
         _messages.isEmpty || !_messages.last.isError || _messages.last.id != errorId || _messages.last.source != null) {
       return;
     }
@@ -276,7 +225,7 @@ extension _ChatActions on AppState {
     _retryingReply = true;
     try {
       final persona = await _store.getPersona(personaId);
-      if (persona == null || _activePersonaId != personaId ||
+      if (persona == null || _roster.activeId != personaId ||
           _messages.lastOrNull?.id != errorId) {
         return;
       }
@@ -284,7 +233,7 @@ extension _ChatActions on AppState {
       // turn nor uses the historical-alternative workflow.
       await _store.deleteMessage(errorId);
       final fresh = await _store.getMessages(personaId);
-      if (_activePersonaId != personaId) return;
+      if (_roster.activeId != personaId) return;
       _messages = fresh;
       _safeNotifyListeners();
       if (_messages.lastOrNull?.id == lastUser.id && lastUser.isModelContextAllowed) {
@@ -309,15 +258,15 @@ extension _ChatActions on AppState {
     final messages = await _store.getMessages(personaId);
     final personas = await _store.getPersonas();
     if (_disposed) return;
-    _personas = personas;
-    if (_activePersonaId == personaId) _messages = messages;
+    _roster.entries = personas;
+    if (_roster.activeId == personaId) _messages = messages;
     _safeNotifyListeners();
     if (cloudSyncSchedulerEnabled) _cloudSync.scheduleAutoSyncAfterTurn();
   }
 
   Future<void> _cancelStaleContext(String personaId) async {
     _bumpConversationEpoch(personaId);
-    if (_generatingPersonaId == personaId) {
+    if (_chat.generatingPersonaId == personaId) {
       await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     }
   }
@@ -335,12 +284,12 @@ extension _ChatActions on AppState {
       pinned: pinned, excludedFromContext: excludedFromContext,
     );
     if (result == null || _disposed) return false;
-    if (_activePersonaId == message.personaId) {
+    if (_roster.activeId == message.personaId) {
       _messages = _messages.map((m) => m.id == result.id ? result : m).toList();
     }
     if ((content != null && result.content != message.content) ||
         (excludedFromContext == true && !message.excludedFromContext)) {
-      _personas = _personas.map((p) => p.id != message.personaId ? p : p.copyWith(
+      _roster.entries = _roster.entries.map((p) => p.id != message.personaId ? p : p.copyWith(
         modelContextBarrier: ChatContextPolicy.newestBarrier(
           p.modelContextBarrier, result.effectiveUpdatedAt,
         ),
@@ -377,12 +326,12 @@ extension _ChatActions on AppState {
   Future<bool> _regenerateMessageVersionImpl(ChatMessage selected) async {
     final persona = await _store.getPersona(selected.personaId);
     if (persona == null || selected.role != MessageRole.assistant ||
-        _isGenerating || !_regeneratingHistoryIds.add(selected.id)) {
+        _chat.isGenerating || !_regeneratingHistoryIds.add(selected.id)) {
       return false;
     }
     try {
       final provider = resolveProviderFor(persona);
-      if (provider == null) throw OpenAiApiException(AppL10n.of(_language).noApiRuntimeError);
+      if (provider == null) throw OpenAiApiException(AppL10n.of(_settings.language).noApiRuntimeError);
       final epoch = _conversationEpochFor(persona.id);
       final all = await _store.getMessages(persona.id);
       final end = all.indexWhere((m) => m.id == selected.id);
@@ -476,7 +425,7 @@ extension _ChatActions on AppState {
   }
 
   Future<void> _clearCurrentConversationImpl() async {
-    _navigationRevision++;
+    _drafts.markNavigation();
     final persona = activePersona;
     if (persona == null) return;
     _bumpConversationEpoch(persona.id);
@@ -505,8 +454,8 @@ extension _ChatActions on AppState {
         ),
       );
     }
-    _personas = await _store.getPersonas();
-    if (_activePersonaId == latest.id) {
+    _roster.entries = await _store.getPersonas();
+    if (_roster.activeId == latest.id) {
       _messages = await _store.getMessages(latest.id);
       _contextSummaries = [];
     }
@@ -514,8 +463,8 @@ extension _ChatActions on AppState {
   }
 
   void _skipPacingImpl() {
-    if (_skipPacingCompleter != null && !_skipPacingCompleter!.isCompleted) {
-      _skipPacingCompleter!.complete();
+    if (_chat.skipPacingCompleter != null && !_chat.skipPacingCompleter!.isCompleted) {
+      _chat.skipPacingCompleter!.complete();
     }
   }
 
@@ -528,31 +477,31 @@ extension _ChatActions on AppState {
     required bool recordTurn,
     bool notify = true,
   }) async {
-    final personaId = _generatingPersonaId;
-    final groupId = _generatingGroupId;
-    final pendingSegments = List<String>.from(_pendingPacingSegments);
-    final partialStream = _streamingContent.trim();
+    final personaId = _chat.generatingPersonaId;
+    final groupId = _chat.generatingGroupId;
+    final pendingSegments = List<String>.from(_chat.pendingPacingSegments);
+    final partialStream = _chat.output.text.trim();
 
-    _generationToken++;
-    if (_activeRequestAbort != null && !_activeRequestAbort!.isCompleted) {
-      _activeRequestAbort!.complete();
+    _chat.generationToken++;
+    if (_chat.activeRequestAbort != null && !_chat.activeRequestAbort!.isCompleted) {
+      _chat.activeRequestAbort!.complete();
     }
-    _activeRequestAbort = null;
-    _streamSub?.cancel();
-    _streamSub = null;
-    if (_streamDoneCompleter != null && !_streamDoneCompleter!.isCompleted) {
-      _streamDoneCompleter!.complete();
+    _chat.activeRequestAbort = null;
+    _chat.streamSub?.cancel();
+    _chat.streamSub = null;
+    if (_chat.streamDoneCompleter != null && !_chat.streamDoneCompleter!.isCompleted) {
+      _chat.streamDoneCompleter!.complete();
     }
-    _streamDoneCompleter = null;
-    if (_skipPacingCompleter != null && !_skipPacingCompleter!.isCompleted) {
-      _skipPacingCompleter!.complete();
+    _chat.streamDoneCompleter = null;
+    if (_chat.skipPacingCompleter != null && !_chat.skipPacingCompleter!.isCompleted) {
+      _chat.skipPacingCompleter!.complete();
     }
-    _skipPacingCompleter = null;
-    _generatingPersonaId = null;
-    _generatingGroupId = null;
-    _pendingPacingSegments = <String>[];
-    _isGenerating = false;
-    _isPacingBubbles = false;
+    _chat.skipPacingCompleter = null;
+    _chat.generatingPersonaId = null;
+    _chat.generatingGroupId = null;
+    _chat.pendingPacingSegments = <String>[];
+    _chat.isGenerating = false;
+    _chat.isPacingBubbles = false;
     _resetStreamingContent();
     if (notify) {
       _safeNotifyListeners();
@@ -574,7 +523,7 @@ extension _ChatActions on AppState {
           groupId: groupId,
         );
         await _store.insertMessage(bubble);
-        if (_activePersonaId == personaId) {
+        if (_roster.activeId == personaId) {
           _messages = [..._messages, bubble];
         }
         persistedAny = true;
@@ -589,14 +538,14 @@ extension _ChatActions on AppState {
         groupId: groupId,
       );
       await _store.insertMessage(reply);
-      if (_activePersonaId == personaId) {
+      if (_roster.activeId == personaId) {
         _messages = [..._messages, reply];
       }
       persistedAny = true;
     }
 
     if (persistedAny) {
-      if (_activePersonaId == personaId) {
+      if (_roster.activeId == personaId) {
         _messages = await _store.getMessages(personaId);
       }
       if (notify) {
@@ -619,25 +568,25 @@ extension _ChatActions on AppState {
         id: _uuid.v4(),
         personaId: persona.id,
         role: MessageRole.assistant,
-        content: AppL10n.of(_language).noApiRuntimeError,
+        content: AppL10n.of(_settings.language).noApiRuntimeError,
         createdAt: DateTime.now(),
         isError: true,
       );
       await _store.insertMessage(errMsg);
-      if (_activePersonaId == persona.id) {
+      if (_roster.activeId == persona.id) {
         _messages = [..._messages, errMsg];
       }
       _safeNotifyListeners();
       return;
     }
 
-    final token = ++_generationToken;
+    final token = ++_chat.generationToken;
     final groupId = _uuid.v4();
-    _generatingPersonaId = persona.id;
-    _generatingGroupId = groupId;
-    _pendingPacingSegments = <String>[];
-    _isGenerating = true;
-    _isPacingBubbles = false;
+    _chat.generatingPersonaId = persona.id;
+    _chat.generatingGroupId = groupId;
+    _chat.pendingPacingSegments = <String>[];
+    _chat.isGenerating = true;
+    _chat.isPacingBubbles = false;
     _resetStreamingContent();
     _safeNotifyListeners();
 
@@ -650,7 +599,7 @@ extension _ChatActions on AppState {
       final freshMemories = await _store.getMemories(persona.id);
       final freshHistory = await _store.getMessages(persona.id);
       final freshSummaries = await _store.getContextSummaries(persona.id);
-      if (_activePersonaId == persona.id) {
+      if (_roster.activeId == persona.id) {
         _memories = freshMemories;
         _contextSummaries = freshSummaries;
       }
@@ -674,7 +623,7 @@ extension _ChatActions on AppState {
       List<Map<String, dynamic>> requestPayload,
     ) async {
       final requestAbort = Completer<void>();
-      _activeRequestAbort = requestAbort;
+      _chat.activeRequestAbort = requestAbort;
       if (latestPersona.humanizedPacing) {
         final fullText = await _chatService.completeChat(
           provider: provider,
@@ -682,7 +631,7 @@ extension _ChatActions on AppState {
           abortTrigger: requestAbort.future,
           onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
         );
-        if (token != _generationToken || _disposed) return;
+        if (token != _chat.generationToken || _disposed) return;
 
         final segments = PacingEngine.splitReply(fullText, enabled: true);
         if (segments.isEmpty) {
@@ -690,24 +639,24 @@ extension _ChatActions on AppState {
           return;
         }
 
-        _pendingPacingSegments = List<String>.from(segments);
-        _isPacingBubbles = segments.length > 1;
-        _skipPacingCompleter = Completer<void>();
+        _chat.pendingPacingSegments = List<String>.from(segments);
+        _chat.isPacingBubbles = segments.length > 1;
+        _chat.skipPacingCompleter = Completer<void>();
         _safeNotifyListeners();
 
         for (var i = 0; i < segments.length; i++) {
-          if (token != _generationToken || _disposed) return;
+          if (token != _chat.generationToken || _disposed) return;
           final delay = PacingEngine.computeTypingDelay(segments[i], index: i);
-          if (!_skipPacingCompleter!.isCompleted) {
+          if (!_chat.skipPacingCompleter!.isCompleted) {
             await Future.any([
               Future<void>.delayed(delay),
-              _skipPacingCompleter!.future,
+              _chat.skipPacingCompleter!.future,
             ]);
           }
-          if (token != _generationToken || _disposed) return;
+          if (token != _chat.generationToken || _disposed) return;
 
-          if (_pendingPacingSegments.isNotEmpty) {
-            _pendingPacingSegments.removeAt(0);
+          if (_chat.pendingPacingSegments.isNotEmpty) {
+            _chat.pendingPacingSegments.removeAt(0);
           }
 
           final bubble = ChatMessage(
@@ -719,7 +668,7 @@ extension _ChatActions on AppState {
             groupId: groupId,
           );
           await _store.insertMessage(bubble);
-          if (token == _generationToken && _activePersonaId == persona.id) {
+          if (token == _chat.generationToken && _roster.activeId == persona.id) {
             _messages = [..._messages, bubble];
           }
           _safeNotifyListeners();
@@ -728,9 +677,9 @@ extension _ChatActions on AppState {
       } else {
         final buffer = StringBuffer();
         final streamDone = Completer<void>();
-        _streamDoneCompleter = streamDone;
+        _chat.streamDoneCompleter = streamDone;
 
-        _streamSub = _chatService
+        _chat.streamSub = _chatService
             .streamChatCompletion(
               provider: provider,
               messages: requestPayload,
@@ -739,7 +688,7 @@ extension _ChatActions on AppState {
             )
             .listen(
           (chunk) {
-            if (token != _generationToken || _disposed) return;
+            if (token != _chat.generationToken || _disposed) return;
             buffer.write(chunk);
             _pushStreamingContent(buffer.toString());
           },
@@ -755,11 +704,11 @@ extension _ChatActions on AppState {
         try {
           await streamDone.future;
         } finally {
-          if (identical(_streamDoneCompleter, streamDone)) {
-            _streamDoneCompleter = null;
+          if (identical(_chat.streamDoneCompleter, streamDone)) {
+            _chat.streamDoneCompleter = null;
           }
         }
-        if (token != _generationToken || _disposed) return;
+        if (token != _chat.generationToken || _disposed) return;
 
         final finalText = buffer.toString().trim();
         if (finalText.isNotEmpty) {
@@ -772,7 +721,7 @@ extension _ChatActions on AppState {
             groupId: groupId,
           );
           await _store.insertMessage(reply);
-          if (_activePersonaId == persona.id) {
+          if (_roster.activeId == persona.id) {
             _messages = [..._messages, reply];
           }
         }
@@ -783,23 +732,23 @@ extension _ChatActions on AppState {
     try {
       latestPersona = await _store.getPersona(persona.id) ?? persona;
       payload = await buildFreshPayload();
-      if (token != _generationToken || _disposed) return;
+      if (token != _chat.generationToken || _disposed) return;
       try {
         await executeRequest(payload);
       } catch (e) {
-        if (token != _generationToken || _disposed) return;
+        if (token != _chat.generationToken || _disposed) return;
         // Automatic emergency compaction & single retry on context-window overflow.
         if (ContextCompressor.isContextLengthExceededError(e) &&
-            _streamingContent.isEmpty) {
+            _chat.output.text.isEmpty) {
           final outcome = await compressContextForPersona(
             persona.id,
             emergency: true,
             silent: true,
           );
-          if (token != _generationToken || _disposed) return;
+          if (token != _chat.generationToken || _disposed) return;
           if (outcome.didCompress) {
             payload = await buildFreshPayload();
-            if (token != _generationToken || _disposed) return;
+            if (token != _chat.generationToken || _disposed) return;
             await executeRequest(payload);
           } else {
             rethrow;
@@ -809,12 +758,12 @@ extension _ChatActions on AppState {
         }
       }
 
-      if (token != _generationToken || _disposed) return;
+      if (token != _chat.generationToken || _disposed) return;
       // Increment turn counter and optionally trigger background compression/memory.
       await _recordTurnAndMaybeExtractMemory(persona.id, provider);
     } catch (e) {
-      if (token != _generationToken || _disposed) return;
-      final l10n = AppL10n.of(_language);
+      if (token != _chat.generationToken || _disposed) return;
+      final l10n = AppL10n.of(_settings.language);
       final errorContent = switch (e) {
         ContextBudgetExceeded() =>
           l10n.contextBudgetExceeded(e.requiredTokens, e.inputBudget),
@@ -834,7 +783,7 @@ extension _ChatActions on AppState {
         isError: true,
       );
       await _store.insertMessage(errorBubble);
-      if (_activePersonaId == persona.id) {
+      if (_roster.activeId == persona.id) {
         _messages = [..._messages, errorBubble];
       }
       _finishGeneration();
@@ -842,16 +791,120 @@ extension _ChatActions on AppState {
   }
 
   void _finishGeneration() {
-    _streamSub = null;
-    _streamDoneCompleter = null;
-    _activeRequestAbort = null;
-    _skipPacingCompleter = null;
-    _generatingPersonaId = null;
-    _generatingGroupId = null;
-    _pendingPacingSegments = <String>[];
-    _isGenerating = false;
-    _isPacingBubbles = false;
+    _chat.streamSub = null;
+    _chat.streamDoneCompleter = null;
+    _chat.activeRequestAbort = null;
+    _chat.skipPacingCompleter = null;
+    _chat.generatingPersonaId = null;
+    _chat.generatingGroupId = null;
+    _chat.pendingPacingSegments = <String>[];
+    _chat.isGenerating = false;
+    _chat.isPacingBubbles = false;
     _resetStreamingContent();
     _safeNotifyListeners();
+  }
+}
+
+/// Owns live reply resources and per-chat generation/debounce guards.
+/// It is not a notifier: AppState controls when listeners see transitions.
+class _ChatRuntime {
+  final output = _StreamingReplyBuffer();
+  bool isGenerating = false;
+  bool isPacingBubbles = false;
+  int generationToken = 0;
+  String? generatingPersonaId;
+  String? generatingGroupId;
+  List<String> pendingPacingSegments = <String>[];
+  StreamSubscription<String>? streamSub;
+  Completer<void>? streamDoneCompleter;
+  Completer<void>? activeRequestAbort;
+  Completer<void>? skipPacingCompleter;
+
+  Timer? debounceTimer;
+  String? debouncePersonaId;
+  int debounceMessageCount = 0;
+  DateTime? debounceLastSentAt;
+  Completer<void>? debounceDoneCompleter;
+  final Map<String, int> _conversationEpochs = {};
+
+  int epochFor(String personaId) => _conversationEpochs[personaId] ?? 0;
+  void invalidate(String personaId) =>
+      _conversationEpochs[personaId] = epochFor(personaId) + 1;
+
+  void dispose() {
+    generationToken++;
+    if (activeRequestAbort != null && !activeRequestAbort!.isCompleted) {
+      activeRequestAbort!.complete();
+    }
+    activeRequestAbort = null;
+    streamSub?.cancel();
+    streamSub = null;
+    if (streamDoneCompleter != null && !streamDoneCompleter!.isCompleted) {
+      streamDoneCompleter!.complete();
+    }
+    streamDoneCompleter = null;
+    if (skipPacingCompleter != null && !skipPacingCompleter!.isCompleted) {
+      skipPacingCompleter!.complete();
+    }
+    skipPacingCompleter = null;
+    output.dispose();
+  }
+}
+
+/// The live string is lossless; only the widget listenable is throttled.
+/// Global listeners see the first token, not every subsequent chunk.
+class _StreamingReplyBuffer {
+  static const _throttle = Duration(milliseconds: 32);
+  final notifier = ValueNotifier<String>('');
+  String text = '';
+  Timer? _flushTimer;
+  DateTime? _lastPushAt;
+
+  void push(String next, bool Function() isDisposed, VoidCallback onFirstToken) {
+    final wasEmpty = text.isEmpty;
+    text = next;
+    if (isDisposed()) return;
+
+    final now = DateTime.now();
+    if (wasEmpty) {
+      _cancelTimer();
+      _lastPushAt = now;
+      notifier.value = next;
+      onFirstToken();
+      return;
+    }
+
+    final elapsed = _lastPushAt == null
+        ? _throttle
+        : now.difference(_lastPushAt!);
+    if (elapsed >= _throttle) {
+      _cancelTimer();
+      _lastPushAt = now;
+      notifier.value = next;
+    } else {
+      _flushTimer ??= Timer(_throttle - elapsed, () {
+        _flushTimer = null;
+        if (isDisposed()) return;
+        _lastPushAt = DateTime.now();
+        notifier.value = text;
+      });
+    }
+  }
+
+  void _cancelTimer() {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+  }
+
+  void reset(bool disposed) {
+    _cancelTimer();
+    _lastPushAt = null;
+    text = '';
+    if (!disposed && notifier.value.isNotEmpty) notifier.value = '';
+  }
+
+  void dispose() {
+    _cancelTimer();
+    notifier.dispose();
   }
 }

@@ -3,73 +3,59 @@ part of 'app_state.dart';
 // Compatibility slice: AppState keeps its public API and notification owner.
 extension _PersonaActions on AppState {
   Future<void> _reloadAll() async {
-    _draftIds = await _store.drafts.listIds();
-    _providers = await _store.getProviders();
-    if (_providers.isNotEmpty &&
-        !_providers.any((p) => p.id == _defaultProviderId)) {
-      _defaultProviderId = _providers.first.id;
-    }
-    if (_compressProviderId != null &&
-        !_providers.any((p) => p.id == _compressProviderId)) {
-      _compressProviderId = null;
-    }
+    _drafts.replaceKnownIds(await _store.drafts.listIds());
+    _providerRegistry.reload(await _store.getProviders());
 
-    _personas = await _store.getPersonas();
+    _roster.entries = await _store.getPersonas();
     _imChannels = await _store.getImChannels();
     await _imManager.syncBindings(_imChannels);
-    if (_personas.isEmpty) {
-      _activePersonaId = null;
+    if (_roster.entries.isEmpty) {
+      _roster.activeId = null;
       _messages = [];
       _memories = [];
       _contextSummaries = [];
       return;
     }
 
-    if (!_personas.any((p) => p.id == _activePersonaId)) {
-      _activePersonaId = _personas.first.id;
-    }
-
+    _roster.selectAvailable();
     await _loadActivePersonaData();
   }
 
   Future<void> _loadActivePersonaData() async {
-    final id = _activePersonaId;
-    final seq = ++_personaLoadSeq;
+    final id = _roster.activeId;
+    final seq = ++_roster.loadSequence;
     if (id == null) {
       _messages = [];
       _memories = [];
       _contextSummaries = [];
       return;
     }
-    final revision = _draftRevision;
+    final revision = _drafts.revision;
     final draft = await _store.drafts.read(id);
     final msgs = await _store.getMessages(id);
     final mems = await _store.getMemories(id);
     final chunks = await _store.getContextSummaries(id);
-    if (_disposed || seq != _personaLoadSeq || _activePersonaId != id) {
+    if (_disposed || seq != _roster.loadSequence || _roster.activeId != id) {
       return;
     }
-    if (_draftOwner != id || revision == _draftRevision) {
-      _activeDraft = draft;
-      _draftOwner = id;
-    }
+    _drafts.acceptLoaded(id, revision, draft);
     _messages = msgs;
     _memories = mems;
     _contextSummaries = chunks;
   }
 
   Future<void> _selectPersonaImpl(String personaId) async {
-    final previousPersonaId = _activePersonaId;
+    final previousPersonaId = _roster.activeId;
     if (previousPersonaId == personaId) return;
-    _navigationRevision++;
+    _drafts.markNavigation();
 
     // Persist any already-generated bubbles or streamed partial text before
     // leaving the current persona so nothing is lost on switch.
     _cancelInAppDebounce();
     await _flushAndStopGeneration(savePartial: true, recordTurn: true);
 
-    _activePersonaId = personaId;
-    _unreadProactivePersonaIds.remove(personaId);
+    _roster.activeId = personaId;
+    _care.unread.remove(personaId);
     await _loadActivePersonaData();
     _safeNotifyListeners();
 
@@ -78,13 +64,13 @@ extension _PersonaActions on AppState {
 
     // Opportunistically distill memories for the persona we just chatted with
     // in the background so switching away preserves long-term context too.
-    if (_autoMemoryEnabled && previousPersonaId != null) {
+    if (_settings.autoMemoryEnabled && previousPersonaId != null) {
       unawaited(_maybeExtractMemoryOnLeave(previousPersonaId));
     }
   }
 
   Future<void> _savePersonaImpl(Persona persona, {bool isNew = false}) async {
-    if (isNew) _navigationRevision++;
+    if (isNew) _drafts.markNavigation();
     var toSave = persona;
     String? oldAvatarPath;
     if (!isNew) {
@@ -118,9 +104,9 @@ extension _PersonaActions on AppState {
         ),
       );
     }
-    _personas = await _store.getPersonas();
-    if (isNew || _activePersonaId == null) {
-      _activePersonaId = toSave.id;
+    _roster.entries = await _store.getPersonas();
+    if (isNew || _roster.activeId == null) {
+      _roster.activeId = toSave.id;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(AppState._prefActivePersonaId, toSave.id);
     }
@@ -137,7 +123,7 @@ extension _PersonaActions on AppState {
       updatedAt: DateTime.now(),
     );
     await _store.upsertPersona(updated);
-    _personas = await _store.getPersonas();
+    _roster.entries = await _store.getPersonas();
     _safeNotifyListeners();
     if (cloudSyncSchedulerEnabled) {
       _cloudSync.scheduleAutoSyncAfterTurn();
@@ -145,36 +131,55 @@ extension _PersonaActions on AppState {
   }
 
   Future<void> _deletePersonaImpl(String personaId) async {
-    if (personaId == _activePersonaId) _navigationRevision++;
-    if (_debouncePersonaId == personaId) {
+    if (personaId == _roster.activeId) _drafts.markNavigation();
+    if (_chat.debouncePersonaId == personaId) {
       _cancelInAppDebounce();
     }
-    _unreadProactivePersonaIds.remove(personaId);
+    _care.unread.remove(personaId);
     _cancelImDebouncesWhere((entry) => entry.binding.personaId == personaId);
-    if (_activePersonaId == personaId) {
+    if (_roster.activeId == personaId) {
       await _flushAndStopGeneration(savePartial: false, recordTurn: false);
     }
     final existing = await _store.getPersona(personaId);
     await _store.drafts.settled;
     await _store.deletePersona(personaId);
     _store.drafts.forget(personaId);
-    _draftIds.remove(personaId);
+    _drafts.forget(personaId);
     unawaited(_imageStore.deletePersonaImages(personaId));
     if (existing?.avatarImagePath != null) {
       unawaited(_imageStore.deleteAvatar(existing!.avatarImagePath));
     }
-    _personas = await _store.getPersonas();
+    _roster.entries = await _store.getPersonas();
     _imChannels = await _store.getImChannels();
     await _imManager.syncBindings(_imChannels);
-    if (_personas.isEmpty) {
+    if (_roster.entries.isEmpty) {
       await _store.seedDefaultsIfEmpty();
-      _personas = await _store.getPersonas();
+      _roster.entries = await _store.getPersonas();
     }
-    if (_activePersonaId == personaId ||
-        !_personas.any((p) => p.id == _activePersonaId)) {
-      _activePersonaId = _personas.first.id;
+    if (_roster.activeId == personaId ||
+        !_roster.entries.any((p) => p.id == _roster.activeId)) {
+      _roster.activeId = _roster.entries.first.id;
     }
     await _loadActivePersonaData();
     _safeNotifyListeners();
+  }
+}
+
+/// Selection and the async-load generation belong to the persona domain.
+/// Shared chat/debounce cleanup stays in the existing switch orchestration.
+class _PersonaRoster {
+  List<Persona> entries = [];
+  String? activeId;
+  int loadSequence = 0;
+
+  Persona? get active => entries.isEmpty ? null : entries.firstWhere(
+    (persona) => persona.id == activeId,
+    orElse: () => entries.first,
+  );
+
+  void selectAvailable() {
+    if (!entries.any((persona) => persona.id == activeId)) {
+      activeId = entries.firstOrNull?.id;
+    }
   }
 }

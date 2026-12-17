@@ -103,7 +103,7 @@ class AppState extends ChangeNotifier {
         _ownsUpdateService = updateService == null,
         _imageStore = imageStore ?? ChatImageStore(),
         _versionLoader = versionLoader ?? AppInfo.loadVersion,
-        _messageDebounceEnabled = defaultMessageDebounceEnabled {
+        _settings = _AppSettings(messageDebounceEnabled: defaultMessageDebounceEnabled) {
     _cloudSync = cloudSyncCoordinator ??
         CloudSyncCoordinator(
           store: _store,
@@ -111,13 +111,13 @@ class AppState extends ChangeNotifier {
           onStateChanged: _safeNotifyListeners,
           onLocalDataUpdated: _handleCloudSyncAppliedLocally,
           isBusyGenerating: () =>
-              _isGenerating ||
-              _isPacingBubbles ||
+              _chat.isGenerating ||
+              _chat.isPacingBubbles ||
               isWaitingDebounce ||
-              _extractingPersonaIds.isNotEmpty ||
-              _compressingPersonaIds.isNotEmpty ||
-              _runningProactivePersonaIds.isNotEmpty ||
-              _imReplyQueues.isNotEmpty,
+              _memoryWork.extracting.isNotEmpty ||
+              _memoryWork.compressing.isNotEmpty ||
+              _care.running.isNotEmpty ||
+              _imWork.queues.isNotEmpty,
           clock: clock,
         );
     _ownsCloudSync = cloudSyncCoordinator == null;
@@ -130,20 +130,14 @@ class AppState extends ChangeNotifier {
   final LocalStore _store;
   final OpenAiChatService _chatService;
 
-  Set<String> _draftIds = {};
-  String? _draftOwner;
-  ChatDraft _activeDraft = const ChatDraft();
-  int _draftRevision = 0;
-  int get draftRevision => _draftRevision;
-  int _navigationRevision = 0;
-  int get navigationRevision => _navigationRevision;
-  bool _ctrlEnterToSend = false;
-  bool get ctrlEnterToSend => _ctrlEnterToSend;
-  bool hasDraft(String id) => _draftIds.contains(id);
-  ChatDraft get activeDraft => _draftOwner == _activePersonaId ? _activeDraft : const ChatDraft();
-  bool draftReady(String id) => _draftOwner == id && id == _activePersonaId;
-  final _committingDrafts = <String>{};
-  bool committingDraft(String id) => _committingDrafts.contains(id);
+  final _drafts = _DraftSession();
+  int get draftRevision => _drafts.revision;
+  int get navigationRevision => _drafts.navigationRevision;
+  bool get ctrlEnterToSend => _settings.ctrlEnterToSend;
+  bool hasDraft(String id) => _drafts.hasDraft(id);
+  ChatDraft get activeDraft => _drafts.activeFor(_roster.activeId);
+  bool draftReady(String id) => _drafts.isReady(id, _roster.activeId);
+  bool committingDraft(String id) => _drafts.isCommitting(id);
   Future<void> get draftWritesSettled => _store.drafts.settled;
 
   Future<void> setCtrlEnterToSend(bool value) => _DraftActions(this)._setCtrlEnterToSendImpl(value);
@@ -202,87 +196,27 @@ class AppState extends ChangeNotifier {
 
   bool _initialized = false;
   bool _disposed = false;
-  ThemeMode _themeMode = ThemeMode.system;
-  AppLanguage _language = AppLanguage.zhHans;
-  bool _autoMemoryEnabled = true;
-  int _autoMemoryInterval = defaultAutoMemoryInterval;
-  bool _autoCompressEnabled = true;
-  String? _compressProviderId;
-  bool _minimizeToTrayOnClose = true;
-  bool _messageDebounceEnabled;
-  int _messageDebounceMs = defaultMessageDebounceMs;
-  bool _proactiveCheckinEnabled = true;
-  bool _quietHoursEnabled = true;
-  int _quietHoursStart = ProactiveCheckinService.defaultQuietHoursStart;
-  int _quietHoursEnd = ProactiveCheckinService.defaultQuietHoursEnd;
-  bool _proactiveDeliverToIm = true;
+  final _AppSettings _settings;
 
-  List<ApiProviderConfig> _providers = [];
-  String? _defaultProviderId;
+  final _providerRegistry = _ProviderRegistry();
 
-  List<Persona> _personas = [];
-  String? _activePersonaId;
+  final _roster = _PersonaRoster();
 
   List<ChatMessage> _messages = [];
   List<MemoryItem> _memories = [];
   List<ContextSummaryChunk> _contextSummaries = [];
   List<ImChannelBinding> _imChannels = [];
 
-  // Active reply state
-  static const Duration _streamingUiThrottle = Duration(milliseconds: 32);
-  bool _isGenerating = false;
-  bool _isPacingBubbles = false;
-  String _streamingContent = '';
-  final ValueNotifier<String> streamingContentNotifier = ValueNotifier<String>('');
-  Timer? _streamingFlushTimer;
-  DateTime? _lastStreamingUiPushAt;
-  final Set<String> _extractingPersonaIds = <String>{};
-  final Set<String> _compressingPersonaIds = <String>{};
+  final _chat = _ChatRuntime();
+  final _memoryWork = _MemoryWork();
+  final _imWork = _ImRuntime();
+  final _contextUsage = _ContextUsageCache();
 
-  // Memoized context usage snapshot to avoid rescanning history on every rebuild.
-  ContextUsageSnapshot? _cachedContextUsage;
-  Persona? _cachedContextPersona;
-  List<ChatMessage>? _cachedContextMessages;
-  List<MemoryItem>? _cachedContextMemories;
-  List<ContextSummaryChunk>? _cachedContextSummaries;
-  ApiProviderConfig? _cachedContextProvider;
-  int? _cachedContextMinuteKey;
+  ValueNotifier<String> get streamingContentNotifier => _chat.output.notifier;
+  int _conversationEpochFor(String personaId) => _chat.epochFor(personaId);
+  void _bumpConversationEpoch(String personaId) => _chat.invalidate(personaId);
 
-  int _personaLoadSeq = 0;
-  int _generationToken = 0;
-  String? _generatingPersonaId;
-  String? _generatingGroupId;
-  List<String> _pendingPacingSegments = <String>[];
-  StreamSubscription<String>? _streamSub;
-  Completer<void>? _streamDoneCompleter;
-  Completer<void>? _activeRequestAbort;
-  Completer<void>? _skipPacingCompleter;
-  final Map<String, int> _personaConversationEpoch = <String, int>{};
-
-  int _conversationEpochFor(String personaId) =>
-      _personaConversationEpoch[personaId] ?? 0;
-
-  void _bumpConversationEpoch(String personaId) {
-    _personaConversationEpoch[personaId] =
-        (_personaConversationEpoch[personaId] ?? 0) + 1;
-  }
-
-  // Consecutive user message debounce state (in-app & external IM)
-  Timer? _debounceTimer;
-  String? _debouncePersonaId;
-  int _debounceMessageCount = 0;
-  DateTime? _debounceLastSentAt;
-  Completer<void>? _debounceDoneCompleter;
-  final Map<String, _PendingImDebounce> _pendingImDebounces = {};
-  final Map<String, Future<void>> _imReplyQueues = {};
-
-  // Proactive check-in scheduler & unread state
-  String? _newCarePersona;
-  int _careRevision = 0;
-  bool _checkingCycle = false;
-  Timer? _proactiveTimer;
-  final Set<String> _runningProactivePersonaIds = <String>{};
-  final Set<String> _unreadProactivePersonaIds = <String>{};
+  final _care = _CareRuntime();
 
   // App update check state
   AppVersionInfo _appVersion = AppInfo.fallback;
@@ -316,45 +250,39 @@ class AppState extends ChangeNotifier {
     }
     return update;
   }
-  ThemeMode get themeMode => _themeMode;
-  AppLanguage get language => _language;
-  bool get autoMemoryEnabled => _autoMemoryEnabled;
-  int get autoMemoryInterval => _autoMemoryInterval;
-  bool get autoCompressEnabled => _autoCompressEnabled;
-  String? get compressProviderId => _compressProviderId;
-  bool get minimizeToTrayOnClose => _minimizeToTrayOnClose;
-  bool get messageDebounceEnabled => _messageDebounceEnabled;
-  int get messageDebounceMs => _messageDebounceMs;
-  bool get proactiveCheckinEnabled => _proactiveCheckinEnabled;
-  bool get quietHoursEnabled => _quietHoursEnabled;
-  int get quietHoursStart => _quietHoursStart;
-  int get quietHoursEnd => _quietHoursEnd;
-  bool get proactiveDeliverToIm => _proactiveDeliverToIm;
+  ThemeMode get themeMode => _settings.themeMode;
+  AppLanguage get language => _settings.language;
+  bool get autoMemoryEnabled => _settings.autoMemoryEnabled;
+  int get autoMemoryInterval => _settings.autoMemoryInterval;
+  bool get autoCompressEnabled => _settings.autoCompressEnabled;
+  String? get compressProviderId => _providerRegistry.compressionId;
+  bool get minimizeToTrayOnClose => _settings.minimizeToTrayOnClose;
+  bool get messageDebounceEnabled => _settings.messageDebounceEnabled;
+  int get messageDebounceMs => _settings.messageDebounceMs;
+  bool get proactiveCheckinEnabled => _settings.proactiveCheckinEnabled;
+  bool get quietHoursEnabled => _settings.quietHoursEnabled;
+  int get quietHoursStart => _settings.quietHoursStart;
+  int get quietHoursEnd => _settings.quietHoursEnd;
+  bool get proactiveDeliverToIm => _settings.proactiveDeliverToIm;
   bool hasUnreadProactive(String personaId) =>
-      _unreadProactivePersonaIds.contains(personaId);
+      _care.unread.contains(personaId);
   bool isSendingProactiveFor(String personaId) =>
-      _runningProactivePersonaIds.contains(personaId);
+      _care.running.contains(personaId);
   bool get isWaitingDebounce =>
-      _debounceTimer != null &&
-      _debouncePersonaId != null &&
-      _debouncePersonaId == _activePersonaId;
+      _chat.debounceTimer != null &&
+      _chat.debouncePersonaId != null &&
+      _chat.debouncePersonaId == _roster.activeId;
   int get pendingDebounceCount =>
-      isWaitingDebounce ? _debounceMessageCount : 0;
-  Future<void>? get pendingDebounceFuture => _debounceDoneCompleter?.future;
+      isWaitingDebounce ? _chat.debounceMessageCount : 0;
+  Future<void>? get pendingDebounceFuture => _chat.debounceDoneCompleter?.future;
 
-  List<ApiProviderConfig> get providers => List.unmodifiable(_providers);
-  String? get defaultProviderId => _defaultProviderId;
+  List<ApiProviderConfig> get providers => _providerRegistry.snapshot;
+  String? get defaultProviderId => _providerRegistry.defaultId;
 
-  List<Persona> get personas => List.unmodifiable(_personas);
-  String? get activePersonaId => _activePersonaId;
+  List<Persona> get personas => List.unmodifiable(_roster.entries);
+  String? get activePersonaId => _roster.activeId;
 
-  Persona? get activePersona {
-    if (_personas.isEmpty) return null;
-    return _personas.firstWhere(
-      (p) => p.id == _activePersonaId,
-      orElse: () => _personas.first,
-    );
-  }
+  Persona? get activePersona => _roster.active;
 
   List<ChatMessage> get messages => List.unmodifiable(_messages);
   List<MemoryItem> get memories => List.unmodifiable(_memories);
@@ -378,9 +306,9 @@ class AppState extends ChangeNotifier {
   Set<ImChannelType> onlineImChannelTypesForPersona(String personaId) =>
       _imManager.onlineChannelTypesForPersona(personaId, _imChannels);
 
-  bool get isGenerating => _isGenerating;
-  bool get isPacingBubbles => _isPacingBubbles;
-  String get streamingContent => _streamingContent;
+  bool get isGenerating => _chat.isGenerating;
+  bool get isPacingBubbles => _chat.isPacingBubbles;
+  String get streamingContent => _chat.output.text;
   ChatImageStore get imageStore => _imageStore;
 
   // Cloud sync getters
@@ -397,18 +325,18 @@ class AppState extends ChangeNotifier {
   File? resolveChatImageFile(String storedPath) =>
       _imageStore.resolveFileSync(storedPath);
   bool get isExtractingMemory =>
-      _activePersonaId != null &&
-      _extractingPersonaIds.contains(_activePersonaId);
+      _roster.activeId != null &&
+      _memoryWork.extracting.contains(_roster.activeId);
 
   bool isExtractingMemoryFor(String personaId) =>
-      _extractingPersonaIds.contains(personaId);
+      _memoryWork.extracting.contains(personaId);
 
   bool get isCompressingContext =>
-      _activePersonaId != null &&
-      _compressingPersonaIds.contains(_activePersonaId);
+      _roster.activeId != null &&
+      _memoryWork.compressing.contains(_roster.activeId);
 
   bool isCompressingContextFor(String personaId) =>
-      _compressingPersonaIds.contains(personaId);
+      _memoryWork.compressing.contains(personaId);
 
   /// Live token/turn usage diagnostics for the currently active chat.
   ContextUsageSnapshot? get activeContextUsage => _MemoryActions(this)._activeContextUsageImpl;
@@ -454,37 +382,10 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    final themeStr = prefs.getString(_prefThemeMode) ?? 'system';
-    _themeMode = switch (themeStr) {
-      'light' => ThemeMode.light,
-      'dark' => ThemeMode.dark,
-      _ => ThemeMode.system,
-    };
-    _language = AppLanguage.fromCode(prefs.getString(_prefLanguage));
-    _ctrlEnterToSend = prefs.getBool('composer_ctrl_enter_to_send') ?? false;
-    _defaultProviderId = prefs.getString(_prefDefaultProviderId);
-    _activePersonaId = prefs.getString(_prefActivePersonaId);
-    _autoMemoryEnabled = prefs.getBool(_prefAutoMemoryEnabled) ?? true;
-    _autoMemoryInterval =
-        (prefs.getInt(_prefAutoMemoryInterval) ?? defaultAutoMemoryInterval)
-            .clamp(2, 50);
-    _autoCompressEnabled = prefs.getBool(_prefAutoCompressEnabled) ?? true;
-    _compressProviderId = prefs.getString(_prefCompressProviderId);
-    _minimizeToTrayOnClose = prefs.getBool(_prefMinimizeToTrayOnClose) ?? true;
-    _messageDebounceEnabled = prefs.getBool(_prefMessageDebounceEnabled) ??
-        defaultMessageDebounceEnabled;
-    _messageDebounceMs =
-        (prefs.getInt(_prefMessageDebounceMs) ?? defaultMessageDebounceMs)
-            .clamp(minMessageDebounceMs, maxMessageDebounceMs);
-    _proactiveCheckinEnabled = prefs.getBool(_prefProactiveEnabled) ?? true;
-    _quietHoursEnabled = prefs.getBool(_prefQuietHoursEnabled) ?? true;
-    _quietHoursStart = (prefs.getInt(_prefQuietHoursStart) ??
-            ProactiveCheckinService.defaultQuietHoursStart)
-        .clamp(0, 23);
-    _quietHoursEnd = (prefs.getInt(_prefQuietHoursEnd) ??
-            ProactiveCheckinService.defaultQuietHoursEnd)
-        .clamp(0, 23);
-    _proactiveDeliverToIm = prefs.getBool(_prefProactiveDeliverToIm) ?? true;
+    _settings.restore(prefs, defaultMessageDebounceEnabled);
+    _providerRegistry.defaultId = prefs.getString(_prefDefaultProviderId);
+    _roster.activeId = prefs.getString(_prefActivePersonaId);
+    _providerRegistry.compressionId = prefs.getString(_prefCompressProviderId);
     unawaited(_syncDesktopTray());
 
     await _reloadAll();
@@ -884,9 +785,9 @@ class AppState extends ChangeNotifier {
     _disposed = true;
     _cancelInAppDebounce(notify: false);
     _cancelImDebouncesWhere((_) => true);
-    _imReplyQueues.clear();
-    _proactiveTimer?.cancel();
-    _proactiveTimer = null;
+    _imWork.queues.clear();
+    _care.timer?.cancel();
+    _care.timer = null;
     _updateCheckTimer?.cancel();
     _updateCheckTimer = null;
     if (_ownsUpdateService) {
@@ -896,40 +797,9 @@ class AppState extends ChangeNotifier {
       _cloudSync.dispose();
     }
     _store.onDataMutated = null;
-    _generationToken++;
-    if (_activeRequestAbort != null && !_activeRequestAbort!.isCompleted) {
-      _activeRequestAbort!.complete();
-    }
-    _activeRequestAbort = null;
-    _streamSub?.cancel();
-    _streamSub = null;
-    if (_streamDoneCompleter != null && !_streamDoneCompleter!.isCompleted) {
-      _streamDoneCompleter!.complete();
-    }
-    _streamDoneCompleter = null;
-    if (_skipPacingCompleter != null && !_skipPacingCompleter!.isCompleted) {
-      _skipPacingCompleter!.complete();
-    }
-    _skipPacingCompleter = null;
-    _streamingFlushTimer?.cancel();
-    _streamingFlushTimer = null;
-    streamingContentNotifier.dispose();
+    _chat.dispose();
     _chatService.dispose();
     unawaited(_imManager.dispose());
     super.dispose();
   }
-}
-
-class _PendingImDebounce {
-  const _PendingImDebounce({
-    required this.binding,
-    required this.adapter,
-    required this.message,
-    required this.timer,
-  });
-
-  final ImChannelBinding binding;
-  final ImChannelAdapter adapter;
-  final ImInboundMessage message;
-  final Timer timer;
 }

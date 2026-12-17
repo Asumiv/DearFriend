@@ -1,21 +1,18 @@
 part of 'app_state.dart';
 
 extension CareState on AppState {
-  bool careNoticeFor(String id) => _newCarePersona == id;
+  bool careNoticeFor(String id) => _care.noticeFor == id;
   void openedCare(String id) {
-    if (_newCarePersona == id) {
-      _newCarePersona = null;
-      _safeNotifyListeners();
-    }
+    if (_care.clearNotice(id)) _safeNotifyListeners();
   }
 
   Future<void> changeCareTime(String id, String source, DateTime when) async {
     await _store.changeCareTime(id, source, when, clock());
-    _careRevision++;
+    _care.revision++;
     _safeNotifyListeners();
   }
 
-  int get careRevision => _careRevision;
+  int get careRevision => _care.revision;
   Future<({CarePreferences prefs, List<CareEvent> events})> careDashboard(
     String id,
   ) async => (
@@ -25,57 +22,57 @@ extension CareState on AppState {
 
   Future<void> updateCarePreferences(String id, CarePreferences prefs) async {
     await _store.saveCarePreferences(id, prefs);
-    if (!prefs.detectEvents && _newCarePersona == id) _newCarePersona = null;
-    _careRevision++;
+    if (!prefs.detectEvents) _care.clearNotice(id);
+    _care.revision++;
     _safeNotifyListeners();
   }
 
   Future<void> allowCare(String id, String source, {DateTime? due}) async {
     await _store.approveCare(id, source, clock(), due: due);
-    _careRevision++;
+    _care.revision++;
     _safeNotifyListeners();
   }
 
   Future<void> dismissCare(String id, String source) async {
     await _store.cancelCare(id, source);
-    _careRevision++;
+    _care.revision++;
     _safeNotifyListeners();
   }
 
   Future<bool> _deliverCare(String id, DateTime now) async {
-    if (!_runningProactivePersonaIds.add(id)) return false;
+    if (!_care.running.add(id)) return false;
     try {
       final m = await _store.deliverDueCare(
         id,
         now,
-        AppL10n.of(_language).careGreeting,
+        AppL10n.of(_settings.language).careGreeting,
         mayDeliver: () =>
             !_disposed &&
-            _proactiveCheckinEnabled &&
-            _generatingPersonaId != id &&
-            _debouncePersonaId != id &&
+            _settings.proactiveCheckinEnabled &&
+            _chat.generatingPersonaId != id &&
+            _chat.debouncePersonaId != id &&
             !ProactiveCheckinService.isInQuietHours(
               now: now,
-              enabled: _quietHoursEnabled,
-              startHour: _quietHoursStart,
-              endHour: _quietHoursEnd,
+              enabled: _settings.quietHoursEnabled,
+              startHour: _settings.quietHoursStart,
+              endHour: _settings.quietHoursEnd,
             ),
       );
       if (m == null || _disposed) return false;
-      _personas = await _store.getPersonas();
-      if (_activePersonaId == id) {
+      _roster.entries = await _store.getPersonas();
+      if (_roster.activeId == id) {
         if (!_messages.any((existing) => existing.id == m.id)) {
           _messages = [..._messages, m];
         }
       } else {
-        _unreadProactivePersonaIds.add(id);
+        _care.unread.add(id);
       }
-      _careRevision++;
+      _care.revision++;
       _safeNotifyListeners();
       // Deliver in this chat only; no IM, notification preview or model request.
       return true;
     } finally {
-      _runningProactivePersonaIds.remove(id);
+      _care.running.remove(id);
     }
   }
 }
@@ -84,16 +81,16 @@ extension CareState on AppState {
 extension _ProactiveActions on AppState {
   void _startProactiveScheduler() {
     if (_disposed) return;
-    _proactiveTimer?.cancel();
+    _care.timer?.cancel();
     if (proactiveCheckInterval <= Duration.zero) return;
     // Slight initial delay after launch so startup stays responsive.
-    _proactiveTimer = Timer(const Duration(seconds: 30), () {
+    _care.timer = Timer(const Duration(seconds: 30), () {
       if (_disposed) return;
       unawaited(runProactiveCheckCycle());
-      _proactiveTimer = Timer.periodic(proactiveCheckInterval, (_) {
+      _care.timer = Timer.periodic(proactiveCheckInterval, (_) {
         if (_disposed) {
-          _proactiveTimer?.cancel();
-          _proactiveTimer = null;
+          _care.timer?.cancel();
+          _care.timer = null;
           return;
         }
         unawaited(runProactiveCheckCycle());
@@ -102,12 +99,12 @@ extension _ProactiveActions on AppState {
   }
 
   Future<int> _runProactiveCheckCycleImpl({DateTime? now}) async {
-    if (_checkingCycle || _disposed || !_proactiveCheckinEnabled) return 0;
-    _checkingCycle = true;
+    if (_care.checkingCycle || _disposed || !_settings.proactiveCheckinEnabled) return 0;
+    _care.checkingCycle = true;
     try {
       return await _runCareCycle((now ?? clock()).toLocal());
     } finally {
-      _checkingCycle = false;
+      _care.checkingCycle = false;
     }
   }
 
@@ -115,9 +112,9 @@ extension _ProactiveActions on AppState {
     await _store.pruneOldCare(current);
     if (ProactiveCheckinService.isInQuietHours(
       now: current,
-      enabled: _quietHoursEnabled,
-      startHour: _quietHoursStart,
-      endHour: _quietHoursEnd,
+      enabled: _settings.quietHoursEnabled,
+      startHour: _settings.quietHoursStart,
+      endHour: _settings.quietHoursEnd,
     )) {
       return 0;
     }
@@ -127,9 +124,9 @@ extension _ProactiveActions on AppState {
     for (final persona in personas) {
       if (_disposed || triggered >= 2) break;
       if (!persona.proactiveEnabled) continue;
-      if (_runningProactivePersonaIds.contains(persona.id)) continue;
-      if (_generatingPersonaId == persona.id ||
-          _debouncePersonaId == persona.id) {
+      if (_care.running.contains(persona.id)) continue;
+      if (_chat.generatingPersonaId == persona.id ||
+          _chat.debouncePersonaId == persona.id) {
         continue;
       }
 
@@ -166,7 +163,7 @@ extension _ProactiveActions on AppState {
     bool manual = false,
     DateTime? now,
   }) async {
-    if (_disposed || _runningProactivePersonaIds.contains(personaId)) {
+    if (_disposed || _care.running.contains(personaId)) {
       return const ProactiveCheckinOutcome(sent: false);
     }
 
@@ -178,12 +175,12 @@ extension _ProactiveActions on AppState {
     final provider = resolveProviderFor(persona);
     if (provider == null) {
       if (manual) {
-        throw OpenAiApiException(AppL10n.of(_language).noApiRuntimeError);
+        throw OpenAiApiException(AppL10n.of(_settings.language).noApiRuntimeError);
       }
       return const ProactiveCheckinOutcome(sent: false);
     }
 
-    if (!_runningProactivePersonaIds.add(personaId)) {
+    if (!_care.running.add(personaId)) {
       return const ProactiveCheckinOutcome(sent: false);
     }
     _safeNotifyListeners();
@@ -235,9 +232,9 @@ extension _ProactiveActions on AppState {
       if (!manual) {
         final deliveryTime = (now ?? clock()).toLocal();
         final fresh = await _store.getProactiveMessageStats(personaId);
-        if (!_proactiveCheckinEnabled ||
+        if (!_settings.proactiveCheckinEnabled ||
             ProactiveCheckinService.isInQuietHours(now: deliveryTime,
-              enabled: _quietHoursEnabled, startHour: _quietHoursStart, endHour: _quietHoursEnd) ||
+              enabled: _settings.quietHoursEnabled, startHour: _settings.quietHoursStart, endHour: _settings.quietHoursEnd) ||
             !(await _store.carePreferences(personaId)).permits(deliveryTime) ||
             await _store.hasScheduledCare(personaId, deliveryTime) ||
             !ProactiveCheckinService.shouldTriggerAutoCheckinFromStats(
@@ -269,12 +266,12 @@ extension _ProactiveActions on AppState {
         updatedAt: current,
       );
       await _store.upsertPersona(updatedPersona);
-      _personas = await _store.getPersonas();
+      _roster.entries = await _store.getPersonas();
 
-      if (_activePersonaId == personaId) {
+      if (_roster.activeId == personaId) {
         _messages = [..._messages, ...inserted];
       } else {
-        _unreadProactivePersonaIds.add(personaId);
+        _care.unread.add(personaId);
       }
       _safeNotifyListeners();
 
@@ -287,7 +284,7 @@ extension _ProactiveActions on AppState {
       );
 
       ProactiveImDeliveryResult imResult = const ProactiveImDeliveryResult();
-      if (_proactiveDeliverToIm) {
+      if (_settings.proactiveDeliverToIm) {
         imResult = await _imManager.sendProactiveSegmentsForPersona(
           personaId: personaId,
           bindings: _imChannels,
@@ -304,8 +301,30 @@ extension _ProactiveActions on AppState {
       if (manual) rethrow;
       return const ProactiveCheckinOutcome(sent: false);
     } finally {
-      _runningProactivePersonaIds.remove(personaId);
+      _care.running.remove(personaId);
       _safeNotifyListeners();
     }
+  }
+}
+
+/// Care UI revisions and the scheduler share a per-persona busy guard, but
+/// the owner never publishes notifications independently of AppState.
+class _CareRuntime {
+  String? noticeFor;
+  int revision = 0;
+  bool checkingCycle = false;
+  Timer? timer;
+  final Set<String> running = {};
+  final Set<String> unread = {};
+
+  void recordProposal(String personaId) {
+    noticeFor = personaId;
+    revision++;
+  }
+
+  bool clearNotice(String personaId) {
+    if (noticeFor != personaId) return false;
+    noticeFor = null;
+    return true;
   }
 }

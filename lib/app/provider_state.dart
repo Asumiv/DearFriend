@@ -2,39 +2,21 @@ part of 'app_state.dart';
 
 // Compatibility slice: AppState keeps its public API and notification owner.
 extension _ProviderActions on AppState {
-  ApiProviderConfig? _resolveProviderForImpl(Persona? persona) {
-    if (_providers.isEmpty) return null;
-    if (persona?.providerId != null) {
-      for (final p in _providers) {
-        if (p.id == persona!.providerId) return p;
-      }
-    }
-    if (_defaultProviderId != null) {
-      for (final p in _providers) {
-        if (p.id == _defaultProviderId) return p;
-      }
-    }
-    return _providers.first;
-  }
+  ApiProviderConfig? _resolveProviderForImpl(Persona? persona) =>
+      _providerRegistry.forChat(persona?.providerId);
 
   ApiProviderConfig? get _activeProviderImpl => resolveProviderFor(activePersona);
 
-  ApiProviderConfig? _resolveCompressionProviderForImpl(Persona? persona) {
-    if (_compressProviderId != null) {
-      for (final p in _providers) {
-        if (p.id == _compressProviderId) return p;
-      }
-    }
-    return resolveProviderFor(persona);
-  }
+  ApiProviderConfig? _resolveCompressionProviderForImpl(Persona? persona) =>
+      _providerRegistry.compressionProvider ?? resolveProviderFor(persona);
 
   Future<void> _saveProviderImpl(ApiProviderConfig provider) async {
     await _store.upsertProvider(provider);
     if (provider.endpointSecurity != ApiEndpointSecurity.lanHttp) {
       await _chatService.clearLanHttpConsent(provider.id);
     }
-    _providers = await _store.getProviders();
-    if (_defaultProviderId == null || _providers.length == 1) {
+    _providerRegistry.entries = await _store.getProviders();
+    if (_providerRegistry.defaultId == null || _providerRegistry.entries.length == 1) {
       await setDefaultProvider(provider.id);
     } else {
       _safeNotifyListeners();
@@ -42,7 +24,7 @@ extension _ProviderActions on AppState {
   }
 
   Future<void> _setDefaultProviderImpl(String id) async {
-    _defaultProviderId = id;
+    _providerRegistry.defaultId = id;
     _safeNotifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(AppState._prefDefaultProviderId, id);
@@ -51,22 +33,22 @@ extension _ProviderActions on AppState {
   Future<void> _deleteProviderImpl(String id) async {
     await _store.deleteProvider(id);
     await _chatService.clearLanHttpConsent(id);
-    _providers = await _store.getProviders();
-    if (_defaultProviderId == id) {
-      _defaultProviderId = _providers.isNotEmpty ? _providers.first.id : null;
+    _providerRegistry.entries = await _store.getProviders();
+    if (_providerRegistry.defaultId == id) {
+      _providerRegistry.defaultId = _providerRegistry.entries.isNotEmpty ? _providerRegistry.entries.first.id : null;
       final prefs = await SharedPreferences.getInstance();
-      if (_defaultProviderId != null) {
-        await prefs.setString(AppState._prefDefaultProviderId, _defaultProviderId!);
+      if (_providerRegistry.defaultId != null) {
+        await prefs.setString(AppState._prefDefaultProviderId, _providerRegistry.defaultId!);
       } else {
         await prefs.remove(AppState._prefDefaultProviderId);
       }
     }
-    if (_compressProviderId == id) {
-      _compressProviderId = null;
+    if (_providerRegistry.compressionId == id) {
+      _providerRegistry.compressionId = null;
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(AppState._prefCompressProviderId);
     }
-    _personas = await _store.getPersonas();
+    _roster.entries = await _store.getPersonas();
     _safeNotifyListeners();
   }
 
@@ -82,5 +64,37 @@ extension _ProviderActions on AppState {
 
   Future<ConnectionTestResult> _testConnectionImpl(ApiProviderConfig provider) {
     return _chatService.testConnection(provider);
+  }
+}
+
+/// Owns the provider list and routing preferences. Persistence and endpoint
+/// consent are intentionally kept in the actions that use the repository.
+class _ProviderRegistry {
+  List<ApiProviderConfig> entries = [];
+  String? defaultId;
+  String? compressionId;
+  List<ApiProviderConfig> get snapshot => List.unmodifiable(entries);
+
+  ApiProviderConfig? byId(String? id) {
+    if (id == null) return null;
+    for (final provider in entries) {
+      if (provider.id == id) return provider;
+    }
+    return null;
+  }
+
+  ApiProviderConfig? forChat(String? personaProviderId) =>
+      byId(personaProviderId) ?? byId(defaultId) ?? entries.firstOrNull;
+
+  ApiProviderConfig? get compressionProvider => byId(compressionId);
+
+  void reload(List<ApiProviderConfig> loaded) {
+    entries = loaded;
+    if (entries.isNotEmpty && byId(defaultId) == null) {
+      defaultId = entries.first.id;
+    }
+    if (compressionId != null && compressionProvider == null) {
+      compressionId = null;
+    }
   }
 }
