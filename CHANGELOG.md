@@ -1,5 +1,29 @@
 # 更新日志 / Changelog
 
+## 2.0.0
+
+### 中文更新日志
+
+- **找回聊天和草稿**。用 `Ctrl/⌘ + K` 搜索朋友、消息、记忆和图片，用 `Ctrl/⌘ + F` 查找当前对话。每位朋友的文字和图片草稿会在本机分别保存，重启后可以接着写。
+- **决定哪些内容进入对话**。可以引用、收藏、置顶消息，也可以把指定消息排除在模型上下文之外。长期记忆支持设置重要程度、给临时记忆设定到期日，以及审核冲突。
+- **管理朋友和约定**。支持分组、标签、备注、拖动排序、免打扰和归档。可为单个朋友开启本地事件识别，每件事经你允许后才会在应用内跟进一次。
+- **同步前先看差异**。可以对照本机和云端的记录，逐项决定保留哪一份。自动同步遇到冲突时会暂停，等待你选择。
+- **备用接口和用量统计**。可分别授权故障转移和独立图片识别，并按配置的费率估算费用。两项转发功能默认关闭。
+- **界面与稳定性**。统一朋友管理、事件跟进和设置页的样式，修复窄窗口下朋友列表入口消失、搜索快捷键失效和压缩记忆用量显示错误等问题。
+
+升级前建议先导出本地备份。首次启动会自动升级本地数据库。草稿和待跟进事项只保存在当前设备，不随备份或云同步迁移。
+
+### English Release Notes
+
+- **Find conversations and resume drafts.** Use `Ctrl/⌘ + K` to search friends, messages, memories and images, or `Ctrl/⌘ + F` to search the current chat. Each friend's text and image drafts survive restarts on this device.
+- **Control what the model sees.** Quote, favorite or pin messages, and exclude individual messages from model context. Set memory importance, give temporary memories an expiry date and review conflicting memories.
+- **Organize friends and follow up on plans.** Group, tag, annotate, reorder, mute or archive friends. Enable local event detection per friend and approve each one-time in-app follow-up individually.
+- **Preview cloud changes.** Compare local and cloud records before syncing and choose which version to keep for each conflict. Automatic sync pauses when conflicts need your input.
+- **Choose backup endpoints and track usage.** Authorize fallback and separate image recognition independently. Both are off by default. Set model rates to estimate costs locally.
+- **Interface and reliability.** Updated friend management, follow-ups and settings. Fixed missing friend navigation in narrow windows, search shortcuts losing focus and incorrect token counts for compressed memories.
+
+We recommend exporting a local backup before upgrading. The local database upgrades automatically on first launch. Drafts and pending follow-ups stay on the current device and are excluded from backups and cloud sync.
+
 ## 1.5.5
 
 ### 中文更新日志
