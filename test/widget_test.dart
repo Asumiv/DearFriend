@@ -128,7 +128,7 @@ void main() {
           id: 'c1',
           personaId: 'p1',
           role: MessageRole.user,
-          content: '我回来了',
+          content: '我回来了，还想喝燕麦拿铁。',
           createdAt: now,
         ),
         ChatMessage(
@@ -164,17 +164,20 @@ void main() {
       );
 
       expect(req.first['role'], 'system');
-      expect(req.first['content'], contains('喜欢喝燕麦拿铁'));
-      expect(req.first['content'], isNot(contains('已关闭的记忆')));
-      expect(req.first['content'], contains('云南旅行'));
+      expect(req.first['content'], isNot(contains('喜欢喝燕麦拿铁')));
+      expect(req.first['content'], isNot(contains('云南旅行')));
+      expect(req[1]['content'], contains('喜欢喝燕麦拿铁'));
+      expect(req[1]['content'], isNot(contains('已关闭的记忆')));
+      expect(req[1]['content'], contains('云南旅行'));
       expect(req.first['content'], contains('阿明'));
       expect(req.first['content'], contains(PromptBuilder.splitDelimiter));
 
-      // User + merged assistant turn (error message skipped)
-      expect(req.length, 3);
+      // Background data + user + merged assistant turn (error skipped).
+      expect(req.length, 4);
       expect(req[1]['role'], 'user');
-      expect(req[2]['role'], 'assistant');
-      expect(req[2]['content'], '欢迎回来 ||| 今天累不累');
+      expect(req[2]['role'], 'user');
+      expect(req[3]['role'], 'assistant');
+      expect(req[3]['content'], '欢迎回来 ||| 今天累不累');
     });
 
     test('counts contextLimit by merged turns instead of individual split bubbles', () {
@@ -611,8 +614,11 @@ void main() {
           final msgs = (body['messages'] as List).cast<Map<String, dynamic>>();
           final sysPrompt = (msgs.first['content'] as String? ?? '');
 
-          if (sysPrompt.contains('对话记忆整理助手')) {
+          if (sysPrompt.contains('记忆整理助手')) {
             memoryExtractCalls++;
+            final data = jsonDecode(msgs.last['content'] as String) as Map;
+            final source = (data['history'] as List).where((m) =>
+                m['speaker'] == 'user' && (m['text'] as String).contains('抹茶冰淇淋')).firstOrNull;
             return http.Response.bytes(
               utf8.encode(
                 jsonEncode({
@@ -621,7 +627,10 @@ void main() {
                       'message': {
                         'content': jsonEncode({
                           'memories': [
-                            {'category': '偏好', 'content': '最喜欢吃抹茶冰淇淋'},
+                            if (source != null) {
+                              'category': '偏好', 'content': '最喜欢吃抹茶冰淇淋',
+                              'sourceId': source['id'], 'sourceQuote': '最喜欢吃抹茶冰淇淋',
+                            },
                           ],
                           'summary': '用户分享了自己最喜欢吃抹茶冰淇淋。',
                         }),
@@ -714,8 +723,11 @@ void main() {
         await state.sendMessage('你还记得我喜欢吃什么吗？');
         final latestPayload = capturedChatPayloads.last;
         final systemContent = latestPayload.first['content'] as String;
-        expect(systemContent, contains('最喜欢吃抹茶冰淇淋'));
-        expect(systemContent, contains('用户分享了自己最喜欢吃抹茶冰淇淋'));
+        expect(systemContent, isNot(contains('最喜欢吃抹茶冰淇淋')));
+        final background = latestPayload.firstWhere((m) => m['role'] == 'user' &&
+            (m['content'] as String).contains('dearFriendBackground'))['content'];
+        expect(background, contains('最喜欢吃抹茶冰淇淋'));
+        expect(background, contains('用户分享了自己最喜欢吃抹茶冰淇淋'));
         expect(
           latestPayload.any((m) =>
               m['role'] == 'user' && (m['content'] as String).contains('我最喜欢吃抹茶冰淇淋')),
@@ -740,8 +752,11 @@ void main() {
         final msgs = (body['messages'] as List).cast<Map<String, dynamic>>();
         final sysPrompt = (msgs.first['content'] as String? ?? '');
 
-        if (sysPrompt.contains('对话记忆整理助手')) {
+        if (sysPrompt.contains('记忆整理助手')) {
           extractCalls++;
+          final data = jsonDecode(msgs.last['content'] as String) as Map;
+          final source = (data['history'] as List).firstWhere((m) =>
+              m['speaker'] == 'user' && (m['text'] as String).contains('打游戏'));
           return http.Response.bytes(
             utf8.encode(
               jsonEncode({
@@ -750,7 +765,10 @@ void main() {
                     'message': {
                       'content': jsonEncode({
                         'memories': [
-                          {'category': '约定', 'content': '周五晚上一起打游戏'},
+                          {
+                            'category': '约定', 'content': '周五晚上一起打游戏',
+                            'sourceId': source['id'], 'sourceQuote': '周五晚上一起打游戏',
+                          },
                         ],
                         'summary': '约定周五晚上一起打游戏。',
                       }),

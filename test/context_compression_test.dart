@@ -186,10 +186,12 @@ void main() {
       );
 
       expect(payload.first['role'], 'system');
-      expect(payload.first['content'], contains('周末去海边看日出'));
-      expect(payload.length, 3); // system + m3 + m4
-      expect(payload[1]['content'], '新消息三');
-      expect(payload[2]['content'], '新消息四');
+      expect(payload.first['content'], isNot(contains('周末去海边看日出')));
+      expect(payload[1]['role'], 'user');
+      expect(payload[1]['content'], contains('周末去海边看日出'));
+      expect(payload.length, 4); // system + background data + m3 + m4
+      expect(payload[2]['content'], '新消息三');
+      expect(payload[3]['content'], '新消息四');
 
       // Now delete m2 (the exact watermark ID): timestamp fallback must still exclude m1!
       final withoutM2 = history.where((m) => m.id != 'm2').toList();
@@ -201,8 +203,8 @@ void main() {
         contextSummaries: chunks,
         now: base.add(const Duration(minutes: 10)),
       );
-      expect(payloadFallback.length, 3);
-      expect(payloadFallback[1]['content'], '新消息三');
+      expect(payloadFallback.length, 4);
+      expect(payloadFallback[2]['content'], '新消息三');
     });
 
     test('trims oldest turns to respect contextTokenLimit while keeping latest 2 turns', () {
@@ -488,7 +490,10 @@ void main() {
                   'content': jsonEncode({
                     'summary': '两人讨论了最近的项目进展和周末安排。',
                     'memories': [
-                      {'category': '偏好', 'content': '周末喜欢去书店看书'},
+                      {
+                        'category': '偏好', 'content': '周末喜欢去书店看书',
+                        'sourceId': 'msg-0', 'sourceQuote': '周末喜欢去书店看书',
+                      },
                     ],
                   }),
                 },
@@ -535,7 +540,7 @@ void main() {
             id: 'msg-$i',
             personaId: persona.id,
             role: i.isEven ? MessageRole.user : MessageRole.assistant,
-            content: '对话第 $i 条消息内容',
+            content: i == 0 ? '周末喜欢去书店看书' : '对话第 $i 条消息内容',
             createdAt: base.add(Duration(minutes: i + 1)),
           ),
         );
@@ -644,7 +649,9 @@ void main() {
         }
 
         // Second attempt must include the newly compressed summary!
-        expect(sysText, contains('紧急压缩：保留了此前聊过的关键前情'));
+        expect(sysText, isNot(contains('紧急压缩：保留了此前聊过的关键前情')));
+        expect(messages.any((m) => m['role'] == 'user' &&
+            (m['content'] as String).contains('紧急压缩：保留了此前聊过的关键前情')), isTrue);
         return http.Response(
           jsonEncode({
             'choices': [

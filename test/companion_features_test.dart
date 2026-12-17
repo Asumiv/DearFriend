@@ -1207,7 +1207,9 @@ void main() {
         contextLimit: 10,
         now: t0.add(const Duration(hours: 13)),
       );
-      expect(payload.last['content'].toString(), contains('周末要去看牙医'));
+      expect(payload.first['content'].toString(), isNot(contains('周末要去看牙医')));
+      expect(payload.any((m) => m['role'] == 'user' &&
+          m['content'].toString().contains('周末要去看牙医')), isTrue);
     });
 
     test('AppState runs proactive cycle outside quiet hours, tracks unread dot, pushes to WeChat/OneBot, and avoids double-texting', () async {
@@ -1220,7 +1222,8 @@ void main() {
       final mockHttp = MockClient((request) async {
         final body = jsonDecode(request.body) as Map<String, dynamic>;
         final msgs = body['messages'] as List<dynamic>;
-        capturedBodies.add((msgs.last as Map)['content'].toString());
+        capturedBodies.add(msgs.where((m) => m['role'] == 'user')
+            .map((m) => m['content'].toString()).join('\n'));
         return http.Response(
           jsonEncode({
             'choices': [

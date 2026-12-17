@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 8;
+  static const _dbVersion = 9;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -151,8 +151,29 @@ class DatabaseHelper {
       WHERE group_id IS NOT NULL
     ''');
 
+    await _addMemoryV9Columns(db);
+    await _createContextSummariesTable(db);
+    await _createImChannelsTable(db);
+    await _createSyncTombstonesTable(db);
+  }
+
+  static const _memoryV9Columns = <String, String>{
+    'importance': 'TEXT',
+    'pinned': 'INTEGER NOT NULL DEFAULT 0',
+    'source_message_id': 'TEXT',
+    'source_created_at': 'INTEGER',
+    'source_text': 'TEXT',
+    'last_used_at': 'INTEGER',
+    'expires_at': 'INTEGER',
+    'archived_at': 'INTEGER',
+    'conflict_with_id': 'TEXT',
+    'resolved_from_id': 'TEXT',
+    'content_edited': 'INTEGER NOT NULL DEFAULT 0',
+  };
+
+  Future<void> _addMemoryV9Columns(Database db) async {
     await db.execute('''
-      CREATE TABLE memories (
+      CREATE TABLE IF NOT EXISTS memories (
         id TEXT PRIMARY KEY,
         persona_id TEXT NOT NULL,
         content TEXT NOT NULL,
@@ -165,13 +186,13 @@ class DatabaseHelper {
     ''');
 
     await db.execute('''
-      CREATE INDEX idx_memories_persona_time
+      CREATE INDEX IF NOT EXISTS idx_memories_persona_time
       ON memories(persona_id, created_at)
     ''');
 
-    await _createContextSummariesTable(db);
-    await _createImChannelsTable(db);
-    await _createSyncTombstonesTable(db);
+    for (final column in _memoryV9Columns.entries) {
+      await _addColumnIfMissing(db, 'memories', column.key, column.value);
+    }
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -277,6 +298,9 @@ class DatabaseHelper {
         'UPDATE context_summaries SET updated_at = created_at WHERE updated_at = 0',
       );
       await _createSyncTombstonesTable(db);
+    }
+    if (oldVersion < 9) {
+      await _addMemoryV9Columns(db);
     }
     if (oldVersion < 8) {
       await db.execute('''

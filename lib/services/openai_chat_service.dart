@@ -99,6 +99,7 @@ class OpenAiChatService {
     double? temperature,
     int? maxTokens,
     Future<void>? abortTrigger,
+    Future<void> Function()? onAccepted,
   }) async* {
     await _validateEndpoint(provider);
     _validateModel(provider);
@@ -157,6 +158,8 @@ class OpenAiChatService {
         statusCode: response.statusCode,
       );
     }
+
+    await onAccepted?.call();
 
     final lineStream = response.stream
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -284,6 +287,7 @@ class OpenAiChatService {
     double? temperature,
     int? maxTokens,
     Future<void>? abortTrigger,
+    Future<void> Function()? onAccepted,
   }) async {
     await _validateEndpoint(provider);
     _validateModel(provider);
@@ -310,6 +314,9 @@ class OpenAiChatService {
       final streamed = await _client
           .send(request)
           .timeout(const Duration(seconds: 75));
+      if (streamed.statusCode >= 200 && streamed.statusCode < 300) {
+        await onAccepted?.call();
+      }
       response = await http.Response.fromStream(streamed)
           .timeout(const Duration(seconds: 75));
     } on http.RequestAbortedException {

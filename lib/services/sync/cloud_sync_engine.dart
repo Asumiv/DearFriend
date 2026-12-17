@@ -919,9 +919,35 @@ class CloudSyncEngine {
         continue;
       }
       final existing = memoryMap[mem.id];
-      if (existing == null ||
-          !mem.effectiveUpdatedAt.isBefore(existing.effectiveUpdatedAt)) {
+      if (existing == null) {
         memoryMap[mem.id] = mem;
+      } else if (mem.effectiveUpdatedAt.isBefore(existing.effectiveUpdatedAt)) {
+        memoryMap[mem.id] = MemoryItem.mergeVersions(existing, mem);
+      } else {
+        memoryMap[mem.id] = MemoryItem.mergeVersions(mem, existing);
+      }
+    }
+    // Concurrent confirmations against the same previous fact must not make
+    // both replacements live. Prefer the latest confirmation (stable ID tie
+    // break), and queue the other fact for review against that live successor.
+    final replacements = <(String, String), List<MemoryItem>>{};
+    for (final memory in memoryMap.values) {
+      final original = memory.resolvedFromId;
+      if (original != null && memory.isUsableAt(now)) {
+        (replacements[(memory.personaId, original)] ??= []).add(memory);
+      }
+    }
+    for (final group in replacements.values.where((g) => g.length > 1)) {
+      group.sort((a, b) {
+        final time = b.effectiveUpdatedAt.compareTo(a.effectiveUpdatedAt);
+        return time != 0 ? time : a.id.compareTo(b.id);
+      });
+      final latest = group.first;
+      for (final older in group.skip(1)) {
+        memoryMap[older.id] = older.copyWith(
+          conflictWithId: latest.id,
+          updatedAt: latest.effectiveUpdatedAt.add(const Duration(milliseconds: 1)),
+        );
       }
     }
     final mergedMemories = memoryMap.values.toList()

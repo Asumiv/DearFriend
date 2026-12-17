@@ -121,6 +121,7 @@ class ProactiveCheckinService {
     int? contextTokenLimit,
     int? maxOutputTokens,
     DateTime? now,
+    void Function(List<String>)? onMemoriesSelected,
   }) {
     final current = now ?? DateTime.now();
     DateTime? lastValidAt;
@@ -135,21 +136,12 @@ class ProactiveCheckinService {
         ? '有一阵子'
         : describeSilence(current.difference(lastValidAt));
 
-    final commitments = memories
-        .where((m) => m.enabled && m.category == '约定')
-        .map((m) => m.content.trim())
-        .where((s) => s.isNotEmpty)
-        .toList(growable: false);
 
     final cue = StringBuffer();
     cue.writeln('（系统情境提示，用户看不见这句话：');
     cue.writeln('距离你们上次聊天已经过了$silenceText，现在你想主动给对方发一条轻柔、自然的消息。');
-    if (commitments.isNotEmpty) {
-      cue.writeln('你们之间有这些「约定」记忆，如果眼下时间或语境合适，可以顺口温柔地提一句或关心一下进展（不合适就聊日常，不要生硬报时）：');
-      for (final c in commitments.take(4)) {
-        cue.writeln('- $c');
-      }
-    }
+    cue.writeln('如果背景资料中有眼下仍合适的约定，可以自然地关心一下进展。');
+
     cue.writeln(
       '要求：保持你一贯的口吻和人设，像真朋友随手发的一两句短消息（总共不超过 80 字，若开启拟人分段最多用 `${PromptBuilder.splitDelimiter}` 拆成 2 条短气泡），不要说“我是定时提醒”或“根据记忆库”。）',
     );
@@ -164,6 +156,7 @@ class ProactiveCheckinService {
       maxOutputTokens: maxOutputTokens,
       now: current,
       maxVisionImages: 0,
+      onMemoriesSelected: onMemoriesSelected,
       trailingMessage: {'role': 'user', 'content': cue.toString().trim()},
     );
   }

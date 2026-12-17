@@ -79,12 +79,30 @@ class MemoryView extends StatefulWidget {
 
   static Future<void> openEditor(BuildContext context, {MemoryItem? existing}) async {
     final state = context.read<AppState>();
-    final persona = state.activePersona;
-    if (persona == null) return;
+    final persona = existing == null ? state.activePersona
+        : state.personas.where((p) => p.id == existing.personaId).firstOrNull;
+    if (persona == null || existing?.isPendingConflict == true) return;
     final l10n = context.l10n;
 
     var currentContent = existing?.content ?? '';
     var selectedCategory = existing?.category ?? MemoryItem.categories.first;
+    var importance = existing?.importance ?? MemoryImportance.normal;
+    var expiryText = existing?.effectiveExpiry == null
+        ? '' : _MemoryViewState._dateFmt.format(existing!.effectiveExpiry!.subtract(
+          const Duration(milliseconds: 1),
+        ));
+    DateTime? chosenExpiry;
+    String? validateExpiry() {
+      if (importance != MemoryImportance.temporary || expiryText.trim().isEmpty) {
+        chosenExpiry = null;
+        return null;
+      }
+      final raw = expiryText.trim();
+      final day = DateTime.tryParse(raw);
+      if (day == null || _MemoryViewState._dateFmt.format(day) != raw) return l10n.memoryInvalidExpiry;
+      chosenExpiry = DateTime(day.year, day.month, day.day + 1);
+      return chosenExpiry!.isAfter(DateTime.now()) ? null : l10n.memoryInvalidExpiry;
+    }
 
     final saved = await showCladeModal<bool>(
       context: context,
@@ -96,6 +114,10 @@ class MemoryView extends StatefulWidget {
         initialCategory: selectedCategory,
         onContentChanged: (value) => currentContent = value,
         onCategoryChanged: (value) => selectedCategory = value,
+        initialImportance: importance,
+        initialExpiry: expiryText,
+        onImportanceChanged: (value) => importance = value,
+        onExpiryChanged: (value) => expiryText = value,
       ),
       actionsBuilder: (ctx) => [
         TextButton(
@@ -103,7 +125,15 @@ class MemoryView extends StatefulWidget {
           child: Text(ctx.l10n.cancel),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(ctx, true),
+          onPressed: () {
+            if (currentContent.trim().isEmpty) return;
+            final error = validateExpiry();
+            if (error != null) {
+              showCladeToast(context, error, isError: true);
+              return;
+            }
+            Navigator.pop(ctx, true);
+          },
           child: Text(ctx.l10n.save),
         ),
       ],
@@ -111,16 +141,21 @@ class MemoryView extends StatefulWidget {
 
     final text = currentContent.trim();
 
-    if (saved == true && text.isNotEmpty) {
-      final item = MemoryItem(
-        id: existing?.id ?? const Uuid().v4(),
-        personaId: persona.id,
-        content: text,
-        category: selectedCategory,
-        enabled: existing?.enabled ?? true,
-        createdAt: existing?.createdAt ?? DateTime.now(),
+    if (saved == true && text.isNotEmpty && context.mounted) {
+      final current = DateTime.now();
+      final expires = importance == MemoryImportance.temporary
+          ? chosenExpiry ?? (existing?.importance == MemoryImportance.temporary
+              ? existing?.effectiveExpiry
+              : current.add(MemoryItem.defaultTemporaryLifetime))
+          : null;
+      final item = (existing ?? MemoryItem(
+        id: const Uuid().v4(), personaId: persona.id, content: text, createdAt: current,
+      )).copyWith(
+        content: text, category: selectedCategory, importance: importance,
+        expiresAt: expires, clearExpiry: expires == null,
       );
-      await state.saveMemory(item);
+      final changed = await state.saveMemory(item, expected: existing);
+      if (!changed && context.mounted) showCladeToast(context, l10n.memoryChanged, isError: true);
     }
   }
 
@@ -130,6 +165,7 @@ class MemoryView extends StatefulWidget {
 
 class _MemoryViewState extends State<MemoryView> {
   static const _allKey = '__all__';
+  static const _archiveKey = '__archived__';
   static final DateFormat _dateFmt = DateFormat('yyyy-MM-dd');
   static final DateFormat _rangeFmt = DateFormat('MM-dd HH:mm');
   final _scrollController = ScrollController();
@@ -152,6 +188,180 @@ class _MemoryViewState extends State<MemoryView> {
       if (!mounted) return;
       showCladeToast(context, l10n.extractFailToast(e), isError: true);
     }
+  }
+
+  Future<void> _showMemorySource(MemoryItem memory) async {
+    final original = await context.read<AppState>().getMemoryOriginal(memory);
+    if (!mounted) return;
+    final l10n = context.l10n;
+    final source = memory.source;
+    await showCladeModal<void>(
+      context: context,
+      title: l10n.memoryViewOriginal,
+      subtitle: source == null ? l10n.memorySourceUnknown
+          : l10n.memorySourceDate(_dateFmt.format(source.createdAt.toLocal())),
+      maxWidth: 540,
+      bodyBuilder: (ctx) => ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 300),
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (source != null && memory.contentEdited)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(l10n.memoryEditedSinceSource),
+                ),
+              if (source != null && original == null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(l10n.memorySourceUnavailable),
+                ),
+              if (original != null) SelectableText(original.content),
+            ],
+          ),
+        ),
+      ),
+      actionsBuilder: (ctx) => [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(ctx.l10n.close)),
+      ],
+    );
+  }
+
+  Future<void> _reviewConflict(MemoryItem proposed) async {
+    final state = context.read<AppState>();
+    final l10n = context.l10n;
+    final old = state.memories.where((m) => m.id == proposed.conflictWithId).firstOrNull;
+    final original = await state.getMemoryOriginal(proposed);
+    if (!mounted) return;
+    final accept = await showCladeModal<bool>(
+      context: context,
+      title: l10n.memoryReviewConflict,
+      subtitle: l10n.memoryConflictHint,
+      maxWidth: 500,
+      bodyBuilder: (ctx) => ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 280),
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(l10n.memoryOldFact, style: const TextStyle(fontWeight: FontWeight.w600)),
+              Text(old?.content ?? l10n.memoryOldMissing),
+              const SizedBox(height: 12),
+              Text(l10n.memoryNewFact, style: const TextStyle(fontWeight: FontWeight.w600)),
+              Text(proposed.content),
+              if (proposed.source case final source?) ...[
+                const SizedBox(height: 8),
+                Text(l10n.memorySourceDate(_dateFmt.format(source.createdAt.toLocal()))),
+                if (original != null) SelectableText(source.text)
+                else Text(l10n.memorySourceUnavailable),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actionsBuilder: (ctx) => [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(ctx.l10n.cancel)),
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(ctx.l10n.memoryKeepOld)),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.l10n.memoryReplace)),
+      ],
+    );
+    if (accept == null || !mounted) return;
+    final changed = await state.resolveMemoryConflict(proposed, old, accept: accept);
+    if (!changed && mounted) showCladeToast(context, l10n.memoryChanged, isError: true);
+  }
+
+  Future<void> _togglePin(MemoryItem memory) async {
+    final l10n = context.l10n;
+    final changed = await context.read<AppState>().saveMemory(
+      memory.copyWith(pinned: !memory.pinned), expected: memory,
+    );
+    if (!changed && mounted) showCladeToast(context, l10n.memoryChanged, isError: true);
+  }
+
+  Widget _memoryRow(BuildContext context, AppState state, MemoryItem memory, DateTime now) {
+    final l10n = context.l10n;
+    final warm = context.warm;
+    final archive = memory.isArchivedAt(now);
+    final active = memory.enabled && !archive;
+    final sourceDate = memory.source?.createdAt;
+    final used = memory.lastUsedAt;
+    final expiry = memory.effectiveExpiry;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Wrap(
+                spacing: 8, runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  CladePillBadge(label: l10n.categoryDisplay(memory.category), accent: active),
+                  CladePillBadge(label: l10n.memoryImportanceLabel(memory.importance), accent: memory.pinned),
+                  if (archive) Text(l10n.memoryArchiveLabel)
+                  else Text(active ? l10n.memoryEnabled : l10n.disabledBadge),
+                  if (memory.pinned) Icon(Icons.push_pin, size: 14, color: warm.primary),
+                ],
+              ),
+            ),
+            if (!archive) CladeSwitch(
+              value: memory.enabled,
+              onChanged: (_) => state.toggleMemoryEnabled(memory),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(memory.content, style: TextStyle(
+          color: active ? warm.bodyStrong : warm.mutedSoft,
+          fontSize: 14, height: 1.55,
+        )),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 12, runSpacing: 3,
+          children: [
+            Text(sourceDate == null ? l10n.memorySourceUnknown
+                : memory.contentEdited ? l10n.memoryEditedSinceSource
+                : l10n.memorySourceDate(_dateFmt.format(sourceDate.toLocal())),
+                style: TextStyle(fontSize: 11, color: warm.muted)),
+            Tooltip(
+              message: used == null ? l10n.memoryNeverUsed
+                  : '${l10n.memoryUseMeansSent} · ${_dateFmt.format(used.toLocal())}',
+              child: Text(used == null ? l10n.memoryNeverUsed
+                  : l10n.memoryLastUse(l10n.memoryDaysAgo(now.difference(used).inDays.clamp(0, 36500))),
+                  style: TextStyle(fontSize: 11, color: warm.muted)),
+            ),
+            if (expiry != null) Text(
+              l10n.memoryExpiresDate(_dateFmt.format(expiry.subtract(const Duration(milliseconds: 1)))),
+              style: TextStyle(fontSize: 11, color: warm.muted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6, runSpacing: 3,
+          children: [
+            TextButton(onPressed: () => _showMemorySource(memory), child: Text(l10n.memoryViewOriginal)),
+            CladeCircleButton(
+              icon: Icons.edit_outlined, tooltip: l10n.edit, size: 28, iconSize: 14,
+              onTap: () => MemoryView.openEditor(context, existing: memory),
+            ),
+            if (!archive) CladeCircleButton(
+              icon: memory.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+              tooltip: memory.pinned ? l10n.memoryUnpin : l10n.memoryPin,
+              size: 28, iconSize: 14, onTap: () => _togglePin(memory),
+            ),
+            CladeCircleButton(
+              icon: Icons.delete_outline_rounded, tooltip: l10n.delete,
+              size: 28, iconSize: 14, danger: true, onTap: () => state.deleteMemory(memory.id),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   Future<void> _triggerCompress() async {
@@ -280,7 +490,20 @@ class _MemoryViewState extends State<MemoryView> {
     final l10n = context.l10n;
     final state = context.watch<AppState>();
     final persona = state.activePersona;
-    final allMemories = state.memories;
+    final now = DateTime.now();
+    final pending = state.memories.where(
+      (m) => m.isPendingConflict && !m.isArchivedAt(now),
+    ).toList();
+    final archived = state.memories.where((m) => m.isArchivedAt(now)).toList();
+    final allMemories = state.memories.where(
+      (m) => !m.isPendingConflict && !m.isArchivedAt(now),
+    ).toList()..sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      final importance = a.importance.index.compareTo(b.importance.index);
+      if (importance != 0) return importance;
+      final created = b.createdAt.compareTo(a.createdAt);
+      return created == 0 ? a.id.compareTo(b.id) : created;
+    });
 
     if (persona == null) {
       return Center(
@@ -301,8 +524,8 @@ class _MemoryViewState extends State<MemoryView> {
       if (m.enabled) enabledCount++;
       categoryCounts[m.category] = (categoryCounts[m.category] ?? 0) + 1;
     }
-    final filtered = _selectedCategory == _allKey
-        ? allMemories
+    final filtered = _selectedCategory == _archiveKey ? archived
+        : _selectedCategory == _allKey ? allMemories
         : allMemories.where((m) => m.category == _selectedCategory).toList();
 
     return Stack(
@@ -536,6 +759,21 @@ class _MemoryViewState extends State<MemoryView> {
 
                 const SizedBox(height: 26),
 
+                if (pending.isNotEmpty) ...[
+                  Text(l10n.memoryPendingReviews(pending.length),
+                      style: CladeFonts.serif(context, size: 18)),
+                  const SizedBox(height: 8),
+                  for (final memory in pending)
+                    ListTile(
+                      title: Text(memory.content, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      trailing: TextButton(
+                        onPressed: () => _reviewConflict(memory),
+                        child: Text(l10n.memoryReviewConflict),
+                      ),
+                    ),
+                  const SizedBox(height: 18),
+                ],
+
                 // Filter bar + count
                 Wrap(
                   spacing: 8,
@@ -563,13 +801,15 @@ class _MemoryViewState extends State<MemoryView> {
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
-                      children: [_allKey, ...MemoryItem.categories].map((cat) {
+                      children: [_allKey, ...MemoryItem.categories, _archiveKey].map((cat) {
                         final count = cat == _allKey
                             ? allMemories.length
+                            : cat == _archiveKey ? archived.length
                             : (categoryCounts[cat] ?? 0);
                         final active = _selectedCategory == cat;
                         final label = cat == _allKey
                             ? l10n.all
+                            : cat == _archiveKey ? l10n.memoryArchiveLabel
                             : l10n.categoryDisplay(cat);
                         return MouseRegion(
                           cursor: SystemMouseCursors.click,
@@ -653,7 +893,9 @@ class _MemoryViewState extends State<MemoryView> {
                     sliver: SliverToBoxAdapter(
                       child: CladeEmptyState(
                         icon: Icons.bookmark_border_rounded,
-                        title: allMemories.isEmpty
+                        title: _selectedCategory == _archiveKey
+                            ? l10n.memoryArchiveEmpty
+                            : allMemories.isEmpty
                             ? l10n.noMemoriesTitle
                             : l10n.noMemoriesInCategory(
                                 l10n.categoryDisplay(_selectedCategory),
@@ -714,96 +956,7 @@ class _MemoryViewState extends State<MemoryView> {
                                   14,
                                   14,
                                 ),
-                                child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        CladePillBadge(
-                                          label: l10n.categoryDisplay(
-                                            mem.category,
-                                          ),
-                                          accent: mem.enabled,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          _dateFmt.format(mem.createdAt),
-                                          style: CladeFonts.mono(
-                                            context,
-                                            size: 11,
-                                            color: warm.mutedSoft,
-                                          ),
-                                        ),
-                                        if (!mem.enabled) ...[
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            l10n.disabledBadge,
-                                            style: TextStyle(
-                                              color: warm.mutedSoft,
-                                              fontSize: 11,
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      mem.content,
-                                      style: TextStyle(
-                                        color: mem.enabled
-                                            ? warm.bodyStrong
-                                            : warm.mutedSoft,
-                                        decoration: mem.enabled
-                                            ? null
-                                            : TextDecoration.lineThrough,
-                                        fontSize: 14,
-                                        height: 1.55,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  CladeSwitch(
-                                    value: mem.enabled,
-                                    onChanged: (_) =>
-                                        state.toggleMemoryEnabled(mem),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      CladeCircleButton(
-                                        icon: Icons.edit_outlined,
-                                        tooltip: l10n.edit,
-                                        size: 28,
-                                        iconSize: 14,
-                                        onTap: () =>
-                                            MemoryView.openEditor(context, existing: mem),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      CladeCircleButton(
-                                        icon: Icons.delete_outline_rounded,
-                                        tooltip: l10n.delete,
-                                        size: 28,
-                                        iconSize: 14,
-                                        danger: true,
-                                        onTap: () =>
-                                            state.deleteMemory(mem.id),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
+                                child: _memoryRow(context, state, mem, now),
                               ),
                             ],
                           ),
@@ -1033,12 +1186,20 @@ class _MemoryEditorModalBody extends StatefulWidget {
     required this.initialCategory,
     required this.onContentChanged,
     required this.onCategoryChanged,
+    required this.initialImportance,
+    required this.initialExpiry,
+    required this.onImportanceChanged,
+    required this.onExpiryChanged,
   });
 
   final String initialContent;
   final String initialCategory;
   final ValueChanged<String> onContentChanged;
   final ValueChanged<String> onCategoryChanged;
+  final MemoryImportance initialImportance;
+  final String initialExpiry;
+  final ValueChanged<MemoryImportance> onImportanceChanged;
+  final ValueChanged<String> onExpiryChanged;
 
   @override
   State<_MemoryEditorModalBody> createState() => _MemoryEditorModalBodyState();
@@ -1047,12 +1208,14 @@ class _MemoryEditorModalBody extends StatefulWidget {
 class _MemoryEditorModalBodyState extends State<_MemoryEditorModalBody> {
   late final TextEditingController _contentCtrl;
   late String _selectedCategory;
+  late MemoryImportance _importance;
 
   @override
   void initState() {
     super.initState();
     _contentCtrl = TextEditingController(text: widget.initialContent);
     _selectedCategory = widget.initialCategory;
+    _importance = widget.initialImportance;
   }
 
   @override
@@ -1133,8 +1296,34 @@ class _MemoryEditorModalBodyState extends State<_MemoryEditorModalBody> {
           }).toList(),
         ),
         const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(child: Text(t.memoryImportanceField)),
+            DropdownButton<MemoryImportance>(
+              value: _importance,
+              items: MemoryImportance.values.map((value) => DropdownMenuItem(
+                value: value, child: Text(t.memoryImportanceLabel(value)),
+              )).toList(),
+              onChanged: (value) {
+                if (value == null) return;
+                setState(() => _importance = value);
+                widget.onImportanceChanged(value);
+              },
+            ),
+          ],
+        ),
+        if (_importance == MemoryImportance.temporary)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: TextFormField(
+              initialValue: widget.initialExpiry,
+              decoration: InputDecoration(labelText: t.memoryExpiresOn),
+              onChanged: widget.onExpiryChanged,
+            ),
+          ),
         TextField(
           controller: _contentCtrl,
+          maxLength: MemoryItem.maxContentLength,
           minLines: 3,
           maxLines: 6,
           autofocus: true,

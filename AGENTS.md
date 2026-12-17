@@ -189,7 +189,7 @@ diff 炸成几百行纯缩进变更，既难看也无法跟上游干净合并。
 |---|---|---|
 | 已确认的局域网 HTTP 仍为明文 | `api_provider.dart`、`openai_chat_service.dart` | 仅可信网络可用；优先 HTTPS，不要放宽公网限制或自动重定向 |
 | Token 估算不等于服务商分词 | `lib/services/prompt_builder.dart` | 小额配置已安全处理；必要上下文放不下时不得静默丢弃当前用户轮次 |
-| 记忆写进 system prompt | `lib/services/prompt_builder.dart` | 仍需把记忆与角色指令隔离，并补充注入回归测试 |
+| 长期记忆与摘要只可作为历史数据 | `lib/services/prompt_builder.dart` | 不要把它们放回 system prompt；检索和估算预算需共用同一发送路径 |
 
 > Android release 签名已在 `fix(android): use consistent release signing keystore`
 > 中统一为 `key.properties` 方式，不再用 debug keystore，见

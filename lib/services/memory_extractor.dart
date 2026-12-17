@@ -16,18 +16,13 @@ class MemoryExtractionResult {
 
   final List<MemoryItem> newMemories;
   final String? updatedSummary;
-
-  /// Whether the model response was parsed as a valid JSON payload.
   final bool parsed;
 }
 
-/// Extracts durable, user-relevant long-term memories and an optional rolling
-/// conversation summary via a plain chat completion request (no tool calls).
 class MemoryExtractor {
   MemoryExtractor(this._chatService);
 
   static const int recentTurnLimit = 24;
-
   final OpenAiChatService _chatService;
   final _uuid = const Uuid();
 
@@ -37,99 +32,60 @@ class MemoryExtractor {
     required List<MemoryItem> existingMemories,
     required List<ChatMessage> recentMessages,
   }) async {
-    final validMessages = recentMessages
-        .where((m) => m.isValidHistoryMessage)
-        .toList();
-    final hasUserMessage =
-        validMessages.any((m) => m.role == MessageRole.user);
-    if (validMessages.length < 2 || !hasUserMessage) {
+    final input = LlmResponseUtils.prepareEvidence(
+      provider: provider,
+      requestedOutput: 1024,
+      system: '''
+你是私人聊天的记忆整理助手。提炼用户明确表达、有后续价值的事实；
+可同时把前情融入不超过 160 字的客观摘要。没有新事实就返回空数组。
+${LlmResponseUtils.evidenceInstruction}
+严格返回 JSON：{"memories":[${LlmResponseUtils.memorySchema}],"summary":"简短摘要"}
+''',
+      history: _recentWindow(recentMessages, persona.id),
+      memories: existingMemories,
+      summaries: [persona.conversationSummary],
+      personaId: persona.id,
+    );
+    if (input == null || input.covered.length < 2 || input.sources.isEmpty) {
       return const MemoryExtractionResult(newMemories: [], parsed: false);
     }
 
-    // Merge consecutive bubbles from the same speaker before slicing so split
-    // humanized replies don't crowd out earlier conversation turns.
-    final mergedEntries = <(MessageRole role, String content)>[];
-    for (final m in validMessages) {
-      final trimmed = m.content.trim();
-      final imgTag = m.hasImages
-          ? (m.imagePaths.length == 1
-              ? '[发送了图片]'
-              : '[发送了 ${m.imagePaths.length} 张图片]')
-          : '';
-      final piece = trimmed.isEmpty
-          ? imgTag
-          : (imgTag.isEmpty ? trimmed : '$trimmed $imgTag');
-      if (piece.isEmpty) continue;
-      if (mergedEntries.isNotEmpty && mergedEntries.last.$1 == m.role) {
-        final prev = mergedEntries.removeLast();
-        mergedEntries.add((prev.$1, '${prev.$2} $piece'));
-      } else {
-        mergedEntries.add((m.role, piece));
-      }
-    }
-
-    final window = mergedEntries.length > recentTurnLimit
-        ? mergedEntries.sublist(mergedEntries.length - recentTurnLimit)
-        : mergedEntries;
-
-    final transcript = StringBuffer();
-    for (final entry in window) {
-      final speaker = entry.$1 == MessageRole.user ? '用户' : persona.name;
-      transcript.writeln('$speaker: ${entry.$2}');
-    }
-
-    final existingText =
-        LlmResponseUtils.formatExistingMemoriesForPrompt(existingMemories);
-
-    final systemMsg = '''
-你是一个安静、克制的对话记忆整理助手。请从下面的私人聊天记录中：
-1. 提炼出【值得长期记住的关于用户的新事实】（如个人偏好、习惯、重要经历、人际关系、双方约定、长期目标等）。
-2. 忽略寒暄、一次性小情绪、已经存在于“已有记忆”中的重复内容。
-3. 同时输出一段不超过 160 字的“对话前情摘要”，把旧摘要和最近对话的关键脉络自然融合。
-
-请严格只返回如下 JSON 对象，不要包含多余解释：
-{
-  "memories": [
-    {"category": "偏好|经历|关系|约定|其他", "content": "简洁客观的一句话"}
-  ],
-  "summary": "融合后的最新前情摘要"
-}
-如果没有新的长期记忆，memories 返回空数组 []。
-''';
-
-    final userMsg = '''
-【已有记忆】
-$existingText
-
-【旧前情摘要】
-${persona.conversationSummary.trim().isEmpty ? '（暂无）' : persona.conversationSummary.trim()}
-
-【最近对话记录】
-$transcript
-''';
-
     final raw = await _chatService.completeChat(
       provider: provider,
-      messages: [
-        {'role': 'system', 'content': systemMsg},
-        {'role': 'user', 'content': userMsg},
-      ],
+      messages: input.messages,
       temperature: 0.25,
-      maxTokens: 1024,
+      maxTokens: LlmResponseUtils.outputBudget(provider, 1024),
     );
-
     return parseExtractionResponse(
       raw: raw,
       personaId: persona.id,
       existingMemories: existingMemories,
+      sources: input.sources,
+      visibleReferences: input.references,
     );
   }
 
-  /// Parses model output tolerantly (handles fenced JSON blocks & deduplication).
+  static List<ChatMessage> _recentWindow(List<ChatMessage> history, String personaId) {
+    final tail = <ChatMessage>[];
+    MessageRole? previous;
+    var turns = 0;
+    for (final message in history.reversed) {
+      if (message.personaId != personaId || !message.isValidHistoryMessage) continue;
+      if (message.role != previous) {
+        if (++turns > recentTurnLimit) break;
+        previous = message.role;
+      }
+      tail.add(message);
+    }
+    return tail.reversed.toList();
+  }
+
   MemoryExtractionResult parseExtractionResponse({
     required String raw,
     required String personaId,
     required List<MemoryItem> existingMemories,
+    Map<String, ChatMessage>? sources,
+    List<MemoryItem> visibleReferences = const [],
   }) {
     final cleaned = LlmResponseUtils.stripCodeFences(
       LlmResponseUtils.stripThinkBlocks(raw),
@@ -138,20 +94,18 @@ $transcript
     if (jsonMap == null) {
       return const MemoryExtractionResult(newMemories: [], parsed: false);
     }
-
-    final extracted = LlmResponseUtils.parseNewMemories(
-      rawList: jsonMap['memories'],
-      personaId: personaId,
-      existingMemories: existingMemories,
-      uuid: _uuid,
-    );
-
-    final summaryRaw = jsonMap['summary']?.toString().trim();
+    final summary = jsonMap['summary'];
     return MemoryExtractionResult(
-      newMemories: extracted,
-      updatedSummary:
-          (summaryRaw != null && summaryRaw.isNotEmpty) ? summaryRaw : null,
-      parsed: true,
+      newMemories: LlmResponseUtils.parseNewMemories(
+        rawList: jsonMap['memories'],
+        personaId: personaId,
+        existingMemories: existingMemories,
+        uuid: _uuid,
+        sources: sources,
+        visibleReferences: visibleReferences,
+      ),
+      updatedSummary: summary is String && summary.trim().isNotEmpty
+          ? LlmResponseUtils.clip(summary.trim(), 160) : null,
     );
   }
 }

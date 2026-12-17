@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/models/api_provider.dart';
+import '../data/models/memory_item.dart';
 import 'app_state.dart';
 
 enum AppLanguage {
@@ -197,9 +198,9 @@ class AppL10n {
         'Long-term memories will be preserved',
       );
   String get clearChatBody => _pick(
-        '这会清除当前的聊天记录和前情摘要，但不会影响你为 TA 保存的长期记忆。',
-        '這會清除目前的聊天紀錄與前情摘要，但不會影響你為 TA 儲存的長期記憶。',
-        'This clears the current messages and conversation summary, while keeping all saved long-term memories intact.',
+        '这会清除聊天记录和前情摘要。长期记忆仍会保留，但无法再打开原消息。',
+        '這會清除聊天紀錄與前情摘要。長期記憶仍會保留，但無法再開啟原訊息。',
+        'This clears messages and the conversation summary. Long-term memories remain, but their original messages can no longer be opened.',
       );
   String get confirmClear => _pick('确认清空', '確認清空', 'Clear chat');
   String get chatClearedToast => _pick('聊天记录已清空', '聊天紀錄已清空', 'Chat cleared');
@@ -357,6 +358,67 @@ class AppL10n {
       );
   String get addFirstMemory => _pick('记下第一条', '記下第一則', 'Add first memory');
   String get disabledBadge => _pick('已停用', '已停用', 'Disabled');
+
+  String memoryImportanceLabel(MemoryImportance importance) => switch (importance) {
+    MemoryImportance.core => _pick('核心', '核心', 'Core'),
+    MemoryImportance.important => _pick('重要', '重要', 'Important'),
+    MemoryImportance.normal => _pick('普通', '普通', 'Normal'),
+    MemoryImportance.temporary => _pick('临时', '臨時', 'Temporary'),
+  };
+  String get memoryImportanceField => _pick('重要程度', '重要程度', 'Importance');
+  String get memoryExpiresOn => _pick(
+    '到期日（YYYY-MM-DD，默认为 7 天）', '到期日（YYYY-MM-DD，預設 7 天）',
+    'Expires on (YYYY-MM-DD; defaults to 7 days)',
+  );
+  String get memoryInvalidExpiry => _pick(
+    '请输入有效的未来日期。', '請輸入有效的未來日期。', 'Enter a valid date that has not passed.',
+  );
+  String memoryExpiresDate(String date) => _pick('到期：$date', '到期：$date', 'Expires: $date');
+  String get memoryEnabled => _pick('已启用', '已啟用', 'Enabled');
+  String get memoryArchiveLabel => _pick('已归档', '已封存', 'Archived');
+  String get memoryArchiveEmpty => _pick('暂无归档记忆', '尚無封存記憶', 'No archived memories');
+  String get memoryPin => _pick('固定', '置頂', 'Pin');
+  String get memoryUnpin => _pick('取消固定', '取消置頂', 'Unpin');
+  String get memoryViewOriginal => _pick('查看原文', '查看原文', 'View original');
+  String get memorySourceUnknown => _pick('未记录来源', '未記錄來源', 'Source not recorded');
+  String get memoryEditedSinceSource => _pick(
+    '条目已手动编辑，以下是编辑前的来源。',
+    '條目已手動編輯，以下是編輯前的來源。',
+    'This entry was edited. The source below is for the original memory.',
+  );
+  String get memorySourceUnavailable => _pick(
+    '原消息已删除、编辑或不可用。', '原訊息已刪除、編輯或無法查看。',
+    'The original message was deleted, edited, or is unavailable.',
+  );
+  String memorySourceDate(String date) => _pick('来源：$date 的对话', '來源：$date 的對話', 'Source: conversation on $date');
+  String get memoryUseMeansSent => _pick(
+    '最近一次随模型请求发送', '最近一次隨模型請求傳送', 'Last included in an accepted model request',
+  );
+  String get memoryNeverUsed => _pick('尚未引用', '尚未引用', 'Not used yet');
+  String memoryLastUse(String date) => _pick('最近引用：$date', '最近引用：$date', 'Last used: $date');
+  String memoryDaysAgo(int days) => days == 0
+      ? _pick('今天', '今天', 'Today')
+      : _pick('$days 天前', '$days 天前', days == 1 ? '1 day ago' : '$days days ago');
+  String memoryPendingReviews(int count) => _pick(
+    '待确认的记忆更新（$count）', '待確認的記憶更新（$count）', 'Memory updates to review ($count)',
+  );
+  String memoryReviewBadge(int count) => _pick(
+    '$count 条待确认', '$count 條待確認', '$count to review',
+  );
+  String get memoryReviewConflict => _pick('查看变更', '查看變更', 'Review change');
+  String get memoryOldFact => _pick('现有记忆', '現有記憶', 'Existing memory');
+  String get memoryNewFact => _pick('建议记忆', '建議記憶', 'Suggested memory');
+  String get memoryOldMissing => _pick('原记忆已不存在', '原記憶已不存在', 'The previous memory is no longer available');
+  String get memoryKeepOld => _pick('不更新', '不更新', 'Decline update');
+  String get memoryReplace => _pick('确认更新', '確認更新', 'Confirm update');
+  String get memoryConflictHint => _pick(
+    '确认后归档旧条目。确认前这条建议不会用于聊天。',
+    '確認後封存舊條目。確認前這條建議不會用於聊天。',
+    'Confirming archives the old entry. The suggestion is not used in chat until confirmed.',
+  );
+  String get memoryChanged => _pick(
+    '记忆已变动，请重新查看。', '記憶已變動，請重新查看。', 'This memory changed. Review it again.',
+  );
 
   String get addMemoryTitle => _pick('新增长期记忆', '新增長期記憶', 'New Memory');
   String get editMemoryTitle => _pick('编辑记忆', '編輯記憶', 'Edit Memory');

@@ -193,7 +193,7 @@ void main() {
     }
     expect(sent, hasLength(2));
     expect(sent.last, sent.first);
-    expect(sent.last.toString(), contains('[发送了 2 张图片]'));
+    expect(sent.last.toString(), contains('"imageCount":"2"'));
     expect(sent.last.toString(), isNot(contains('invalid split')));
   });
 

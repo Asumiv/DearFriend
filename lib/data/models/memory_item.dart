@@ -1,3 +1,40 @@
+enum MemoryImportance {
+  core,
+  important,
+  normal,
+  temporary;
+
+  static MemoryImportance fromWire(Object? value) =>
+      values.where((level) => level.name == value).firstOrNull ?? normal;
+}
+
+/// An actual user chat bubble supplied as evidence during extraction, not a
+/// model-generated quote or a date inferred from when the memory was saved.
+class MemorySource {
+  const MemorySource(this.messageId, this.createdAt, this.text);
+
+  final String messageId;
+  final DateTime createdAt;
+  final String text;
+
+  Map<String, Object> toJson() => {
+        'messageId': messageId,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+        'text': text,
+      };
+
+  static MemorySource? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final id = raw['messageId'];
+    final date = _jsonDate(raw['createdAt']);
+    final text = raw['text'];
+    return id is String && id.isNotEmpty &&
+            date != null && text is String && text.trim().isNotEmpty
+        ? MemorySource(id, date, text)
+        : null;
+  }
+}
+
 class MemoryItem {
   const MemoryItem({
     required this.id,
@@ -7,7 +44,20 @@ class MemoryItem {
     this.enabled = true,
     required this.createdAt,
     this.updatedAt,
+    this.importance = MemoryImportance.normal,
+    this.pinned = false,
+    this.source,
+    this.lastUsedAt,
+    this.expiresAt,
+    this.archivedAt,
+    this.conflictWithId,
+    this.resolvedFromId,
+    this.contentEdited = false,
+    this.hasMetadata = true,
   });
+
+  static const int maxContentLength = 800;
+  static const Duration defaultTemporaryLifetime = Duration(days: 7);
 
   final String id;
   final String personaId;
@@ -16,16 +66,39 @@ class MemoryItem {
   final bool enabled;
   final DateTime createdAt;
   final DateTime? updatedAt;
+  final MemoryImportance importance;
+  final bool pinned;
+  final MemorySource? source;
+  final DateTime? lastUsedAt;
+  final DateTime? expiresAt;
+  final DateTime? archivedAt;
+  final String? conflictWithId;
+  final String? resolvedFromId;
+  final bool contentEdited;
+
+  /// Older snapshots have no 2.0 metadata. Modern edits set this even when
+  /// all new fields are default, so sync can distinguish a real reset.
+  final bool hasMetadata;
 
   DateTime get effectiveUpdatedAt => updatedAt ?? createdAt;
 
-  static const List<String> categories = [
-    '偏好',
-    '经历',
-    '关系',
-    '约定',
-    '其他',
-  ];
+  bool get isPendingConflict => conflictWithId != null && archivedAt == null;
+
+  DateTime? get effectiveExpiry => importance == MemoryImportance.temporary
+      ? expiresAt ?? createdAt.add(defaultTemporaryLifetime)
+      : null;
+
+  bool isExpiredAt(DateTime now) =>
+      !(effectiveExpiry?.isAfter(now) ?? true);
+
+  bool isArchivedAt(DateTime now) =>
+      archivedAt != null || isExpiredAt(now);
+
+  bool isUsableAt(DateTime now) =>
+      enabled && !isPendingConflict && !isArchivedAt(now) &&
+      content.trim().isNotEmpty;
+
+  static const List<String> categories = ['偏好', '经历', '关系', '约定', '其他'];
 
   MemoryItem copyWith({
     String? id,
@@ -35,75 +108,168 @@ class MemoryItem {
     bool? enabled,
     DateTime? createdAt,
     DateTime? updatedAt,
-  }) {
-    return MemoryItem(
-      id: id ?? this.id,
-      personaId: personaId ?? this.personaId,
-      content: content ?? this.content,
-      category: category ?? this.category,
-      enabled: enabled ?? this.enabled,
-      createdAt: createdAt ?? this.createdAt,
-      updatedAt: updatedAt ?? this.updatedAt,
-    );
+    MemoryImportance? importance,
+    bool? pinned,
+    MemorySource? source,
+    DateTime? lastUsedAt,
+    DateTime? expiresAt,
+    DateTime? archivedAt,
+    String? conflictWithId,
+    String? resolvedFromId,
+    bool? contentEdited,
+    bool? hasMetadata,
+    bool clearLastUsed = false,
+    bool clearExpiry = false,
+    bool clearArchive = false,
+    bool clearConflict = false,
+  }) => MemoryItem(
+        id: id ?? this.id,
+        personaId: personaId ?? this.personaId,
+        content: content ?? this.content,
+        category: category ?? this.category,
+        enabled: enabled ?? this.enabled,
+        createdAt: createdAt ?? this.createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+        importance: importance ?? this.importance,
+        pinned: pinned ?? this.pinned,
+        source: source ?? this.source,
+        lastUsedAt: clearLastUsed ? null : lastUsedAt ?? this.lastUsedAt,
+        expiresAt: clearExpiry ? null : expiresAt ?? this.expiresAt,
+        archivedAt: clearArchive ? null : archivedAt ?? this.archivedAt,
+        conflictWithId:
+            clearConflict ? null : conflictWithId ?? this.conflictWithId,
+        resolvedFromId: resolvedFromId ?? this.resolvedFromId,
+        contentEdited: contentEdited ?? this.contentEdited,
+        hasMetadata: hasMetadata ?? this.hasMetadata,
+      );
+
+  /// Last use is separate telemetry. It does not decide who wins a real edit.
+  static MemoryItem mergeVersions(MemoryItem winner, MemoryItem other) {
+    var merged = winner;
+    if (!winner.hasMetadata && other.hasMetadata) {
+      merged = winner.copyWith(
+        importance: other.importance,
+        pinned: other.pinned,
+        source: other.source,
+        expiresAt: other.expiresAt,
+        archivedAt: other.archivedAt,
+        conflictWithId: other.conflictWithId,
+        resolvedFromId: other.resolvedFromId,
+        contentEdited: other.contentEdited || winner.content != other.content,
+        hasMetadata: true,
+      );
+    }
+    final otherUsed = other.lastUsedAt;
+    return otherUsed != null &&
+            (merged.lastUsedAt == null || otherUsed.isAfter(merged.lastUsedAt!))
+        ? merged.copyWith(lastUsedAt: otherUsed)
+        : merged;
   }
 
-  Map<String, dynamic> toDbMap() {
-    return {
-      'id': id,
-      'persona_id': personaId,
-      'content': content,
-      'category': category,
-      'enabled': enabled ? 1 : 0,
-      'created_at': createdAt.millisecondsSinceEpoch,
-      'updated_at': effectiveUpdatedAt.millisecondsSinceEpoch,
-    };
-  }
+  Map<String, dynamic> toDbMap() => {
+        'id': id,
+        'persona_id': personaId,
+        'content': content,
+        'category': category,
+        'enabled': enabled ? 1 : 0,
+        'created_at': createdAt.millisecondsSinceEpoch,
+        'updated_at': effectiveUpdatedAt.millisecondsSinceEpoch,
+        'importance': hasMetadata ? importance.name : null,
+        'pinned': pinned ? 1 : 0,
+        'source_message_id': source?.messageId,
+        'source_created_at': source?.createdAt.millisecondsSinceEpoch,
+        'source_text': source?.text,
+        'last_used_at': lastUsedAt?.millisecondsSinceEpoch,
+        'expires_at': expiresAt?.millisecondsSinceEpoch,
+        'archived_at': archivedAt?.millisecondsSinceEpoch,
+        'conflict_with_id': conflictWithId,
+        'resolved_from_id': resolvedFromId,
+        'content_edited': contentEdited ? 1 : 0,
+      };
 
   factory MemoryItem.fromDbMap(Map<String, dynamic> map) {
-    final createdAt = DateTime.fromMillisecondsSinceEpoch(
-      map['created_at'] as int,
-    );
-    final rawUpdated = (map['updated_at'] as num?)?.toInt();
+    final created = _dbDate(map['created_at'])!;
+    final sourceId = map['source_message_id'] as String?;
+    final sourceDate = _dbDate(map['source_created_at']);
+    final sourceText = map['source_text'] as String?;
     return MemoryItem(
       id: map['id'] as String,
       personaId: map['persona_id'] as String,
       content: map['content'] as String,
       category: map['category'] as String? ?? '其他',
       enabled: (map['enabled'] as int? ?? 1) == 1,
-      createdAt: createdAt,
-      updatedAt: (rawUpdated != null && rawUpdated > 0)
-          ? DateTime.fromMillisecondsSinceEpoch(rawUpdated)
-          : createdAt,
+      createdAt: created,
+      updatedAt: map['updated_at'] == 0 ? created : _dbDate(map['updated_at']),
+      importance: MemoryImportance.fromWire(map['importance']),
+      pinned: map['pinned'] == 1,
+      source: sourceId != null && sourceDate != null && sourceText != null
+          ? MemorySource(sourceId, sourceDate, sourceText)
+          : null,
+      lastUsedAt: _dbDate(map['last_used_at']),
+      expiresAt: _dbDate(map['expires_at']),
+      archivedAt: _dbDate(map['archived_at']),
+      conflictWithId: map['conflict_with_id'] as String?,
+      resolvedFromId: map['resolved_from_id'] as String?,
+      contentEdited: map['content_edited'] == 1,
+      hasMetadata: map['importance'] != null,
     );
   }
 
   Map<String, dynamic> toJson() {
+    final suppressed = isPendingConflict || isArchivedAt(DateTime.now());
     return {
-      'id': id,
-      'personaId': personaId,
-      'content': content,
-      'category': category,
-      'enabled': enabled,
-      'createdAt': createdAt.toIso8601String(),
-      'updatedAt': effectiveUpdatedAt.toIso8601String(),
-    };
+        'id': id,
+        'personaId': personaId,
+        'content': content,
+        'category': category,
+        // Older clients must never use a proposed replacement / archive.
+        'enabled': enabled && !suppressed,
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': effectiveUpdatedAt.toIso8601String(),
+        if (hasMetadata) 'importance': importance.name,
+        if (pinned) 'pinned': pinned,
+        if (source != null) 'source': source!.toJson(),
+        if (lastUsedAt != null) 'lastUsedAt': _wireDate(lastUsedAt!),
+        if (expiresAt != null) 'expiresAt': _wireDate(expiresAt!),
+        if (archivedAt != null) 'archivedAt': _wireDate(archivedAt!),
+        if (conflictWithId != null) 'conflictWithId': conflictWithId,
+        if (resolvedFromId != null) 'resolvedFromId': resolvedFromId,
+        if (contentEdited) 'contentEdited': true,
+        if (enabled && suppressed) 'enabledWhenActive': true,
+      };
   }
 
   factory MemoryItem.fromJson(Map<String, dynamic> json) {
-    final createdAt = json['createdAt'] != null
-        ? DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now()
-        : DateTime.now();
-    final updatedAt = json['updatedAt'] != null
-        ? DateTime.tryParse(json['updatedAt'] as String) ?? createdAt
-        : createdAt;
+    final created = _jsonDate(json['createdAt']) ?? DateTime.now();
     return MemoryItem(
       id: json['id'] as String,
       personaId: json['personaId'] as String,
       content: json['content'] as String? ?? '',
       category: json['category'] as String? ?? '其他',
-      enabled: json['enabled'] as bool? ?? true,
-      createdAt: createdAt,
-      updatedAt: updatedAt,
+      enabled: json['enabledWhenActive'] == true ||
+          (json['enabled'] as bool? ?? true),
+      createdAt: created,
+      updatedAt: _jsonDate(json['updatedAt']) ?? created,
+      importance: MemoryImportance.fromWire(json['importance']),
+      pinned: json['pinned'] == true,
+      source: MemorySource.fromJson(json['source']),
+      lastUsedAt: _jsonDate(json['lastUsedAt']),
+      expiresAt: _jsonDate(json['expiresAt']),
+      archivedAt: _jsonDate(json['archivedAt']),
+      conflictWithId: json['conflictWithId'] is String
+          ? json['conflictWithId'] as String : null,
+      resolvedFromId: json['resolvedFromId'] is String
+          ? json['resolvedFromId'] as String : null,
+      contentEdited: json['contentEdited'] == true,
+      hasMetadata: json['importance'] != null,
     );
   }
 }
+
+DateTime? _dbDate(Object? value) =>
+    value is int ? DateTime.fromMillisecondsSinceEpoch(value) : null;
+
+DateTime? _jsonDate(Object? value) =>
+    value is String ? DateTime.tryParse(value)?.toLocal() : null;
+
+String _wireDate(DateTime value) => value.toUtc().toIso8601String();

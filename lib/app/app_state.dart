@@ -1402,6 +1402,7 @@ class AppState extends ChangeNotifier {
     // Always read the freshest persona summary, memories, compressed chunks,
     // and history from SQLite so context stays 100% consistent across persona
     // switches and background tasks.
+    var selectedMemoryIds = const <String>[];
     Future<List<Map<String, dynamic>>> buildFreshPayload() async {
       final freshPersona = await _store.getPersona(persona.id) ?? persona;
       final freshMemories = await _store.getMemories(persona.id);
@@ -1420,6 +1421,7 @@ class AppState extends ChangeNotifier {
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
         imageDataUrlResolver: _imageStore.encodeAsDataUrl,
+        onMemoriesSelected: (ids) => selectedMemoryIds = ids,
       );
     }
 
@@ -1436,6 +1438,7 @@ class AppState extends ChangeNotifier {
           provider: provider,
           messages: requestPayload,
           abortTrigger: requestAbort.future,
+          onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
         );
         if (token != _generationToken || _disposed) return;
 
@@ -1490,6 +1493,7 @@ class AppState extends ChangeNotifier {
               provider: provider,
               messages: requestPayload,
               abortTrigger: requestAbort.future,
+              onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
             )
             .listen(
           (chunk) {
@@ -1612,16 +1616,51 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Long-Term Memories
   // ---------------------------------------------------------------------------
-  Future<void> saveMemory(MemoryItem item) async {
-    await _store.upsertMemory(item);
-    if (item.personaId == _activePersonaId) {
-      _memories = await _store.getMemories(item.personaId);
-      _safeNotifyListeners();
+  Future<bool> saveMemory(MemoryItem item, {MemoryItem? expected}) async {
+    final bool changed;
+    if (expected == null) {
+      await _store.upsertMemory(item);
+      changed = true;
+    } else {
+      changed = await _store.editMemory(expected, item);
+    }
+    await _refreshMemories(item.personaId);
+    return changed;
+  }
+
+  Future<void> _refreshMemories(String personaId) async {
+    if (_disposed || personaId != _activePersonaId) return;
+    final updated = await _store.getMemories(personaId);
+    if (_disposed || personaId != _activePersonaId) return;
+    _memories = updated;
+    _safeNotifyListeners();
+  }
+
+  Future<void> _markMemoriesUsed(String personaId, List<String> ids) async {
+    if (ids.isEmpty) return;
+    try {
+      await _store.recordMemoryUse(personaId, ids, clock());
+      await _refreshMemories(personaId);
+    } catch (_) {
+      // Usage telemetry must not interfere with a reply already in progress.
     }
   }
 
   Future<void> toggleMemoryEnabled(MemoryItem item) async {
-    await saveMemory(item.copyWith(enabled: !item.enabled));
+    await saveMemory(item.copyWith(enabled: !item.enabled), expected: item);
+  }
+
+  Future<ChatMessage?> getMemoryOriginal(MemoryItem item) =>
+      _store.getMemoryOriginal(item);
+
+  Future<bool> resolveMemoryConflict(
+    MemoryItem proposed, MemoryItem? reviewedOld, {required bool accept}
+  ) async {
+    final changed = await _store.resolveMemoryConflict(
+      proposed, reviewedOld, accept: accept,
+    );
+    await _refreshMemories(proposed.personaId);
+    return changed;
   }
 
   Future<void> deleteMemory(String id) async {
@@ -1705,18 +1744,21 @@ class AppState extends ChangeNotifier {
         return 0;
       }
 
-      for (final mem in result.newMemories) {
-        await _store.upsertMemory(mem);
-      }
+      final inserted = await _store.insertExtractedMemories(
+        personaId, result.newMemories,
+      );
 
       if (result.parsed) {
         final remainingTurns =
             (latestPersona.turnsSinceMemoryExtract - capturedTurns)
                 .clamp(0, 1 << 30);
-        final nextSummary = (result.updatedSummary != null &&
-                result.updatedSummary!.isNotEmpty)
-            ? result.updatedSummary!
-            : latestPersona.conversationSummary;
+        final proposedIds = result.newMemories.map((m) => m.id).toSet();
+        final hasNewConflict = proposedIds.isNotEmpty &&
+            (await _store.getMemories(personaId)).any(
+              (m) => proposedIds.contains(m.id) && m.isPendingConflict,
+            );
+        final nextSummary = !hasNewConflict && (result.updatedSummary?.isNotEmpty ?? false)
+            ? result.updatedSummary! : latestPersona.conversationSummary;
         final updatedPersona = latestPersona.copyWith(
           conversationSummary: nextSummary,
           turnsSinceMemoryExtract: remainingTurns,
@@ -1728,7 +1770,7 @@ class AppState extends ChangeNotifier {
       if (_activePersonaId == personaId) {
         _memories = await _store.getMemories(personaId);
       }
-      return result.newMemories.length;
+      return inserted;
     } catch (_) {
       if (!silent) rethrow;
       return 0;
@@ -1862,8 +1904,13 @@ class AppState extends ChangeNotifier {
         return emptyOutcome;
       }
 
-      final firstMsg = batchMessages.first;
-      final lastMsg = batchMessages.last;
+      final lastIndex = batchMessages.indexWhere(
+        (message) => message.id == result.coveredThroughMessageId,
+      );
+      if (lastIndex < 0) return emptyOutcome;
+      final compressedBatch = batchMessages.sublist(0, lastIndex + 1);
+      final firstMsg = compressedBatch.first;
+      final lastMsg = compressedBatch.last;
       final chunk = ContextSummaryChunk(
         id: _uuid.v4(),
         personaId: personaId,
@@ -1872,22 +1919,22 @@ class AppState extends ChangeNotifier {
         toMessageId: lastMsg.id,
         fromCreatedAt: firstMsg.createdAt,
         toCreatedAt: lastMsg.createdAt,
-        messageCount: batchMessages.length,
+        messageCount: compressedBatch.length,
         estimatedTokens: TokenEstimator.estimateText(summaryText),
         level: 0,
         createdAt: DateTime.now(),
       );
       await _store.upsertContextSummary(chunk);
 
-      for (final mem in result.newMemories) {
-        await _store.upsertMemory(mem);
-      }
+      final inserted = await _store.insertExtractedMemories(
+        personaId, result.newMemories,
+      );
 
       final updatedPersona = latestPersona.copyWith(
         compressedUntilMessageId: lastMsg.id,
         compressedUntilTime: lastMsg.createdAt,
         turnsSinceMemoryExtract:
-            result.newMemories.isNotEmpty ? 0 : latestPersona.turnsSinceMemoryExtract,
+            inserted > 0 ? 0 : latestPersona.turnsSinceMemoryExtract,
       );
       await _store.upsertPersona(updatedPersona);
 
@@ -1919,15 +1966,17 @@ class AppState extends ChangeNotifier {
       _personas = await _store.getPersonas();
       if (_activePersonaId == personaId) {
         _contextSummaries = await _store.getContextSummaries(personaId);
-        if (result.newMemories.isNotEmpty) {
+        if (inserted > 0) {
           _memories = await _store.getMemories(personaId);
         }
       }
 
       return ContextCompressionOutcome(
-        compressedTurns: batchTurns.length,
-        compressedMessages: batchMessages.length,
-        newMemoriesCount: result.newMemories.length,
+        compressedTurns: PromptBuilder.mergeIntoLogicalTurns(
+          compressedBatch, humanizedPacing: persona.humanizedPacing,
+        ).length,
+        compressedMessages: compressedBatch.length,
+        newMemoriesCount: inserted,
         archivedOldChunks: archived,
       );
     } catch (_) {
@@ -2339,6 +2388,7 @@ class AppState extends ChangeNotifier {
       return;
     }
 
+    var selectedMemoryIds = const <String>[];
     Future<List<Map<String, dynamic>>> buildFreshPayload() async {
       final freshPersona = await _store.getPersona(persona.id) ?? touchedPersona;
       final freshMemories = await _store.getMemories(persona.id);
@@ -2357,6 +2407,7 @@ class AppState extends ChangeNotifier {
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
         imageDataUrlResolver: _imageStore.encodeAsDataUrl,
+        onMemoriesSelected: (ids) => selectedMemoryIds = ids,
       );
     }
 
@@ -2371,6 +2422,7 @@ class AppState extends ChangeNotifier {
         fullText = await _chatService.completeChat(
           provider: provider,
           messages: payload,
+          onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
         );
       } catch (e) {
         if (_disposed) return;
@@ -2387,6 +2439,7 @@ class AppState extends ChangeNotifier {
             fullText = await _chatService.completeChat(
               provider: provider,
               messages: payload,
+              onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
             );
           } else {
             rethrow;
@@ -2647,6 +2700,7 @@ class AppState extends ChangeNotifier {
       final history = await _store.getMessages(personaId);
       final summaries = await _store.getContextSummaries(personaId);
 
+      var selectedMemoryIds = const <String>[];
       final payload = ProactiveCheckinService.buildProactivePayload(
         persona: persona,
         memories: memories,
@@ -2656,11 +2710,13 @@ class AppState extends ChangeNotifier {
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: math.min(provider.maxTokens, 512),
         now: current,
+        onMemoriesSelected: (ids) => selectedMemoryIds = ids,
       );
 
       final rawReply = await _chatService.completeChat(
         provider: provider,
         messages: payload,
+        onAccepted: () => _markMemoriesUsed(personaId, selectedMemoryIds),
         maxTokens: ApiProviderConfig.outputTokenBudget(
           ApiProviderConfig.normalizeContextTokenLimit(provider.contextTokenLimit),
           math.min(provider.maxTokens, 512),

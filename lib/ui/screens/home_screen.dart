@@ -312,7 +312,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final l10n = context.l10n;
     final usage = state.activeContextUsage;
     if (usage == null) return;
-    final activeMemCount = state.memories.where((m) => m.enabled).length;
+    final now = DateTime.now();
+    final activeMemCount = state.memories.where((m) => m.isUsableAt(now)).length;
 
     final action = await showCladeModal<String>(
       context: context,
@@ -1015,7 +1016,11 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final activeMemCount = state.memories.where((m) => m.enabled).length;
+    final now = DateTime.now();
+    final activeMemCount = state.memories.where((m) => m.isUsableAt(now)).length;
+    final pendingMemCount = state.memories.where(
+      (m) => m.isPendingConflict && !m.isArchivedAt(now),
+    ).length;
     final contextUsage = state.activeContextUsage;
     final showContextPill =
         contextUsage != null && MediaQuery.sizeOf(context).width >= 480;
@@ -1105,8 +1110,9 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
               CladePillBadge(
                 icon: Icons.bookmark_border_rounded,
-                label: l10n.memoryBadgeCount(activeMemCount),
-                accent: activeMemCount > 0,
+                label: pendingMemCount > 0 ? l10n.memoryReviewBadge(pendingMemCount)
+                    : l10n.memoryBadgeCount(activeMemCount),
+                accent: pendingMemCount > 0 || activeMemCount > 0,
                 onTap: () => setState(() => _activeTab = _WorkspaceTab.memory),
               ),
               const SizedBox(width: 8),

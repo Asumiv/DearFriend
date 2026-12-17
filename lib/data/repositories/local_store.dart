@@ -10,6 +10,8 @@ import '../models/context_summary_chunk.dart';
 import '../models/history_search.dart';
 import '../models/im_channel_binding.dart';
 import '../models/memory_item.dart';
+import '../../services/llm_response_utils.dart';
+import '../../services/memory_retrieval.dart';
 import '../models/persona.dart';
 import 'secret_store.dart';
 
@@ -417,7 +419,9 @@ class LocalStore {
     final memories = query.kind == HistoryKind.memories;
     final conditions = <String>[];
     final args = <Object>[];
-    if (!memories) {
+    if (memories) {
+      conditions.add('(conflict_with_id IS NULL OR archived_at IS NOT NULL)');
+    } else {
       conditions.add('is_error = 0');
       const hasImages = "image_paths NOT IN ('', '[]')";
       conditions.add(query.kind == HistoryKind.images
@@ -728,6 +732,228 @@ class LocalStore {
     }
     await _clearTombstone(db, SyncEntityType.memory, memory.id);
     _notifyMutated();
+  }
+
+  Future<MemoryItem?> _memoryById(DatabaseExecutor db, String id) async {
+    final rows = await db.query(
+      'memories', where: 'id = ?', whereArgs: [id], limit: 1,
+    );
+    return rows.isEmpty ? null : MemoryItem.fromDbMap(rows.single);
+  }
+
+  Future<ChatMessage?> getMemoryOriginal(MemoryItem memory) async {
+    return _memoryOriginal(await _db, memory);
+  }
+
+  Future<ChatMessage?> _memoryOriginal(DatabaseExecutor db, MemoryItem memory) async {
+    final source = memory.source;
+    if (source == null) return null;
+    final rows = await db.query(
+      'messages', where: 'id = ? AND persona_id = ?',
+      whereArgs: [source.messageId, memory.personaId], limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final message = ChatMessage.fromDbMap(rows.single);
+    if (message.role != MessageRole.user || message.isError ||
+        !message.createdAt.isAtSameMomentAs(source.createdAt) ||
+        !message.content.contains(source.text)) {
+      return null;
+    }
+    return message;
+  }
+
+  static DateTime _nextMemoryEdit(DateTime at, MemoryItem previous) =>
+      at.isAfter(previous.effectiveUpdatedAt)
+          ? at : previous.effectiveUpdatedAt.add(const Duration(milliseconds: 1));
+
+  // Saves a user edit without rolling back sync or last-use metadata if the UI
+  // held an older copy. A deleted item is not implicitly recreated.
+  Future<bool> editMemory(MemoryItem expected, MemoryItem revised) async {
+    final db = await _db;
+    final changed = await db.transaction((txn) async {
+      final current = await _memoryById(txn, expected.id);
+      if (current == null || current.personaId != expected.personaId ||
+          !current.effectiveUpdatedAt.isAtSameMomentAs(expected.effectiveUpdatedAt)) {
+        return false;
+      }
+      // Pending/archived state cannot be cleared by a generic edit.
+      final next = current.copyWith(
+        content: revised.content,
+        contentEdited: current.contentEdited || current.content != revised.content,
+        category: revised.category,
+        importance: revised.importance,
+        pinned: revised.pinned,
+        enabled: revised.enabled,
+        expiresAt: revised.expiresAt,
+        clearExpiry: revised.expiresAt == null,
+        updatedAt: _nextMemoryEdit(DateTime.now(), current),
+        hasMetadata: true,
+      );
+      await txn.update('memories', next.toDbMap(), where: 'id = ?', whereArgs: [next.id]);
+      return true;
+    });
+    if (changed) _notifyMutated();
+    return changed;
+  }
+
+  /// Follow replacements if the referenced fact was changed while the
+  /// extractor or a review dialog was in flight. Maintain persona boundaries.
+  static MemoryItem? _latestMemoryReplacement(
+    String? id, List<MemoryItem> known, DateTime at,
+  ) {
+    if (id == null) return null;
+    final visited = <String>{};
+    var lookup = id;
+    MemoryItem? current;
+    while (visited.add(lookup)) {
+      current = known.where((m) => m.id == lookup).firstOrNull;
+      if (current != null && !current.isArchivedAt(at)) return current;
+      final successors = known.where((m) =>
+        m.resolvedFromId == lookup && !m.isPendingConflict && !visited.contains(m.id),
+      ).toList()..sort((a, b) {
+        final date = b.effectiveUpdatedAt.compareTo(a.effectiveUpdatedAt);
+        return date == 0 ? a.id.compareTo(b.id) : date;
+      });
+      final successor = successors.firstOrNull;
+      if (successor == null) break;
+      lookup = successor.id;
+    }
+    return current;
+  }
+
+  /// Persists model proposals without ever mutating the referenced old fact.
+  /// Re-check citations, deduplication and conflict status inside a transaction
+  /// because background extraction can race with edits, imports and deletion.
+  Future<int> insertExtractedMemories(
+    String personaId, List<MemoryItem> items,
+  ) async {
+    if (items.isEmpty) return 0;
+    final db = await _db;
+    final at = DateTime.now();
+    final added = await db.transaction((txn) async {
+      final known = (await txn.query(
+        'memories', where: 'persona_id = ?', whereArgs: [personaId],
+      )).map(MemoryItem.fromDbMap).toList();
+      var count = 0;
+      for (var item in items) {
+        if (item.personaId != personaId || await _memoryOriginal(txn, item) == null) {
+          continue;
+        }
+        if (LlmResponseUtils.isDuplicateMemory(item.content, item.source, known, at)) {
+          continue;
+        }
+        final clash = MemoryRetrieval.findPreferenceConflict(item, known, at);
+        final target = _latestMemoryReplacement(
+          item.conflictWithId ?? clash?.id, known, at,
+        );
+        if (target != null) {
+          final oldDate = target.source?.createdAt;
+          if (oldDate != null && item.source!.createdAt.isBefore(oldDate)) continue;
+          item = item.copyWith(conflictWithId: target.id);
+        }
+        // A disappeared target still requires explicit confirmation rather
+        // than silently turning a formerly pending candidate into live data.
+        await txn.insert('memories', item.copyWith(updatedAt: at).toDbMap());
+        known.add(item);
+        count++;
+      }
+      return count;
+    });
+    if (added > 0) _notifyMutated();
+    return added;
+  }
+
+  /// Compare both records shown in the review dialog, then adopt/archive in
+  /// one transaction. Rejection leaves the existing active memory untouched.
+  Future<bool> resolveMemoryConflict(
+    MemoryItem proposed, MemoryItem? reviewedOld, {required bool accept}
+  ) async {
+    final db = await _db;
+    final now = DateTime.now();
+    var retargeted = false;
+    final changed = await db.transaction((txn) async {
+      final pending = await _memoryById(txn, proposed.id);
+      if (pending == null || !pending.isPendingConflict ||
+          pending.personaId != proposed.personaId ||
+          pending.conflictWithId != proposed.conflictWithId ||
+          !pending.effectiveUpdatedAt.isAtSameMomentAs(proposed.effectiveUpdatedAt)) {
+        return false;
+      }
+      final old = await _memoryById(txn, pending.conflictWithId!);
+      if (old != null && old.personaId != pending.personaId) return false;
+      if (accept && (old == null || old.isArchivedAt(now))) {
+        final known = (await txn.query(
+          'memories', where: 'persona_id = ?', whereArgs: [pending.personaId],
+        )).map(MemoryItem.fromDbMap).toList();
+        final current = _latestMemoryReplacement(pending.conflictWithId, known, now);
+        if (current != null && current.id != pending.conflictWithId && current.id != pending.id) {
+          await txn.update('memories', pending.copyWith(
+            conflictWithId: current.id,
+            updatedAt: _nextMemoryEdit(now, pending),
+          ).toDbMap(), where: 'id = ?', whereArgs: [pending.id]);
+          retargeted = true;
+          return false;
+        }
+      }
+      if (accept && (old?.id != reviewedOld?.id ||
+          old?.effectiveUpdatedAt != reviewedOld?.effectiveUpdatedAt)) {
+        return false;
+      }
+      if (accept && (old?.isPendingConflict == true || pending.isExpiredAt(now))) {
+        return false;
+      }
+      if (accept && old != null && old.archivedAt == null) {
+        await txn.update(
+          'memories',
+          old.copyWith(archivedAt: now,
+              updatedAt: _nextMemoryEdit(now, old), hasMetadata: true).toDbMap(),
+          where: 'id = ?', whereArgs: [old.id],
+        );
+      }
+      final revised = pending.copyWith(
+        enabled: accept,
+        archivedAt: accept ? null : now,
+        clearConflict: accept,
+        resolvedFromId: accept ? pending.conflictWithId : null,
+        pinned: accept ? (old?.pinned ?? false) || pending.pinned : false,
+        updatedAt: _nextMemoryEdit(now, pending),
+        hasMetadata: true,
+      );
+      await txn.update('memories', revised.toDbMap(),
+          where: 'id = ?', whereArgs: [revised.id]);
+      if (accept) {
+        final siblings = await txn.query(
+          'memories', where: 'persona_id = ? AND conflict_with_id = ? '
+              'AND archived_at IS NULL AND id != ?',
+          whereArgs: [pending.personaId, pending.conflictWithId, pending.id],
+        );
+        for (final row in siblings) {
+          final sibling = MemoryItem.fromDbMap(row);
+          await txn.update('memories', sibling.copyWith(
+            conflictWithId: revised.id,
+            updatedAt: _nextMemoryEdit(now, sibling),
+          ).toDbMap(), where: 'id = ?', whereArgs: [sibling.id]);
+        }
+      }
+      return true;
+    });
+    if (changed || retargeted) _notifyMutated();
+    return changed;
+  }
+
+  Future<void> recordMemoryUse(
+    String personaId, List<String> ids, DateTime at,
+  ) async {
+    if (ids.isEmpty) return;
+    final db = await _db;
+    final ms = at.millisecondsSinceEpoch;
+    final count = await db.rawUpdate(
+      'UPDATE memories SET last_used_at = ? WHERE persona_id = ? '
+      'AND id IN (${List.filled(ids.length, '?').join(',')}) '
+      'AND COALESCE(last_used_at, 0) < ?',
+      [ms, personaId, ...ids, ms],
+    );
+    if (count > 0) _notifyMutated();
   }
 
   Future<void> deleteMemory(String id) async {
@@ -1112,9 +1338,19 @@ class LocalStore {
 
       for (final mem in bundle.memories) {
         if (!validPersonaIds.contains(mem.personaId)) continue;
+        final previous = mode == ImportMode.merge ? await _memoryById(txn, mem.id) : null;
+        if (previous != null && previous.personaId != mem.personaId) continue;
+        final MemoryItem item;
+        if (previous == null) {
+          item = mem;
+        } else if (mem.effectiveUpdatedAt.isAfter(previous.effectiveUpdatedAt)) {
+          item = MemoryItem.mergeVersions(mem, previous);
+        } else {
+          item = MemoryItem.mergeVersions(previous, mem);
+        }
         batch.insert(
           'memories',
-          mem.toDbMap(),
+          item.toDbMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
         importedMemories++;
