@@ -52,6 +52,8 @@ class ChatMessage {
 
   bool get hasRenderableBody => content.trim().isNotEmpty || hasImages;
 
+  bool get isValidHistoryMessage => !isError && hasRenderableBody;
+
   ChatMessage copyWith({
     String? id,
     String? personaId,

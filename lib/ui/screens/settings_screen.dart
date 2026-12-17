@@ -1697,6 +1697,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   final _formKey = GlobalKey<FormState>();
   final _uuid = const Uuid();
 
+  late final String _providerId;
   late final TextEditingController _nameCtrl;
   late final TextEditingController _baseUrlCtrl;
   late final TextEditingController _apiKeyCtrl;
@@ -1761,6 +1762,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   void initState() {
     super.initState();
     final e = widget.existing;
+    _providerId = e?.id ?? _uuid.v4();
     _protocol = e?.protocol ?? ApiProtocol.openAi;
     _nameCtrl = TextEditingController(text: e?.name ?? '');
     _baseUrlCtrl = TextEditingController(
@@ -1806,7 +1808,7 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
 
   ApiProviderConfig _draft() {
     return ApiProviderConfig(
-      id: widget.existing?.id ?? _uuid.v4(),
+      id: _providerId,
       name: _nameCtrl.text.trim().isEmpty ? 'Custom API' : _nameCtrl.text.trim(),
       baseUrl: _baseUrlCtrl.text.trim(),
       apiKey: _apiKeyCtrl.text.trim(),
@@ -1820,14 +1822,60 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
     );
   }
 
+  Future<bool> _allowEndpoint(ApiProviderConfig draft) async {
+    final state = context.read<AppState>();
+    final l10n = context.l10n;
+    final security = draft.endpointSecurity;
+    if (security == ApiEndpointSecurity.https ||
+        security == ApiEndpointSecurity.loopbackHttp) {
+      return true;
+    }
+    if (security != ApiEndpointSecurity.lanHttp) {
+      setState(() {
+        _testSuccess = false;
+        _testMessage = l10n.apiEndpointError(security);
+      });
+      return false;
+    }
+    if (await state.hasLanHttpConsent(draft)) return mounted;
+    if (!mounted) return false;
+    final confirmed = await showCladeModal<bool>(
+      context: context,
+      title: l10n.lanHttpTitle,
+      maxWidth: 460,
+      bodyBuilder: (_) => Text(l10n.lanHttpWarning(draft.normalizedBaseUrl)),
+      actionsBuilder: (dialogContext) => [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: Text(l10n.cancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: Text(l10n.allowLanHttp),
+        ),
+      ],
+    );
+    if (confirmed != true || !mounted) return false;
+    final saved = await state.confirmLanHttp(draft);
+    if (!saved && mounted) {
+      setState(() {
+        _testSuccess = false;
+        _testMessage = l10n.apiEndpointError(security);
+      });
+    }
+    return saved && mounted;
+  }
+
   Future<void> _fetchModels() async {
+    final draft = _draft();
+    if (!await _allowEndpoint(draft) || !mounted) return;
     final l10n = context.l10n;
     setState(() {
       _loadingModels = true;
       _testMessage = null;
     });
     try {
-      final models = await context.read<AppState>().fetchModels(_draft());
+      final models = await context.read<AppState>().fetchModels(draft);
       if (!mounted) return;
       setState(() {
         _fetchedModels = models;
@@ -1849,11 +1897,13 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
   }
 
   Future<void> _testConnection() async {
+    final draft = _draft();
+    if (!await _allowEndpoint(draft) || !mounted) return;
     setState(() {
       _testing = true;
       _testMessage = null;
     });
-    final res = await context.read<AppState>().testConnection(_draft());
+    final res = await context.read<AppState>().testConnection(draft);
     if (!mounted) return;
     setState(() {
       _testing = false;
@@ -1864,8 +1914,10 @@ class _ProviderEditorFormState extends State<_ProviderEditorForm> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+    final draft = _draft();
+    if (!await _allowEndpoint(draft) || !mounted) return;
     final l10n = context.l10n;
-    await context.read<AppState>().saveProvider(_draft());
+    await context.read<AppState>().saveProvider(draft);
     if (mounted) {
       showCladeToast(context, l10n.providerSavedToast);
       Navigator.pop(context);

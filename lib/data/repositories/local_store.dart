@@ -422,6 +422,51 @@ class LocalStore {
     return rows.map(ChatMessage.fromDbMap).toList();
   }
 
+  /// Reads newest-first in bounded pages, returning complete logical turns in
+  /// the same chronological order as [getMessages]. Invalid bubbles don't
+  /// split a turn. A transaction gives all pages the same history snapshot.
+  Future<List<ChatMessage>> getRecentMessageTurns(
+    String personaId, {
+    required int turnLimit,
+    int pageSize = 128,
+  }) async {
+    if (turnLimit <= 0) return const [];
+    if (pageSize <= 0) throw ArgumentError.value(pageSize, 'pageSize');
+    final db = await _db;
+    return db.transaction((txn) async {
+      final newestFirst = <ChatMessage>[];
+      MessageRole? previousRole;
+      var turns = 0;
+      int? beforeTime;
+      int? beforeRowId;
+      while (true) {
+        final rows = await txn.query(
+          'messages',
+          columns: ['rowid AS page_rowid', '*'],
+          where: beforeTime == null
+              ? 'persona_id = ?'
+              : 'persona_id = ? AND (created_at, rowid) < (?, ?)',
+          whereArgs: [personaId, if (beforeTime != null) ...[beforeTime, beforeRowId]],
+          orderBy: 'created_at DESC, rowid DESC',
+          limit: pageSize,
+        );
+        for (final row in rows) {
+          final message = ChatMessage.fromDbMap(row);
+          if (!message.isValidHistoryMessage) continue;
+          if (message.role != previousRole) {
+            if (turns == turnLimit) return newestFirst.reversed.toList();
+            turns++;
+            previousRole = message.role;
+          }
+          newestFirst.add(message);
+        }
+        if (rows.length < pageSize) return newestFirst.reversed.toList();
+        beforeTime = rows.last['created_at'] as int;
+        beforeRowId = rows.last['page_rowid'] as int;
+      }
+    });
+  }
+
   Future<List<ChatMessage>> getAllMessages() async {
     final db = await _db;
     final rows = await db.query(

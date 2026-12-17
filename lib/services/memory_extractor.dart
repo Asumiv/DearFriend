@@ -26,6 +26,8 @@ class MemoryExtractionResult {
 class MemoryExtractor {
   MemoryExtractor(this._chatService);
 
+  static const int recentTurnLimit = 24;
+
   final OpenAiChatService _chatService;
   final _uuid = const Uuid();
 
@@ -36,7 +38,7 @@ class MemoryExtractor {
     required List<ChatMessage> recentMessages,
   }) async {
     final validMessages = recentMessages
-        .where((m) => !m.isError && m.hasRenderableBody)
+        .where((m) => m.isValidHistoryMessage)
         .toList();
     final hasUserMessage =
         validMessages.any((m) => m.role == MessageRole.user);
@@ -66,8 +68,8 @@ class MemoryExtractor {
       }
     }
 
-    final window = mergedEntries.length > 24
-        ? mergedEntries.sublist(mergedEntries.length - 24)
+    final window = mergedEntries.length > recentTurnLimit
+        ? mergedEntries.sublist(mergedEntries.length - recentTurnLimit)
         : mergedEntries;
 
     final transcript = StringBuffer();

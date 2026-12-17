@@ -1,3 +1,5 @@
+import 'dart:io';
+
 enum ApiProtocol {
   openAi,
   anthropic,
@@ -42,6 +44,48 @@ enum ApiProtocol {
       };
 }
 
+enum ApiEndpointSecurity {
+  https,
+  loopbackHttp,
+  lanHttp,
+  blockedHttp,
+  invalid,
+}
+
+/// Classify literal network addresses without DNS lookups. An arbitrary host
+/// name is never treated as local for plaintext transport.
+ApiEndpointSecurity classifyApiEndpoint(Uri? uri) {
+  if (uri == null || !uri.hasAuthority || uri.host.isEmpty ||
+      uri.authority.contains('@') || uri.hasFragment || uri.hasQuery) {
+    return ApiEndpointSecurity.invalid;
+  }
+  if (uri.scheme == 'https') return ApiEndpointSecurity.https;
+  if (uri.scheme != 'http') return ApiEndpointSecurity.invalid;
+  final host = uri.host.toLowerCase();
+  if (host == 'localhost' || host == 'localhost.') {
+    return ApiEndpointSecurity.loopbackHttp;
+  }
+  final address = InternetAddress.tryParse(host);
+  if (address == null) return ApiEndpointSecurity.blockedHttp;
+  final bytes = address.rawAddress;
+  if (address.type == InternetAddressType.IPv4) {
+    // Accept only unambiguous dotted-decimal literals.
+    if (host != bytes.join('.')) return ApiEndpointSecurity.blockedHttp;
+    if (bytes[0] == 127) return ApiEndpointSecurity.loopbackHttp;
+    if (bytes[0] == 10 ||
+        (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+        (bytes[0] == 192 && bytes[1] == 168)) {
+      return ApiEndpointSecurity.lanHttp;
+    }
+  } else {
+    if (bytes.take(15).every((byte) => byte == 0) && bytes.last == 1) {
+      return ApiEndpointSecurity.loopbackHttp;
+    }
+    if ((bytes[0] & 0xfe) == 0xfc) return ApiEndpointSecurity.lanHttp;
+  }
+  return ApiEndpointSecurity.blockedHttp;
+}
+
 class ApiProviderConfig {
   const ApiProviderConfig({
     required this.id,
@@ -81,7 +125,7 @@ class ApiProviderConfig {
   /// Max logical turns of uncompressed history to carry (`0` = unlimited).
   final int contextMessageLimit;
 
-  /// Estimated total input token budget (`0` = unlimited).
+  /// Estimated total window, including reserved output (`0` = unlimited).
   final int contextTokenLimit;
   final DateTime? createdAt;
 
@@ -129,21 +173,37 @@ class ApiProviderConfig {
     return v.clamp(0, 500);
   }
 
-  static int _clampContextTokenLimit(dynamic raw) {
-    final v = (raw is num) ? raw.toInt() : defaultContextTokenLimit;
+  static int normalizeContextTokenLimit(Object? raw) {
+    final v = raw is num && raw.isFinite ? raw.toInt() : defaultContextTokenLimit;
     return v.clamp(0, 2000000);
   }
 
-  /// Returns `true` when [normalizedBaseUrl] uses `http` or `https` with a
-  /// non-empty host.
-  bool get hasValidBaseUrl {
-    final norm = normalizedBaseUrl;
-    if (norm.isEmpty) return false;
-    final uri = Uri.tryParse(norm);
-    if (uri == null || uri.host.isEmpty) return false;
-    final scheme = uri.scheme.toLowerCase();
-    return scheme == 'https' || scheme == 'http';
+  /// Keep the configured output maximum for an unlimited window. Otherwise
+  /// reserve up to one third, without imposing an impossible fixed minimum.
+  static int outputTokenBudget(int window, int? configuredMax) {
+    final requested = (configuredMax ?? 2048).clamp(1, 131072);
+    if (window <= 0) return requested;
+    final maxReserve = window < 3 ? 1 : window ~/ 3;
+    return requested.clamp(1, maxReserve);
   }
+
+  ApiEndpointSecurity get endpointSecurity {
+    final raw = Uri.tryParse(baseUrl.trim());
+    // A pasted Gemini stream URL may include its standard SSE flag; the
+    // normalizer strips that action and flag before building any requests.
+    final isGeminiSseUrl = raw != null &&
+        protocol == ApiProtocol.gemini &&
+        raw.query == 'alt=sse' &&
+        !raw.hasFragment &&
+        _geminiActionSuffixPattern.hasMatch(baseUrl.trim());
+    if (!isGeminiSseUrl &&
+        classifyApiEndpoint(raw) == ApiEndpointSecurity.invalid) {
+      return ApiEndpointSecurity.invalid;
+    }
+    return classifyApiEndpoint(Uri.tryParse(normalizedBaseUrl));
+  }
+
+  bool get hasValidBaseUrl => endpointSecurity != ApiEndpointSecurity.invalid;
 
   /// Normalizes user-entered Base URLs according to [protocol] so bare hosts,
   /// versioned prefixes, and pasted full endpoint URLs all resolve cleanly.
@@ -238,7 +298,7 @@ class ApiProviderConfig {
       'temperature': temperature,
       'max_tokens': maxTokens,
       'context_message_limit': contextMessageLimit,
-      'context_token_limit': contextTokenLimit,
+      'context_token_limit': normalizeContextTokenLimit(contextTokenLimit),
       'created_at': (createdAt ?? DateTime.now()).millisecondsSinceEpoch,
     };
   }
@@ -265,7 +325,7 @@ class ApiProviderConfig {
       contextMessageLimit: _clampContextMessageLimit(
         map['context_message_limit'],
       ),
-      contextTokenLimit: _clampContextTokenLimit(map['context_token_limit']),
+      contextTokenLimit: normalizeContextTokenLimit(map['context_token_limit']),
       createdAt: map['created_at'] is num
           ? DateTime.fromMillisecondsSinceEpoch(
               (map['created_at'] as num).toInt(),
@@ -285,7 +345,7 @@ class ApiProviderConfig {
       'temperature': temperature,
       'maxTokens': maxTokens,
       'contextMessageLimit': contextMessageLimit,
-      'contextTokenLimit': contextTokenLimit,
+      'contextTokenLimit': normalizeContextTokenLimit(contextTokenLimit),
       'createdAt': (createdAt ?? DateTime.now()).toIso8601String(),
     };
   }
@@ -307,7 +367,7 @@ class ApiProviderConfig {
       contextMessageLimit: _clampContextMessageLimit(
         json['contextMessageLimit'],
       ),
-      contextTokenLimit: _clampContextTokenLimit(json['contextTokenLimit']),
+      contextTokenLimit: normalizeContextTokenLimit(json['contextTokenLimit']),
       createdAt: json['createdAt'] is String
           ? DateTime.tryParse(json['createdAt'] as String)
           : null,

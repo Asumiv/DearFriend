@@ -290,11 +290,11 @@ class _HomeScreenState extends State<HomeScreen> {
         final warm = ctx.warm;
         final t = ctx.l10n;
         final ratio = usage.tokenLimit > 0
-            ? (usage.estimatedTokens / usage.tokenLimit).clamp(0.0, 1.0)
+            ? usage.usageRatio.clamp(0.0, 1.0)
             : 0.0;
         final isWarn = usage.isHighUsage;
         final tokenText = usage.tokenLimit > 0
-            ? '${TokenEstimator.formatCompact(usage.estimatedTokens)} / ${TokenEstimator.formatCompact(usage.tokenLimit)} tokens'
+            ? '${TokenEstimator.formatCompact(usage.estimatedTokens)} / ${TokenEstimator.formatCompact(usage.inputBudget)} tokens'
             : '${TokenEstimator.formatCompact(usage.estimatedTokens)} tokens (${t.contextUnlimited})';
 
         return Column(
@@ -1053,7 +1053,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   label: state.isCompressingContext
                       ? l10n.compressingContext
                       : (contextUsage.tokenLimit > 0
-                          ? '${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}/${TokenEstimator.formatCompact(contextUsage.tokenLimit)}'
+                          ? '${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}/${TokenEstimator.formatCompact(contextUsage.inputBudget)}'
                           : TokenEstimator.formatCompact(
                               contextUsage.estimatedTokens,
                             )),

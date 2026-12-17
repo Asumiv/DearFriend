@@ -739,6 +739,40 @@ class AppL10n {
           ),
       };
   String get modelIdRequired => _pick('请输入模型名称', '請輸入模型名稱', 'Enter a model ID');
+  String contextBudgetExceeded(int required, int available) => _pick(
+        '本次消息未发送：必要上下文估计需 $required 个 token，可用 $available 个。请在 API 设置中调高上下文预算后重试。',
+        '這次訊息未傳送：必要上下文估計需 $required 個 token，可用 $available 個。請在 API 設定中調高上下文預算後重試。',
+        'Message not sent: required context needs about $required tokens, but only $available are available. Increase the context budget in API settings and retry.',
+      );
+
+  String apiEndpointError(ApiEndpointSecurity security) => switch (security) {
+        ApiEndpointSecurity.lanHttp => _pick(
+            '此局域网 HTTP 接口尚未确认。请在 API 设置中确认风险后重试。',
+            '此區域網路 HTTP 端點尚未確認。請在 API 設定中確認風險後重試。',
+            'This LAN HTTP endpoint needs confirmation in API settings.',
+          ),
+        ApiEndpointSecurity.blockedHttp => _pick(
+            '只允许本机和受信任的局域网 IP 使用 HTTP。请改用 HTTPS。',
+            '僅允許本機和受信任的區域網路 IP 使用 HTTP。請改用 HTTPS。',
+            'HTTP is limited to loopback and trusted LAN IPs. Use HTTPS.',
+          ),
+        _ => _pick(
+            '请输入有效的 API Base URL，优先使用 HTTPS。',
+            '請輸入有效的 API Base URL，優先使用 HTTPS。',
+            'Enter a valid API Base URL, preferably HTTPS.',
+          ),
+      };
+
+  String get lanHttpTitle => _pick('确认使用局域网 HTTP', '確認使用區域網路 HTTP', 'Allow LAN HTTP?');
+
+  String lanHttpWarning(String endpoint) => _pick(
+        '向 $endpoint 发送的 API Key 和聊天内容不会加密。只在你信任的网络上使用。确认仅在此设备生效，且仅适用于此接口。',
+        '傳送到 $endpoint 的 API Key 和聊天內容不會加密。請只在你信任的網路上使用。確認只在此裝置生效，且僅適用於此端點。',
+        'API keys and chat content sent to $endpoint will not be encrypted. Continue only on a network you trust. Approval applies to this endpoint on this device.',
+      );
+
+  String get allowLanHttp => _pick('允许此接口', '允許此端點', 'Allow this endpoint');
+
   String get fetchModels => _pick('拉取模型', '拉取模型', 'Fetch');
   String fetchedModelsToast(int count) =>
       _pick('已获取 $count 个可用模型', '已取得 $count 個可用模型', 'Fetched $count available models');
@@ -751,9 +785,9 @@ class AppL10n {
   String get contextTokenLimitLabel =>
       _pick('上下文 Token 预算', '上下文 Token 預算', 'Context token budget');
   String get contextTokenLimitHint => _pick(
-        '按估算 Token 兜底防爆窗，配合滑动压缩可承载超长对话',
-        '依估算 Token 兜底防爆窗，搭配滑動壓縮可承載超長對話',
-        'Estimated input token cap to prevent overflow alongside rolling compression',
+        '按估算限制输入和输出总量；设为不限则不裁剪 Token',
+        '依估算限制輸入和輸出總量；設為不限則不裁減 Token',
+        'Estimated total window for prompt and reply; Unlimited disables token trimming',
       );
   String get autoCompressTitle =>
       _pick('自动滑动压缩上下文', '自動滑動壓縮上下文', 'Auto-compress older context');

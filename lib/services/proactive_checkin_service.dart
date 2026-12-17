@@ -123,18 +123,6 @@ class ProactiveCheckinService {
     DateTime? now,
   }) {
     final current = now ?? DateTime.now();
-    final baseMessages = PromptBuilder.buildRequestMessages(
-      persona: persona,
-      memories: memories,
-      history: history,
-      contextLimit: contextLimit > 0 ? contextLimit.clamp(4, 20) : 16,
-      contextSummaries: contextSummaries,
-      contextTokenLimit: contextTokenLimit,
-      maxOutputTokens: maxOutputTokens,
-      now: current,
-      maxVisionImages: 0,
-    );
-
     DateTime? lastValidAt;
     for (var i = history.length - 1; i >= 0; i--) {
       final m = history[i];
@@ -166,9 +154,17 @@ class ProactiveCheckinService {
       '要求：保持你一贯的口吻和人设，像真朋友随手发的一两句短消息（总共不超过 80 字，若开启拟人分段最多用 `${PromptBuilder.splitDelimiter}` 拆成 2 条短气泡），不要说“我是定时提醒”或“根据记忆库”。）',
     );
 
-    return <Map<String, dynamic>>[
-      ...baseMessages,
-      {'role': 'user', 'content': cue.toString().trim()},
-    ];
+    return PromptBuilder.buildRequestMessages(
+      persona: persona,
+      memories: memories,
+      history: history,
+      contextLimit: contextLimit > 0 ? contextLimit.clamp(4, 20) : 16,
+      contextSummaries: contextSummaries,
+      contextTokenLimit: contextTokenLimit,
+      maxOutputTokens: maxOutputTokens,
+      now: current,
+      maxVisionImages: 0,
+      trailingMessage: {'role': 'user', 'content': cue.toString().trim()},
+    );
   }
 }

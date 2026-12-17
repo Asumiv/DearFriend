@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/models/api_provider.dart';
 
@@ -14,6 +15,13 @@ class OpenAiApiException implements Exception {
   @override
   String toString() =>
       statusCode != null ? '[$statusCode] $message' : message;
+}
+
+class ApiEndpointPolicyException extends OpenAiApiException {
+  const ApiEndpointPolicyException(this.security)
+      : super('API endpoint is invalid, blocked, or requires confirmation.');
+
+  final ApiEndpointSecurity security;
 }
 
 class ConnectionTestResult {
@@ -92,12 +100,14 @@ class OpenAiChatService {
     int? maxTokens,
     Future<void>? abortTrigger,
   }) async* {
-    _validateProvider(provider);
+    await _validateEndpoint(provider);
+    _validateModel(provider);
 
     final uri = Uri.parse(provider.streamChatUrl);
     final http.Request request = abortTrigger != null
         ? http.AbortableRequest('POST', uri, abortTrigger: abortTrigger)
         : http.Request('POST', uri);
+    request.followRedirects = false;
     request.headers.addAll(_headers(provider, stream: true));
     request.body = jsonEncode(
       _buildRequestBody(
@@ -275,7 +285,8 @@ class OpenAiChatService {
     int? maxTokens,
     Future<void>? abortTrigger,
   }) async {
-    _validateProvider(provider);
+    await _validateEndpoint(provider);
+    _validateModel(provider);
 
     final uri = Uri.parse(provider.chatCompletionsUrl);
     final bodyJson = jsonEncode(
@@ -289,28 +300,18 @@ class OpenAiChatService {
     );
     http.Response response;
     try {
-      if (abortTrigger != null) {
-        final request = http.AbortableRequest(
-          'POST',
-          uri,
-          abortTrigger: abortTrigger,
-        )
-          ..headers.addAll(_headers(provider))
-          ..body = bodyJson;
-        final streamed = await _client
-            .send(request)
-            .timeout(const Duration(seconds: 75));
-        response = await http.Response.fromStream(streamed)
-            .timeout(const Duration(seconds: 75));
-      } else {
-        response = await _client
-            .post(
-              uri,
-              headers: _headers(provider),
-              body: bodyJson,
-            )
-            .timeout(const Duration(seconds: 75));
-      }
+      final request = abortTrigger == null
+          ? http.Request('POST', uri)
+          : http.AbortableRequest('POST', uri, abortTrigger: abortTrigger);
+      request
+        ..followRedirects = false
+        ..headers.addAll(_headers(provider))
+        ..body = bodyJson;
+      final streamed = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 75));
+      response = await http.Response.fromStream(streamed)
+          .timeout(const Duration(seconds: 75));
     } on http.RequestAbortedException {
       throw const OpenAiApiException('请求已取消');
     } on TimeoutException {
@@ -347,15 +348,16 @@ class OpenAiChatService {
 
   /// Fetches available model IDs from the protocol's models listing endpoint.
   Future<List<String>> fetchModels(ApiProviderConfig provider) async {
-    if (provider.normalizedBaseUrl.isEmpty) {
-      throw const OpenAiApiException('请先填写有效的 API Base URL');
-    }
+    await _validateEndpoint(provider);
 
     final uri = Uri.parse(provider.modelsUrl);
     http.Response response;
     try {
-      response = await _client
-          .get(uri, headers: _headers(provider))
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers.addAll(_headers(provider));
+      final streamed = await _client.send(request).timeout(const Duration(seconds: 20));
+      response = await http.Response.fromStream(streamed)
           .timeout(const Duration(seconds: 20));
     } on TimeoutException {
       throw const OpenAiApiException('拉取模型列表超时');
@@ -452,13 +454,43 @@ class OpenAiChatService {
     }
   }
 
-  void _validateProvider(ApiProviderConfig provider) {
-    if (provider.normalizedBaseUrl.isEmpty) {
-      throw const OpenAiApiException('API Base URL 不能为空');
+  static String _consentKey(String id) => 'api.lanHttpConsent.$id';
+
+  /// Local-only consent, scoped to this provider and its exact normalized URL.
+  /// It is never read from imported provider configurations.
+  Future<bool> hasLanHttpConsent(ApiProviderConfig provider) async {
+    if (provider.endpointSecurity != ApiEndpointSecurity.lanHttp) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_consentKey(provider.id)) == provider.normalizedBaseUrl;
+  }
+
+  Future<bool> confirmLanHttp(ApiProviderConfig provider) async {
+    if (provider.endpointSecurity != ApiEndpointSecurity.lanHttp) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.setString(_consentKey(provider.id), provider.normalizedBaseUrl);
+  }
+
+  Future<void> clearLanHttpConsent(String providerId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_consentKey(providerId));
+  }
+
+  Future<void> _validateEndpoint(ApiProviderConfig provider) async {
+    final security = provider.endpointSecurity;
+    switch (security) {
+      case ApiEndpointSecurity.https:
+      case ApiEndpointSecurity.loopbackHttp:
+        return;
+      case ApiEndpointSecurity.lanHttp:
+        if (await hasLanHttpConsent(provider)) return;
+      case ApiEndpointSecurity.blockedHttp:
+      case ApiEndpointSecurity.invalid:
+        break;
     }
-    if (!provider.hasValidBaseUrl) {
-      throw const OpenAiApiException('API Base URL 格式无效（仅支持 http:// 或 https://）');
-    }
+    throw ApiEndpointPolicyException(security);
+  }
+
+  void _validateModel(ApiProviderConfig provider) {
     if (provider.normalizedModelId.isEmpty) {
       throw const OpenAiApiException('请填写或选择一个模型名称');
     }
@@ -472,10 +504,11 @@ class OpenAiChatService {
     required bool stream,
   }) {
     final effectiveTemp = temperature ?? provider.temperature;
-    final effectiveMaxTokens = (maxTokens ?? provider.maxTokens).clamp(
-      1,
-      1 << 20,
-    );
+    final effectiveMaxTokens = maxTokens?.clamp(1, 1 << 20) ??
+        ApiProviderConfig.outputTokenBudget(
+          ApiProviderConfig.normalizeContextTokenLimit(provider.contextTokenLimit),
+          provider.maxTokens,
+        );
 
     switch (provider.protocol) {
       case ApiProtocol.openAi:

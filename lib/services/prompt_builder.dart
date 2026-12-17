@@ -1,10 +1,23 @@
 import 'package:intl/intl.dart';
 
+import '../data/models/api_provider.dart';
 import '../data/models/chat_message.dart';
 import '../data/models/context_summary_chunk.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import 'token_estimator.dart';
+
+class ContextBudgetExceeded implements Exception {
+  const ContextBudgetExceeded(this.requiredTokens, this.inputBudget);
+
+  final int requiredTokens;
+  final int inputBudget;
+
+  @override
+  String toString() =>
+      'Required context ($requiredTokens tokens) exceeds the input budget '
+      '($inputBudget tokens). Increase the context budget in API settings.';
+}
 
 /// A logical conversation turn formed by merging consecutive bubbles from the
 /// same speaker. Keeps source message references so compression watermarks
@@ -70,6 +83,7 @@ class ContextUsageSnapshot {
   const ContextUsageSnapshot({
     required this.estimatedTokens,
     required this.tokenLimit,
+    int? inputBudget,
     required this.rawTurnCount,
     required this.includedTurnCount,
     required this.droppedTurnCount,
@@ -77,12 +91,13 @@ class ContextUsageSnapshot {
     required this.summaryTokens,
     required this.totalValidMessages,
     required this.compressedMessageCount,
-  });
+  }) : inputBudget = inputBudget ?? tokenLimit;
 
   final int estimatedTokens;
 
-  /// Effective input token budget (`0` = unlimited).
+  /// Total configured window (`0` = unlimited).
   final int tokenLimit;
+  final int inputBudget;
 
   /// Total uncompressed logical turns after the compression watermark.
   final int rawTurnCount;
@@ -99,7 +114,9 @@ class ContextUsageSnapshot {
   final int compressedMessageCount;
 
   double get usageRatio =>
-      tokenLimit > 0 ? (estimatedTokens / tokenLimit).clamp(0.0, 2.0) : 0.0;
+      tokenLimit == 0 ? 0.0 : (inputBudget == 0
+          ? 2.0
+          : (estimatedTokens / inputBudget).clamp(0.0, 2.0));
 
   bool get isHighUsage =>
       (tokenLimit > 0 && usageRatio >= 0.75) || droppedTurnCount > 0;
@@ -279,6 +296,7 @@ class PromptBuilder {
     DateTime? now,
     String? Function(String storedPath)? imageDataUrlResolver,
     int maxVisionImages = defaultMaxVisionImages,
+    Map<String, dynamic>? trailingMessage,
   }) {
     final plan = _planPayload(
       persona: persona,
@@ -291,8 +309,10 @@ class PromptBuilder {
       now: now,
       includeImages: imageDataUrlResolver != null,
       maxVisionImages: maxVisionImages,
+      trailingMessage: trailingMessage,
     );
 
+    plan.checkBudget();
     final turnPayloads = <Map<String, dynamic>>[
       for (var i = 0; i < plan.keptTurns.length; i++)
         plan.keptTurns[i].toApiMessage(
@@ -310,6 +330,7 @@ class PromptBuilder {
     return <Map<String, dynamic>>[
       plan.systemMessage,
       ...turnPayloads,
+      ?trailingMessage,
     ];
   }
 
@@ -342,6 +363,7 @@ class PromptBuilder {
       maxVisionImages: maxVisionImages,
     );
 
+    plan.checkBudget();
     final turnPayloads = <Map<String, dynamic>>[];
     for (var i = 0; i < plan.keptTurns.length; i++) {
       final urls = <String>[];
@@ -398,7 +420,8 @@ class PromptBuilder {
 
     return ContextUsageSnapshot(
       estimatedTokens: plan.estimatedTokens,
-      tokenLimit: contextTokenLimit ?? 0,
+      tokenLimit: plan.window,
+      inputBudget: plan.inputBudget,
       rawTurnCount: plan.allRawTurnsCount,
       includedTurnCount: plan.keptTurns.length,
       droppedTurnCount:
@@ -422,6 +445,7 @@ class PromptBuilder {
     DateTime? now,
     required bool includeImages,
     int maxVisionImages = defaultMaxVisionImages,
+    Map<String, dynamic>? trailingMessage,
   }) {
     final systemMessage = <String, dynamic>{
       'role': 'system',
@@ -487,19 +511,30 @@ class PromptBuilder {
         ),
     ];
 
-    var totalTokens = systemTokens;
+    var totalTokens = systemTokens + (trailingMessage == null
+        ? 0
+        : TokenEstimator.estimateMessage(trailingMessage));
     for (final t in turnTokens) {
       totalTokens += t;
     }
 
-    // Enforce estimated token budget while always preserving at least the most
-    // recent 2 turns (so the active user message is never dropped).
-    if (contextTokenLimit != null && contextTokenLimit > 0 && sliced.length > 2) {
-      final reserve = (maxOutputTokens ?? 2048).clamp(512, contextTokenLimit ~/ 3);
-      final inputBudget = (contextTokenLimit - reserve).clamp(1024, contextTokenLimit);
-
+    final window = contextTokenLimit == null
+        ? 0
+        : ApiProviderConfig.normalizeContextTokenLimit(contextTokenLimit);
+    final inputBudget = window == 0
+        ? 0
+        : window - ApiProviderConfig.outputTokenBudget(window, maxOutputTokens);
+    if (window > 0) {
+      // Trim oldest history first, never the latest user turn or the system
+      // prompt. A zero input budget from a one-token window is not unlimited.
+      final latestUser = sliced.lastIndexWhere((turn) => turn.role == 'user');
+      final mandatoryStart = trailingMessage != null
+          ? sliced.length
+          : latestUser >= 0
+              ? latestUser
+              : (sliced.isEmpty ? 0 : sliced.length - 1);
       var dropCount = 0;
-      while (totalTokens > inputBudget && sliced.length - dropCount > 2) {
+      while (totalTokens > inputBudget && dropCount < mandatoryStart) {
         totalTokens -= turnTokens[dropCount];
         dropCount++;
       }
@@ -517,6 +552,8 @@ class PromptBuilder {
       allRawTurnsCount: mergedTurns.length,
       totalValidMessages: totalValidMessages,
       estimatedTokens: totalTokens,
+      inputBudget: inputBudget,
+      window: window,
     );
   }
 }
@@ -530,6 +567,8 @@ class _PlannedPayload {
     required this.allRawTurnsCount,
     required this.totalValidMessages,
     required this.estimatedTokens,
+    required this.inputBudget,
+    required this.window,
   });
 
   final Map<String, dynamic> systemMessage;
@@ -539,4 +578,12 @@ class _PlannedPayload {
   final int allRawTurnsCount;
   final int totalValidMessages;
   final int estimatedTokens;
+  final int inputBudget;
+  final int window;
+
+  void checkBudget() {
+    if (window > 0 && estimatedTokens > inputBudget) {
+      throw ContextBudgetExceeded(estimatedTokens, inputBudget);
+    }
+  }
 }

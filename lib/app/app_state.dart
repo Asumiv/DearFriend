@@ -880,6 +880,9 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   Future<void> saveProvider(ApiProviderConfig provider) async {
     await _store.upsertProvider(provider);
+    if (provider.endpointSecurity != ApiEndpointSecurity.lanHttp) {
+      await _chatService.clearLanHttpConsent(provider.id);
+    }
     _providers = await _store.getProviders();
     if (_defaultProviderId == null || _providers.length == 1) {
       await setDefaultProvider(provider.id);
@@ -897,6 +900,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> deleteProvider(String id) async {
     await _store.deleteProvider(id);
+    await _chatService.clearLanHttpConsent(id);
     _providers = await _store.getProviders();
     if (_defaultProviderId == id) {
       _defaultProviderId = _providers.isNotEmpty ? _providers.first.id : null;
@@ -915,6 +919,12 @@ class AppState extends ChangeNotifier {
     _personas = await _store.getPersonas();
     _safeNotifyListeners();
   }
+
+  Future<bool> hasLanHttpConsent(ApiProviderConfig provider) =>
+      _chatService.hasLanHttpConsent(provider);
+
+  Future<bool> confirmLanHttp(ApiProviderConfig provider) =>
+      _chatService.confirmLanHttp(provider);
 
   Future<List<String>> fetchModels(ApiProviderConfig provider) {
     return _chatService.fetchModels(provider);
@@ -1410,9 +1420,8 @@ class AppState extends ChangeNotifier {
       );
     }
 
-    final latestPersona = await _store.getPersona(persona.id) ?? persona;
-    var payload = await buildFreshPayload();
-    if (token != _generationToken || _disposed) return;
+    late final Persona latestPersona;
+    var payload = <Map<String, dynamic>>[];
 
     Future<void> executeRequest(
       List<Map<String, dynamic>> requestPayload,
@@ -1523,6 +1532,9 @@ class AppState extends ChangeNotifier {
     }
 
     try {
+      latestPersona = await _store.getPersona(persona.id) ?? persona;
+      payload = await buildFreshPayload();
+      if (token != _generationToken || _disposed) return;
       try {
         await executeRequest(payload);
       } catch (e) {
@@ -1554,10 +1566,15 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       if (token != _generationToken || _disposed) return;
       final l10n = AppL10n.of(_language);
-      final errorContent = _payloadHasImagePart(payload) &&
-              ChatImageStore.isVisionUnsupportedError(e)
-          ? '${l10n.visionModelUnsupportedHint}\n\n${l10n.replyFailedPrefix(e)}'
-          : l10n.replyFailedPrefix(e);
+      final errorContent = switch (e) {
+        ContextBudgetExceeded() =>
+          l10n.contextBudgetExceeded(e.requiredTokens, e.inputBudget),
+        ApiEndpointPolicyException() => l10n.apiEndpointError(e.security),
+        _ when _payloadHasImagePart(payload) &&
+            ChatImageStore.isVisionUnsupportedError(e) =>
+          '${l10n.visionModelUnsupportedHint}\n\n${l10n.replyFailedPrefix(e)}',
+        _ => l10n.replyFailedPrefix(e),
+      };
       final errorBubble = ChatMessage(
         id: _uuid.v4(),
         personaId: persona.id,
@@ -1660,7 +1677,10 @@ class AppState extends ChangeNotifier {
     try {
       final startEpoch = _conversationEpochFor(personaId);
       final existingMemories = await _store.getMemories(personaId);
-      final recentMessages = await _store.getMessages(personaId);
+      final recentMessages = await _store.getRecentMessageTurns(
+        personaId,
+        turnLimit: MemoryExtractor.recentTurnLimit,
+      );
       final capturedTurns = persona.turnsSinceMemoryExtract;
 
       final result = await _memoryExtractor.extract(
@@ -2424,7 +2444,9 @@ class AppState extends ChangeNotifier {
         id: _uuid.v4(),
         personaId: persona.id,
         role: MessageRole.assistant,
-        content: AppL10n.of(_language).replyFailedPrefix(safeErr),
+        content: e is ContextBudgetExceeded
+            ? AppL10n.of(_language).contextBudgetExceeded(e.requiredTokens, e.inputBudget)
+            : AppL10n.of(_language).replyFailedPrefix(safeErr),
         createdAt: DateTime.now(),
         groupId: groupId,
         isError: true,
@@ -2636,7 +2658,10 @@ class AppState extends ChangeNotifier {
       final rawReply = await _chatService.completeChat(
         provider: provider,
         messages: payload,
-        maxTokens: math.min(provider.maxTokens, 512),
+        maxTokens: ApiProviderConfig.outputTokenBudget(
+          ApiProviderConfig.normalizeContextTokenLimit(provider.contextTokenLimit),
+          math.min(provider.maxTokens, 512),
+        ),
       );
       if (_disposed) return const ProactiveCheckinOutcome(sent: false);
 

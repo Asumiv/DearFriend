@@ -36,6 +36,107 @@ void main() {
   });
 
   group('PromptBuilder three-tier assembly & token budgeting', () {
+    for (final limit in [0, 1, 512, 1024, 1535, 1536, 2048]) {
+      for (final turnCount in [2, 4]) {
+        test('budget $limit with $turnCount logical turns', () async {
+          final now = DateTime(2026, 12, 17, 12);
+          final persona = Persona(
+            id: 'budget',
+            name: 'Friend',
+            tagline: '',
+            systemPrompt: 'Be kind.',
+            greeting: '',
+            humanizedPacing: false,
+            createdAt: now,
+            updatedAt: now,
+          );
+          final history = [
+            for (var i = 0; i < turnCount; i++)
+              ChatMessage(
+                id: 'budget-$i',
+                personaId: persona.id,
+                role: i.isEven ? MessageRole.assistant : MessageRole.user,
+                content: i == turnCount - 1 ? 'current question' : 'old ' * 2000,
+                createdAt: now.add(Duration(seconds: i)),
+              ),
+          ];
+          final config = ApiProviderConfig.fromJson({
+            'id': 'provider',
+            'contextTokenLimit': limit,
+          });
+          expect(config.contextTokenLimit, limit);
+          expect(config.toDbMap()['context_token_limit'], limit);
+
+          final usage = PromptBuilder.inspectContextUsage(
+            persona: persona,
+            memories: const [],
+            history: history,
+            contextLimit: 0,
+            contextTokenLimit: config.contextTokenLimit,
+            now: now,
+          );
+          expect(usage.tokenLimit, limit);
+          final result = PromptBuilder.buildRequestMessagesAsync(
+            persona: persona,
+            memories: const [],
+            history: history,
+            contextLimit: 0,
+            contextTokenLimit: config.contextTokenLimit,
+            now: now,
+          );
+          if (limit == 1) {
+            expect(usage.inputBudget, 0);
+            await expectLater(result, throwsA(isA<ContextBudgetExceeded>()));
+          } else {
+            final payload = await result;
+            expect(payload.last['content'], 'current question');
+            expect(TokenEstimator.estimateMessages(payload), usage.estimatedTokens);
+            if (limit == 0) {
+              expect(payload, hasLength(turnCount + 1));
+            } else {
+              expect(usage.estimatedTokens, lessThanOrEqualTo(usage.inputBudget));
+              expect(payload.length, lessThan(turnCount + 1));
+            }
+          }
+        });
+      }
+    }
+
+    test('a budget failure keeps the current message and clears generation', () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = DatabaseHelper(customPath: inMemoryDatabasePath);
+      addTearDown(db.close);
+      final store = LocalStore(db, secretStore: InMemorySecretStore());
+      var requests = 0;
+      final state = AppState(
+        store: store,
+        chatService: OpenAiChatService(client: MockClient((_) async {
+          requests++;
+          return http.Response('{}', 200);
+        })),
+      );
+      addTearDown(state.dispose);
+      await state.initialize();
+      await state.setMessageDebounceSettings(enabled: false, delayMs: 0);
+      await state.saveProvider(const ApiProviderConfig(
+        id: 'tiny',
+        name: 'Tiny',
+        baseUrl: 'https://example.com/v1',
+        apiKey: '',
+        model: 'example',
+        contextTokenLimit: 512,
+      ));
+
+      final oversized = 'message ' * 1500;
+      await state.sendMessage('${oversized}end');
+      final messages = await store.getMessages(state.activePersona!.id);
+      expect(requests, 0);
+      expect(state.isGenerating, isFalse);
+      expect(messages.last.isError, isTrue);
+      expect(messages.last.content, contains('342'));
+      expect(messages[messages.length - 2].content, '${oversized}end');
+    });
+
     test('skips messages before watermark, injects summary chunks, and falls back to timestamp when watermark message is deleted', () {
       final base = DateTime(2026, 12, 13, 18, 0);
       final persona = Persona(
