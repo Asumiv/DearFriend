@@ -21,6 +21,7 @@ import 'secret_store.dart';
 import 'chat_draft_store.dart';
 
 part 'care_store.dart';
+part 'message_history_store.dart';
 
 enum ImportMode {
   merge,
@@ -43,7 +44,7 @@ class ImportResult {
   final int contextSummariesCount;
 }
 
-class LocalStore {
+class LocalStore with _MessageHistoryQueries {
   LocalStore(this._dbHelper, {SecretStore? secretStore})
       : _secretStore = secretStore ?? SecureSecretStore();
 
@@ -100,6 +101,7 @@ class LocalStore {
   static String _imChannelSecretKey(String channelId) =>
       'dearfriend_im_secret_$channelId';
 
+  @override
   Future<Database> get _db => _dbHelper.database;
 
   Persona _buildDefaultDaFeiYu(DateTime now) {
@@ -543,16 +545,10 @@ class LocalStore {
     )).toList();
   }
 
-  Future<List<ChatMessage>> getMessages(String personaId) async {
-    final db = await _db;
-    final rows = await db.query(
-      'messages',
-      where: 'persona_id = ?',
-      whereArgs: [personaId],
-      orderBy: 'created_at ASC, rowid ASC',
-    );
-    return rows.map(ChatMessage.fromDbMap).toList();
-  }
+  /// The default view is intentionally bounded. Full export/branch reads use
+  /// explicitly named methods, never this convenience method.
+  Future<List<ChatMessage>> getMessages(String personaId) =>
+      getMessagePage(personaId);
 
   /// Reads newest-first in bounded pages, returning complete logical turns in
   /// the same chronological order as [getMessages]. Invalid bubbles don't
@@ -570,19 +566,11 @@ class LocalStore {
       final newestFirst = <ChatMessage>[];
       MessageRole? previousRole;
       var turns = 0;
-      int? beforeTime;
-      int? beforeRowId;
+      _HistoryKey? cursor;
       while (true) {
-        final rows = await txn.query(
-          'messages',
-          columns: ['rowid AS page_rowid', '*'],
-          where: beforeTime == null
-              ? 'persona_id = ?'
-              : 'persona_id = ? AND (created_at, rowid) < (?, ?)',
-          whereArgs: [personaId, if (beforeTime != null) ...[beforeTime, beforeRowId]],
-          orderBy: 'created_at DESC, rowid DESC',
-          limit: pageSize,
-        );
+        final rows = await _page(txn, personaId, limit: pageSize,
+            asc: false, start: cursor,
+            filter: forModel ? DatabaseHelper.modelEligibleSql : '1');
         for (final row in rows) {
           final message = ChatMessage.fromDbMap(row);
           if (forModel ? !message.isModelContextAllowed : !message.isValidHistoryMessage) continue;
@@ -594,8 +582,7 @@ class LocalStore {
           newestFirst.add(message);
         }
         if (rows.length < pageSize) return newestFirst.reversed.toList();
-        beforeTime = rows.last['created_at'] as int;
-        beforeRowId = rows.last['page_rowid'] as int;
+        cursor = _key(rows.last);
       }
     });
   }
@@ -673,9 +660,13 @@ class LocalStore {
   Future<DateTime?> inferredModelContextBarrier(String personaId) async {
     final db = await _db;
     final rows = await db.rawQuery(
-      'SELECT MAX(updated_at) AS latest FROM messages WHERE persona_id = ? '
-      'AND context_excluded = 1 AND alternative_to_id IS NULL '
-      'AND COALESCE(source, ?) != ?', [personaId, '', ChatMessage.localCareSource]);
+      "SELECT CASE WHEN updated_at > 0 THEN updated_at ELSE created_at END AS latest "
+      "FROM messages WHERE persona_id = ? AND context_excluded = 1 "
+      "AND alternative_to_id IS NULL AND COALESCE(TRIM(source), '') != 'local_care' "
+      "ORDER BY CASE WHEN updated_at > 0 THEN updated_at ELSE created_at END DESC LIMIT 1",
+      [personaId],
+    );
+    if (rows.isEmpty) return null;
     final ms = rows.single['latest'] as int?;
     return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
   }

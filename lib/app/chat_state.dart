@@ -34,6 +34,7 @@ extension _ChatActions on AppState {
           persona.id, _roster.activeId, navigationAtDispatch,
         ));
     final storedImagePaths = <String>[];
+    ChatMessage? replyTarget;
     late final ChatMessage userMsg;
     try {
       if (images.isNotEmpty) {
@@ -64,7 +65,7 @@ extension _ChatActions on AppState {
         await _imageStore.deleteImages(storedImagePaths);
         return;
       }
-      final replyTarget = replyToMessageId == null ? null
+      replyTarget = replyToMessageId == null ? null
           : await _store.getChatMessage(persona.id, replyToMessageId);
       if (leftDraft()) {
         await _imageStore.deleteImages(storedImagePaths);
@@ -106,6 +107,7 @@ extension _ChatActions on AppState {
       }
     }
     if (_roster.activeId == persona.id) {
+      _paging.rememberQuote(replyTarget);
       _messages = [..._messages, userMsg];
     }
 
@@ -183,11 +185,10 @@ extension _ChatActions on AppState {
       if (_roster.activeId != personaId) return;
       final freshPersona = await _store.getPersona(personaId);
       if (_disposed || freshPersona == null) return;
-      final freshMessages = await _store.getMessages(personaId);
-      final valid = freshMessages
-          .where((m) => !m.isError && m.hasRenderableBody)
-          .toList();
-      if (valid.isEmpty || valid.last.role != MessageRole.user) return;
+      if ((await _store.getLatestRenderableMessage(personaId))?.role != MessageRole.user ||
+          _roster.activeId != personaId) {
+        return;
+      }
       await _generateAssistantReply(freshPersona);
     } finally {
       if (completer != null && !completer.isCompleted) {
@@ -232,9 +233,8 @@ extension _ChatActions on AppState {
       // Clear only the failed placeholder. Retry neither appends a new user
       // turn nor uses the historical-alternative workflow.
       await _store.deleteMessage(errorId);
-      final fresh = await _store.getMessages(personaId);
+      await _reloadChatWindows(personaId);
       if (_roster.activeId != personaId) return;
-      _messages = fresh;
       _safeNotifyListeners();
       if (_messages.lastOrNull?.id == lastUser.id && lastUser.isModelContextAllowed) {
         await _generateAssistantReply(persona);
@@ -255,11 +255,10 @@ extension _ChatActions on AppState {
       deleteSelectedMessages(message.personaId, {message.id});
 
   Future<void> _refreshManagedChat(String personaId) async {
-    final messages = await _store.getMessages(personaId);
+    await _reloadChatWindows(personaId);
     final personas = await _store.getPersonas();
     if (_disposed) return;
     _roster.entries = personas;
-    if (_roster.activeId == personaId) _messages = messages;
     _safeNotifyListeners();
     if (cloudSyncSchedulerEnabled) _cloudSync.scheduleAutoSyncAfterTurn();
   }
@@ -285,7 +284,8 @@ extension _ChatActions on AppState {
     );
     if (result == null || _disposed) return false;
     if (_roster.activeId == message.personaId) {
-      _messages = _messages.map((m) => m.id == result.id ? result : m).toList();
+      _contextUsage.invalidate();
+      await _reflectChatMutation(result);
     }
     if ((content != null && result.content != message.content) ||
         (excludedFromContext == true && !message.excludedFromContext)) {
@@ -305,8 +305,8 @@ extension _ChatActions on AppState {
     final removed = await _store.deleteSelectedChatMessages(personaId, ids);
     final images = removed.expand((m) => m.imagePaths).toSet();
     if (images.isNotEmpty) {
-      final stillReferenced = (await _store.getAllMessages()).expand((m) => m.imagePaths).toSet();
-      unawaited(_imageStore.deleteImages(images.difference(stillReferenced)));
+      final orphaned = await _store.unreferencedChatImagePaths(images);
+      unawaited(_imageStore.deleteImages(orphaned));
     }
     await _refreshManagedChat(personaId);
   }
@@ -333,27 +333,34 @@ extension _ChatActions on AppState {
       final provider = resolveProviderFor(persona);
       if (provider == null) throw OpenAiApiException(AppL10n.of(_settings.language).noApiRuntimeError);
       final epoch = _conversationEpochFor(persona.id);
-      final all = await _store.getMessages(persona.id);
-      final end = all.indexWhere((m) => m.id == selected.id);
-      if (end < 0) return false;
-      final prior = all.sublist(0, end);
-      final userAt = prior.lastIndexWhere((m) =>
-          m.role == MessageRole.user && m.isModelContextAllowed);
-      if (userAt < 0) return false;
+      final revision = await _store.historyRevisionFor(persona.id);
+      final selectedRow = await _store.getChatMessage(persona.id, selected.id);
+      if (selectedRow == null || selectedRow.role != MessageRole.assistant) return false;
+      final lastUser = await _store.getLastUserBefore(persona.id, selectedRow);
+      if (lastUser == null) return false;
+      final rawPersona = persona.copyWith(conversationSummary: '', clearCompressionWatermark: true);
+      final history = await _store.getEffectiveMessageTurns(rawPersona,
+          turnLimit: _requestTurnLimit(provider), through: lastUser);
+      final refs = await _store.getMessagesByIds(persona.id,
+          history.map((m) => m.replyToMessageId).whereType<String>());
       final payload = await PromptBuilder.buildRequestMessagesAsync(
-        persona: persona.copyWith(conversationSummary: '', clearCompressionWatermark: true),
-        memories: const [],
-        history: prior.sublist(0, userAt + 1),
+        persona: rawPersona, memories: const [], history: history,
+        resolvedWindow: ResolvedPromptWindow(refs),
         contextLimit: provider.contextMessageLimit,
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
         imageDataUrlResolver: _imageStore.encodeAsDataUrl,
       );
       if (_disposed || epoch != _conversationEpochFor(persona.id)) return false;
-      final raw = await _chatService.completeChat(provider: provider, messages: payload);
+      final raw = await _chatService.completeChat(provider: provider, messages: payload,
+          mayDispatch: () async => await _store.historyRevisionFor(persona.id) == revision &&
+              !_disposed && epoch == _conversationEpochFor(persona.id));
       if (_disposed || epoch != _conversationEpochFor(persona.id) || raw.trim().isEmpty) return false;
       final target = await _store.getChatMessage(persona.id, selected.id);
-      if (target == null || epoch != _conversationEpochFor(persona.id)) return false;
+      if (target == null || await _store.historyRevisionFor(persona.id) != revision ||
+          epoch != _conversationEpochFor(persona.id)) {
+        return false;
+      }
       await _store.insertMessage(ChatMessage(
         id: _uuid.v4(), personaId: persona.id, role: MessageRole.assistant,
         content: raw.trim(), createdAt: target.createdAt,
@@ -369,9 +376,8 @@ extension _ChatActions on AppState {
   Future<Persona?> _branchChatFromImpl(ChatMessage selected, String name) async {
     final source = await _store.getPersona(selected.personaId);
     if (source == null || name.trim().isEmpty) return null;
-    final history = await _store.getMessages(source.id);
-    final end = history.indexWhere((m) => m.id == selected.id);
-    if (end < 0) return null;
+    final prefix = await _store.getMessagePrefix(source.id, selected);
+    if (prefix.lastOrNull?.id != selected.id) return null;
     final now = DateTime.now();
     final fork = source.copyWith(
       id: _uuid.v4(), name: name.trim(), conversationSummary: '',
@@ -381,7 +387,6 @@ extension _ChatActions on AppState {
       clearLastProactiveAt: true, roster: const FriendRoster(),
       clearAvatarImage: !(source.avatarImagePath?.startsWith('assets/') ?? false),
     );
-    final prefix = history.sublist(0, end + 1);
     final ids = {for (final message in prefix) message.id: _uuid.v4()};
     final groups = <String, String>{};
     final imageCopies = <String, String>{};
@@ -456,7 +461,7 @@ extension _ChatActions on AppState {
     }
     _roster.entries = await _store.getPersonas();
     if (_roster.activeId == latest.id) {
-      _messages = await _store.getMessages(latest.id);
+      await _reloadChatWindows(latest.id);
       _contextSummaries = [];
     }
     _safeNotifyListeners();
@@ -546,7 +551,7 @@ extension _ChatActions on AppState {
 
     if (persistedAny) {
       if (_roster.activeId == personaId) {
-        _messages = await _store.getMessages(personaId);
+        await _reloadChatWindows(personaId);
       }
       if (notify) {
         _safeNotifyListeners();
@@ -590,31 +595,27 @@ extension _ChatActions on AppState {
     _resetStreamingContent();
     _safeNotifyListeners();
 
-    // Always read the freshest persona summary, memories, compressed chunks,
-    // and history from SQLite so context stays 100% consistent across persona
-    // switches and background tasks.
     bool mayContinue() => token == _chat.generationToken && !_disposed;
     final visionRoute = _ProviderRoutingActions(this)._liveProviderRoute(provider, ProviderRouteKind.vision);
+    final historyCache = _RequestHistory(_store, persona.id);
+    late _ResolvedHistory snapshot;
+    int? notesRevision;
     var visualNotes = const <String, String>{};
     var selectedMemoryIds = const <String>[];
     Future<List<Map<String, dynamic>>> buildFreshPayload(
       ApiProviderConfig destination, {required bool rawImages, bool includeVisualNotes = true}
     ) async {
-      final freshPersona = await _store.getPersona(persona.id) ?? persona;
-      final freshMemories = await _store.getMemories(persona.id);
-      final freshHistory = await _store.getMessages(persona.id);
-      final freshSummaries = await _store.getContextSummaries(persona.id);
-      if (_roster.activeId == persona.id) {
-        _memories = freshMemories;
-        _contextSummaries = freshSummaries;
-      }
+      snapshot = await historyCache.forProvider(destination,
+          includeVision: visionRoute != null && includeVisualNotes);
+      if (notesRevision != snapshot.revision) visualNotes = const {};
       Future<List<Map<String, dynamic>>> build(Map<String, String> notes) =>
           PromptBuilder.buildRequestMessagesAsync(
-            persona: freshPersona,
-            memories: freshMemories,
-            history: freshHistory,
+            persona: snapshot.persona,
+            memories: snapshot.memories,
+            history: snapshot.messages,
+            resolvedWindow: snapshot.window,
             contextLimit: destination.contextMessageLimit,
-            contextSummaries: freshSummaries,
+            contextSummaries: snapshot.summaries,
             contextTokenLimit: destination.contextTokenLimit,
             maxOutputTokens: destination.maxTokens,
             imageDataUrlResolver: rawImages ? _imageStore.encodeAsDataUrl : null,
@@ -641,7 +642,9 @@ extension _ChatActions on AppState {
       bool Function()? routeStillAllowed,
     }) async {
       final selectedForAttempt = selectedMemoryIds;
-      bool mayDispatch() => mayContinue() && (routeStillAllowed?.call() ?? true);
+      final revision = snapshot.revision;
+      Future<bool> mayDispatch() async => await _store.historyRevisionFor(persona.id) == revision &&
+          mayContinue() && (routeStillAllowed?.call() ?? true);
       final requestAbort = Completer<void>();
       _chat.activeRequestAbort = requestAbort;
       if (latestPersona.humanizedPacing) {
@@ -754,29 +757,26 @@ extension _ChatActions on AppState {
     }
 
     try {
-      latestPersona = await _store.getPersona(persona.id) ?? persona;
       final allowPrimaryImages = visionRoute == null && providerCapability(provider).vision != false;
       payload = await buildFreshPayload(provider, rawImages: allowPrimaryImages);
       if (!mayContinue()) return;
+      latestPersona = snapshot.persona;
       if (visionRoute != null) {
         final visionAbort = Completer<void>();
         _chat.activeRequestAbort = visionAbort;
-        final history = await _store.getMessages(persona.id);
-        final summaries = await _store.getContextSummaries(persona.id);
-        final barrier = ChatContextPolicy.barrier(latestPersona, history);
-        final allowed = ChatContextPolicy.persona(
-          latestPersona, ChatContextPolicy.summaries(summaries, barrier), barrier,
-        );
+        final imageSnapshot = snapshot;
         visualNotes = await _ProviderRoutingActions(this)._recognizeCurrentImages(
-          source: provider, route: visionRoute, history: history,
-          visibleUncompressedIds: PromptBuilder.sliceUncompressedHistory(history, allowed).map((m) => m.id).toSet(),
+          source: provider, route: visionRoute, history: imageSnapshot.vision!,
+          visibleUncompressedIds: imageSnapshot.messages.map((m) => m.id).toSet(),
+          snapshotCurrent: () async => await _store.historyRevisionFor(persona.id) == imageSnapshot.revision,
           mayContinue: mayContinue, abortTrigger: visionAbort.future,
         );
+        notesRevision = imageSnapshot.revision;
         if (!mayContinue()) return;
         if (!_ProviderRoutingActions(this)._routeStillMatches(provider, ProviderRouteKind.vision, visionRoute)) {
           visualNotes = const {};
         }
-        if (visualNotes.isNotEmpty) {
+        if (visualNotes.isNotEmpty || await _store.historyRevisionFor(persona.id) != snapshot.revision) {
           payload = await buildFreshPayload(provider, rawImages: false);
           if (!mayContinue()) return;
           if (!_ProviderRoutingActions(this)._routeStillMatches(provider, ProviderRouteKind.vision, visionRoute)) {
@@ -793,7 +793,13 @@ extension _ChatActions on AppState {
       } catch (e) {
         if (!mayContinue()) return;
         // Automatic emergency compaction & single retry on context-window overflow.
-        if (ContextCompressor.isContextLengthExceededError(e) &&
+        if (e is DispatchNotAuthorized && !emittedAssistantText &&
+            await _store.historyRevisionFor(persona.id) != snapshot.revision && mayContinue()) {
+          visualNotes = const {};
+          payload = await buildFreshPayload(provider, rawImages: allowPrimaryImages);
+          if (!mayContinue()) return;
+          await executeRequest(provider, payload, routeStillAllowed: allowPrimaryDispatch);
+        } else if (ContextCompressor.isContextLengthExceededError(e) &&
             _chat.output.text.isEmpty) {
           final outcome = await compressContextForPersona(
             persona.id,
@@ -890,6 +896,95 @@ extension _ChatActions on AppState {
     _resetStreamingContent();
     _safeNotifyListeners();
   }
+}
+
+// Zero explicitly means unlimited. With just a token bound, each logical
+// turn costs at least four protocol tokens even before its content.
+int _requestTurnLimit(ApiProviderConfig provider) => provider.contextMessageLimit > 0
+    ? provider.contextMessageLimit
+    : provider.contextTokenLimit == 0 ? 0 : 2 + provider.contextTokenLimit ~/ 4;
+
+class _RequestHistory {
+  _RequestHistory(this.store, this.personaId);
+  final LocalStore store;
+  final String personaId;
+  _ResolvedHistory? _cached;
+
+  Future<_ResolvedHistory> read({
+    required int turnLimit, bool oldestFirst = false,
+    bool includeVision = false, int adaptiveTokenBudget = 0,
+  }) async {
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final revision = await store.historyRevisionFor(personaId);
+      final cached = _cached;
+      if (cached != null && cached.revision == revision &&
+          cached.turnLimit == turnLimit && cached.oldestFirst == oldestFirst &&
+          cached.adaptiveTokenBudget == adaptiveTokenBudget &&
+          (!includeVision || cached.vision != null)) {
+        return cached;
+      }
+      final persona = await store.getPersona(personaId);
+      if (persona == null) throw StateError('Conversation no longer exists');
+      final barrier = ChatContextPolicy.newestBarrier(persona.modelContextBarrier,
+          await store.inferredModelContextBarrier(personaId));
+      final summaries = ChatContextPolicy.summaries(
+          await store.getContextSummaries(personaId), barrier);
+      final safe = ChatContextPolicy.persona(persona, summaries, barrier);
+      final memories = await store.getModelMemories(personaId,
+          contextInvalidated: barrier != null);
+      var n = adaptiveTokenBudget > 0 && turnLimit > 32 ? 32 : turnLimit;
+      List<ChatMessage> rows;
+      while (true) {
+        rows = await store.getEffectiveMessageTurns(safe, turnLimit: n, oldestFirst: oldestFirst);
+        if (n == turnLimit) break;
+        // Whole logical turns, never a guessed raw-row cutoff. Read a larger
+        // window only when additional turns could still fit the token budget.
+        var turns = 0;
+        MessageRole? lastRole;
+        var lowerBound = 0.0;
+        for (final m in rows) {
+          if (lastRole != m.role) {
+            turns++;
+            lastRole = m.role;
+            lowerBound += 4;
+          }
+          lowerBound += TokenEstimator.estimateTextUnits(m.content.trim());
+        }
+        if (turns < n || lowerBound > adaptiveTokenBudget) break;
+        n = math.min(n * 2, turnLimit);
+      }
+      final ids = rows.map((m) => m.id).toSet();
+      final missing = rows.map((m) => m.replyToMessageId).whereType<String>()
+          .where((id) => !ids.contains(id)).toSet();
+      final refs = missing.isEmpty ? const <String, ChatMessage>{} :
+          await store.getMessagesByIds(personaId, missing);
+      final vision = includeVision ? await store.getCurrentVisionMessages(personaId) : null;
+      if (await store.historyRevisionFor(personaId) == revision) {
+        return _cached = _ResolvedHistory(revision, safe, memories, summaries,
+            rows, ResolvedPromptWindow(refs), vision, turnLimit, oldestFirst, adaptiveTokenBudget);
+      }
+    }
+    throw StateError('Conversation changed while preparing context; please retry');
+  }
+
+  Future<_ResolvedHistory> forProvider(ApiProviderConfig provider, {bool includeVision = false}) =>
+      read(turnLimit: _requestTurnLimit(provider), includeVision: includeVision,
+          adaptiveTokenBudget: provider.contextMessageLimit == 0 ? provider.contextTokenLimit : 0);
+}
+
+class _ResolvedHistory {
+  const _ResolvedHistory(this.revision, this.persona, this.memories, this.summaries,
+      this.messages, this.window, this.vision, this.turnLimit, this.oldestFirst, this.adaptiveTokenBudget);
+  final int revision;
+  final Persona persona;
+  final List<MemoryItem> memories;
+  final List<ContextSummaryChunk> summaries;
+  final List<ChatMessage> messages;
+  final ResolvedPromptWindow window;
+  final List<ChatMessage>? vision;
+  final int turnLimit;
+  final bool oldestFirst;
+  final int adaptiveTokenBudget;
 }
 
 /// Owns live reply resources and per-chat generation/debounce guards.

@@ -11,6 +11,7 @@ extension _PersonaActions on AppState {
     await _imManager.syncBindings(_imChannels);
     if (_roster.entries.isEmpty) {
       _roster.activeId = null;
+      _paging.reset(null);
       _messages = [];
       _memories = [];
       _contextSummaries = [];
@@ -24,6 +25,10 @@ extension _PersonaActions on AppState {
   Future<void> _loadActivePersonaData() async {
     final id = _roster.activeId;
     final seq = ++_roster.loadSequence;
+    if (_paging.owner != id) {
+      _paging.reset(id);
+      _messages = [];
+    }
     if (id == null) {
       _messages = [];
       _memories = [];
@@ -32,16 +37,21 @@ extension _PersonaActions on AppState {
     }
     final revision = _drafts.revision;
     final draft = await _store.drafts.read(id);
-    final msgs = await _store.getMessages(id);
     final mems = await _store.getMemories(id);
     final chunks = await _store.getContextSummaries(id);
-    if (_disposed || seq != _roster.loadSequence || _roster.activeId != id) {
-      return;
-    }
-    _drafts.acceptLoaded(id, revision, draft);
-    _messages = msgs;
-    _memories = mems;
-    _contextSummaries = chunks;
+    bool current() => !_disposed &&
+        seq == _roster.loadSequence && _roster.activeId == id;
+    if (!current()) return;
+    await _reloadChatWindows(
+      id,
+      notify: _initialized,
+      mayPublish: current,
+      onPublish: () {
+        _drafts.acceptLoaded(id, revision, draft);
+        _memories = mems;
+        _contextSummaries = chunks;
+      },
+    );
   }
 
   Future<void> _selectPersonaImpl(String personaId) async {

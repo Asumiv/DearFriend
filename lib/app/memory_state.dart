@@ -10,9 +10,37 @@ extension _MemoryActions on AppState {
       provider: resolveProviderFor(persona),
       now: clock(),
       messages: _messages,
+      historyEpoch: _conversationEpochFor(persona.id) + _paging.latestRead,
       memories: _memories,
       summaries: _contextSummaries,
     );
+  }
+
+  Future<ContextUsageSnapshot?> _inspectActiveContextUsageImpl() async {
+    final persona = activePersona;
+    if (persona == null) return null;
+    return _usageFromStore(persona);
+  }
+
+  Future<ContextUsageSnapshot?> _usageFromStore(Persona persona) async {
+    final provider = resolveProviderFor(persona);
+    final cache = _RequestHistory(_store, persona.id);
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final snap = provider == null ? await cache.read(
+          turnLimit: ApiProviderConfig.defaultContextMessageLimit)
+          : await cache.forProvider(provider);
+      final counts = await _store.getContextHistoryCounts(snap.persona);
+      if (await _store.historyRevisionFor(persona.id) != snap.revision) continue;
+      if (_disposed || _roster.activeId != persona.id) return null;
+      return PromptBuilder.inspectContextUsage(
+        persona: snap.persona, memories: snap.memories, history: snap.messages,
+        resolvedWindow: snap.window, counts: counts, contextSummaries: snap.summaries,
+        contextLimit: provider?.contextMessageLimit ?? ApiProviderConfig.defaultContextMessageLimit,
+        contextTokenLimit: provider?.contextTokenLimit, maxOutputTokens: provider?.maxTokens,
+        now: clock(),
+      );
+    }
+    return null;
   }
 
   Future<bool> _saveMemoryImpl(MemoryItem item, {MemoryItem? expected}) async {
@@ -244,17 +272,15 @@ extension _MemoryActions on AppState {
 
     try {
       final startEpoch = _conversationEpochFor(personaId);
-      final allMessages = await _store.getMessages(personaId);
-      final barrier = ChatContextPolicy.barrier(persona, allMessages);
-      final existingSummaries = ChatContextPolicy.summaries(
-          await _store.getContextSummaries(personaId), barrier);
-      final existingMemories = await _store.getModelMemories(personaId,
-          contextInvalidated: barrier != null);
-      final safePersona = ChatContextPolicy.persona(persona, existingSummaries, barrier);
-      final uncompressed = PromptBuilder.sliceUncompressedHistory(
-        allMessages,
-        safePersona,
-      );
+      // Keep enough complete turns to prove the hot-tail size without
+      // materializing years of history just to compress the oldest batch.
+      final snapshot = await _RequestHistory(_store, personaId).read(
+          turnLimit: AppState.maxTurnsPerCompressionBatch + 120, oldestFirst: true);
+      final safePersona = snapshot.persona;
+      final barrier = safePersona.modelContextBarrier;
+      final existingSummaries = snapshot.summaries;
+      final existingMemories = snapshot.memories;
+      final uncompressed = snapshot.messages;
       final turns = PromptBuilder.mergeIntoLogicalTurns(
         uncompressed,
         humanizedPacing: persona.humanizedPacing,
@@ -301,11 +327,14 @@ extension _MemoryActions on AppState {
         existingSummaries: existingSummaries,
         existingMemories: existingMemories,
         extractMemories: _settings.autoMemoryEnabled && !emergency,
+        mayDispatch: () async => await _store.historyRevisionFor(personaId) == snapshot.revision &&
+            !_disposed && _conversationEpochFor(personaId) == startEpoch,
       );
 
       if (_disposed || _conversationEpochFor(personaId) != startEpoch) {
         return emptyOutcome;
       }
+      if (await _store.historyRevisionFor(personaId) != snapshot.revision) return emptyOutcome;
       final summaryText = result.summary.trim();
       if (summaryText.isEmpty) return emptyOutcome;
 
@@ -464,18 +493,17 @@ extension _MemoryActions on AppState {
     if (!_settings.autoCompressEnabled || _memoryWork.compressing.contains(persona.id)) {
       return false;
     }
-    final allMessages = await _store.getMessages(persona.id);
-    final summaries = await _store.getContextSummaries(persona.id);
-    final memories = await _store.getMemories(persona.id);
-
+    if (provider.contextMessageLimit == 0 && provider.contextTokenLimit == 0) return false;
+    // One extra turn suffices to detect message-limit clipping. At least
+    // sixteen are needed for the minimum-length guard, even on a tiny window.
+    final probe = math.max(16, _requestTurnLimit(provider) + 1);
+    final snap = await _RequestHistory(_store, persona.id).read(turnLimit: probe,
+        adaptiveTokenBudget: provider.contextMessageLimit == 0 ? provider.contextTokenLimit : 0);
     final usage = PromptBuilder.inspectContextUsage(
-      persona: persona,
-      memories: memories,
-      history: allMessages,
+      persona: snap.persona, memories: snap.memories, history: snap.messages,
+      resolvedWindow: snap.window, contextSummaries: snap.summaries,
       contextLimit: provider.contextMessageLimit,
-      contextSummaries: summaries,
-      contextTokenLimit: provider.contextTokenLimit,
-      maxOutputTokens: provider.maxTokens,
+      contextTokenLimit: provider.contextTokenLimit, maxOutputTokens: provider.maxTokens,
     );
 
     if (usage.rawTurnCount < 16) return false;
@@ -550,17 +578,22 @@ extension _MemoryActions on AppState {
 class _ContextUsageCache {
   ({
     Persona persona,
-    List<ChatMessage> messages,
+    ChatMessage? lastMessage,
+    int sampleCount,
     List<MemoryItem> memories,
     List<ContextSummaryChunk> summaries,
-    ApiProviderConfig? provider,
+    (int?, int?, int?) limits,
+    int historyEpoch,
     int minute,
     ContextUsageSnapshot usage,
   })? _last;
 
+  void invalidate() => _last = null;
+
   ContextUsageSnapshot inspect({
     required Persona persona,
     required List<ChatMessage> messages,
+    required int historyEpoch,
     required List<MemoryItem> memories,
     required List<ContextSummaryChunk> summaries,
     required ApiProviderConfig? provider,
@@ -568,12 +601,16 @@ class _ContextUsageCache {
   }) {
     final minute = now.millisecondsSinceEpoch ~/ 60000;
     final last = _last;
+    final lastMessage = messages.lastOrNull;
+    final sampleCount = math.min(messages.length, 80);
+    final limits = (provider?.contextMessageLimit, provider?.contextTokenLimit, provider?.maxTokens);
     if (last != null &&
         identical(last.persona, persona) &&
-        identical(last.messages, messages) &&
+        identical(last.lastMessage, lastMessage) &&
+        last.sampleCount == sampleCount && last.historyEpoch == historyEpoch &&
         identical(last.memories, memories) &&
         identical(last.summaries, summaries) &&
-        identical(last.provider, provider) &&
+        last.limits == limits &&
         last.minute == minute) {
       return last.usage;
     }
@@ -581,7 +618,8 @@ class _ContextUsageCache {
     final usage = PromptBuilder.inspectContextUsage(
       persona: persona,
       memories: memories,
-      history: messages,
+      history: messages.length <= 80 ? messages : messages.sublist(messages.length - 80),
+      partialHistory: messages.length >= 80,
       contextLimit: provider?.contextMessageLimit ??
           ApiProviderConfig.defaultContextMessageLimit,
       contextSummaries: summaries,
@@ -592,10 +630,10 @@ class _ContextUsageCache {
     );
     _last = (
       persona: persona,
-      messages: messages,
+      lastMessage: lastMessage, sampleCount: sampleCount, historyEpoch: historyEpoch,
       memories: memories,
       summaries: summaries,
-      provider: provider,
+      limits: limits,
       minute: minute,
       usage: usage,
     );

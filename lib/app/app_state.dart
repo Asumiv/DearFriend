@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -46,6 +47,7 @@ import 'app_info.dart';
 import 'app_l10n.dart';
 
 part 'chat_state.dart';
+part 'chat_paging_state.dart';
 part 'memory_state.dart';
 part 'persona_state.dart';
 part 'provider_state.dart';
@@ -217,6 +219,7 @@ class AppState extends ChangeNotifier {
 
   final _roster = _PersonaRoster();
 
+  final _paging = _ChatPages();
   List<ChatMessage> _messages = [];
   List<MemoryItem> _memories = [];
   List<ContextSummaryChunk> _contextSummaries = [];
@@ -334,7 +337,7 @@ class AppState extends ChangeNotifier {
 
   Persona? get activePersona => _roster.active;
 
-  List<ChatMessage> get messages => List.unmodifiable(_messages);
+  List<ChatMessage> get messages => UnmodifiableListView(_messages);
   List<MemoryItem> get memories => List.unmodifiable(_memories);
   Future<List<HistoryHit>> searchHistory(HistoryQuery query) =>
       _store.searchHistory(query, excludePersonaIds: _roster.archived.map((p) => p.id).toSet());
@@ -390,6 +393,8 @@ class AppState extends ChangeNotifier {
 
   /// Live token/turn usage diagnostics for the currently active chat.
   ContextUsageSnapshot? get activeContextUsage => _MemoryActions(this)._activeContextUsageImpl;
+  Future<ContextUsageSnapshot?> inspectActiveContextUsage() =>
+      _MemoryActions(this)._inspectActiveContextUsageImpl();
 
   void _safeNotifyListeners() {
     if (!_disposed) {

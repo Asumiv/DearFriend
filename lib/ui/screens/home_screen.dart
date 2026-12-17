@@ -53,7 +53,7 @@ class _HomeScreenState extends State<HomeScreen> {
   WorkspaceTab _activeTab = WorkspaceTab.chat;
   bool _sidebarOpen = true;
   int _chatScrollSignal = 0;
-  String? _chatTargetId;
+  int _historyNavigation = 0;
   DateTime? _lastBackPressedAt;
   bool _updateModalOpen = false;
 
@@ -125,11 +125,12 @@ class _HomeScreenState extends State<HomeScreen> {
     (widget.onExitApp ?? SystemNavigator.pop)();
   }
 
-  void _selectTab(WorkspaceTab tab, {String? messageId}) {
+  void _selectTab(WorkspaceTab tab, {bool keepChatFocus = false}) {
+    _historyNavigation++;
+    if (!keepChatFocus) context.read<AppState>().backToLatestChat();
     setState(() {
       _activeTab = tab;
       if (tab == WorkspaceTab.chat) {
-        _chatTargetId = messageId;
         _chatScrollSignal++;
       }
     });
@@ -150,28 +151,35 @@ class _HomeScreenState extends State<HomeScreen> {
     state.setThemeMode(isDark ? ThemeMode.light : ThemeMode.dark);
   }
 
-  Future<void> _openHistoryHit(AppState state, HistoryHit hit) async {
+  Future<void> _openHistoryHit(AppState state, HistoryHit hit) =>
+      _openHistoryItem(state, hit.personaId, hit.id, memory: hit.kind == HistoryKind.memories);
+
+  Future<void> _openHistoryItem(AppState state, String owner, String id, {bool memory = false}) async {
     final l10n = context.l10n;
+    final navigation = ++_historyNavigation;
     try {
-      if (state.personas.any((p) => p.id == hit.personaId)) {
-        await state.selectPersona(hit.personaId);
-        if (!mounted || state.activePersonaId != hit.personaId) return;
-        if (hit.kind == HistoryKind.memories) {
-          final item = state.memories.where((m) => m.id == hit.id).firstOrNull;
+      if (state.personas.any((p) => p.id == owner)) {
+        await state.selectPersona(owner);
+        if (!mounted || navigation != _historyNavigation || state.activePersonaId != owner) return;
+        if (memory) {
+          final item = state.memories.where((m) => m.id == id).firstOrNull;
           if (item != null) {
             _selectTab(WorkspaceTab.memory);
             await MemoryView.openEditor(context, existing: item);
             return;
           }
-        } else if (state.messages.any((m) => m.id == hit.id)) {
-          _selectTab(WorkspaceTab.chat, messageId: hit.id);
+        } else if (await state.openChatMessage(owner, id)) {
+          if (!mounted || navigation != _historyNavigation || state.activePersonaId != owner) return;
+          _selectTab(WorkspaceTab.chat, keepChatFocus: true);
           return;
         }
       }
     } catch (_) {
       // A sync or deletion can invalidate a result while the panel is open.
     }
-    if (mounted) showCladeToast(context, l10n.searchUnavailable, isError: true);
+    if (mounted && navigation == _historyNavigation && state.activePersonaId == owner) {
+      showCladeToast(context, l10n.searchUnavailable, isError: true);
+    }
   }
 
   void _openCommandPalette(AppState state, {bool currentChat = false}) {
@@ -202,21 +210,21 @@ class _HomeScreenState extends State<HomeScreen> {
         title: l10n.paletteFriendsTitle,
         subtitle: l10n.paletteFriendsSub,
         icon: Icons.style_outlined,
-        onSelect: () => setState(() => _activeTab = WorkspaceTab.friends),
+        onSelect: () => _selectTab(WorkspaceTab.friends),
       ),
       CladePaletteAction(
         group: l10n.paletteGroupWorkspaces,
         title: l10n.paletteMemoryTitle,
         subtitle: l10n.paletteMemorySub,
         icon: Icons.bookmark_border_rounded,
-        onSelect: () => setState(() => _activeTab = WorkspaceTab.memory),
+        onSelect: () => _selectTab(WorkspaceTab.memory),
       ),
       CladePaletteAction(
         group: l10n.paletteGroupWorkspaces,
         title: l10n.paletteSettingsTitle,
         subtitle: l10n.paletteSettingsSub,
         icon: Icons.tune_rounded,
-        onSelect: () => setState(() => _activeTab = WorkspaceTab.settings),
+        onSelect: () => _selectTab(WorkspaceTab.settings),
       ),
       CladePaletteAction(
         group: l10n.paletteGroupActions,
@@ -434,7 +442,6 @@ class _HomeScreenState extends State<HomeScreen> {
             isWide: isWide,
             sidebarOpen: _sidebarOpen,
             scrollSignal: _chatScrollSignal,
-            targetId: _chatTargetId,
             // Read live tab state: a pending send must not dispatch offstage.
             isChatActive: () => _activeTab == WorkspaceTab.chat,
             onToggleSidebar: () => setState(() => _sidebarOpen = !_sidebarOpen),
@@ -442,7 +449,14 @@ class _HomeScreenState extends State<HomeScreen> {
             onEdit: (p) => _openPersonaEditor(existing: p),
             onOpenMemory: () => _selectTab(WorkspaceTab.memory),
             onOpenSettings: () => _selectTab(WorkspaceTab.settings),
-            onOpenChat: (id) => _selectTab(WorkspaceTab.chat, messageId: id),
+            onOpenChat: (id) {
+              final owner = state.activePersonaId;
+              if (id == null || owner == null) {
+                _openChatTab();
+              } else {
+                unawaited(_openHistoryItem(state, owner, id));
+              }
+            },
           ),
         ),
       ],

@@ -78,6 +78,7 @@ class ContextCompressor {
     List<ContextSummaryChunk> existingSummaries = const [],
     List<MemoryItem> existingMemories = const [],
     bool extractMemories = true,
+    Future<bool> Function()? mayDispatch,
   }) async {
     final valid = messagesToCompress
         .where((m) => m.isModelContextAllowed)
@@ -113,6 +114,7 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
     final raw = await _chatService.completeChat(
       provider: provider,
       messages: input.messages,
+      mayDispatch: mayDispatch,
       temperature: 0.25,
       maxTokens: LlmResponseUtils.outputBudget(provider, 1200),
     );

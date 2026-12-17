@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 13;
+  static const _dbVersion = 14;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -159,6 +159,7 @@ class DatabaseHelper {
     await _createImChannelsTable(db);
     await _createSyncTombstonesTable(db);
     await _createDraftTables(db);
+    await _createHistoryAccess(db);
   }
 
   static const _memoryV9Columns = <String, String>{
@@ -343,12 +344,74 @@ class DatabaseHelper {
     if (oldVersion < 13 && (await db.rawQuery('PRAGMA table_info(personas)')).isNotEmpty) {
       await _addColumnIfMissing(db, 'personas', 'roster_meta', 'TEXT');
     }
+    if (oldVersion < 14) await _createHistoryAccess(db);
     if (oldVersion < 8) {
       await db.execute('''
         CREATE INDEX IF NOT EXISTS idx_messages_persona_group
         ON messages(persona_id, group_id)
         WHERE group_id IS NOT NULL
       ''');
+    }
+  }
+
+  // Vision may only look backwards through a contiguous burst of local,
+  // non-empty user messages. Errors are skipped, never used as boundaries.
+  static const _whiteSpace = 'char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,'
+      '8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)';
+  static const _emptyBody = "TRIM(content,$_whiteSpace)='' AND image_paths IN ('','[]')";
+  static const visionStopSql = "is_error=0 AND (role!='user' OR context_excluded!=0 "
+      "OR COALESCE(TRIM(source,$_whiteSpace),'')!='' OR ($_emptyBody))";
+  static const modelEligibleSql = "is_error=0 AND context_excluded=0 "
+      "AND COALESCE(TRIM(source,$_whiteSpace),'')!='local_care' AND NOT ($_emptyBody)";
+
+  // A transactionally consistent revision for request-scoped snapshots. Triggers
+  // also see database imports, cascade deletes and writes from other connections.
+  Future<void> _createHistoryAccess(Database db) async {
+    await db.execute('CREATE TABLE IF NOT EXISTS model_history_revision ('
+        'persona_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)');
+    for (final table in ['messages', 'memories', 'personas', 'context_summaries']) {
+      final cols = await db.rawQuery('PRAGMA table_info($table)');
+      final owner = table == 'personas' ? 'id' : 'persona_id';
+      if (!cols.any((r) => r['name'] == owner)) continue; // Partial historic fixtures.
+      String bump(String id) => 'UPDATE model_history_revision SET revision=revision+1 WHERE persona_id=$id; '
+          'INSERT INTO model_history_revision(persona_id,revision) SELECT $id,1 '
+          'WHERE NOT EXISTS(SELECT 1 FROM model_history_revision WHERE persona_id=$id);';
+      for (final event in ['INSERT', 'DELETE', 'UPDATE']) {
+        final who = event=='DELETE' ? 'OLD.$owner' : 'NEW.$owner';
+        await db.execute('CREATE TRIGGER IF NOT EXISTS rev_${table}_$event '
+            'AFTER $event ON $table BEGIN ${bump(who)} END');
+      }
+      // Preserve invalidation on either side of an unusual owner reassignment.
+      await db.execute('CREATE TRIGGER IF NOT EXISTS rev_${table}_move AFTER UPDATE OF $owner '
+          'ON $table WHEN NEW.$owner != OLD.$owner BEGIN ${bump("OLD.$owner")} END');
+      if (owner != 'id' && cols.any((r) => r['name'] == 'id')) {
+        // INSERT OR REPLACE can delete the old owner without DELETE triggers
+        // when recursive_triggers is off. Invalidate that owner before replacement.
+        final previous = '(SELECT $owner FROM $table WHERE id=NEW.id)';
+        await db.execute('CREATE TRIGGER IF NOT EXISTS rev_${table}_replace BEFORE INSERT '
+            'ON $table WHEN $previous != NEW.$owner BEGIN ${bump(previous)} END');
+      }
+      if (table == 'messages') {
+        final names = cols.map((r) => r['name']).toSet();
+        if (!names.containsAll({'persona_id','updated_at','created_at','context_excluded','alternative_to_id','source'})) continue;
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_messages_private_barrier "
+            "ON messages(persona_id, CASE WHEN updated_at > 0 THEN updated_at ELSE created_at END) "
+            "WHERE context_excluded=1 AND alternative_to_id IS NULL "
+            "AND COALESCE(TRIM(source), '') != 'local_care'");
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_persona_time ON messages(persona_id,created_at)');
+        if (names.containsAll({'pinned', 'favorite'})) {
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_pinned_time '
+              'ON messages(persona_id,created_at) WHERE pinned=1');
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_marked_time '
+              'ON messages(persona_id,created_at) WHERE pinned=1 OR favorite=1');
+        }
+        if (names.containsAll({'image_paths', 'content', 'role', 'is_error'})) {
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_model_time ON messages(persona_id,created_at) WHERE $modelEligibleSql');
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_vision_stop ON messages(persona_id,created_at) WHERE $visionStopSql');
+          await db.execute("CREATE INDEX IF NOT EXISTS idx_messages_image_time ON messages(persona_id,created_at) "
+              "WHERE image_paths != ''");
+        }
+      }
     }
   }
 

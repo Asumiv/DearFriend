@@ -257,21 +257,17 @@ extension _ImActions on AppState {
     }
 
     var selectedMemoryIds = const <String>[];
+    final historyCache = _RequestHistory(_store, persona.id);
+    late _ResolvedHistory snapshot;
     Future<List<Map<String, dynamic>>> buildFreshPayload() async {
-      final freshPersona = await _store.getPersona(persona.id) ?? touchedPersona;
-      final freshMemories = await _store.getMemories(persona.id);
-      final freshHistory = await _store.getMessages(persona.id);
-      final freshSummaries = await _store.getContextSummaries(persona.id);
-      if (_roster.activeId == persona.id) {
-        _memories = freshMemories;
-        _contextSummaries = freshSummaries;
-      }
+      snapshot = await historyCache.forProvider(provider);
       return PromptBuilder.buildRequestMessagesAsync(
-        persona: freshPersona,
-        memories: freshMemories,
-        history: freshHistory,
+        persona: snapshot.persona,
+        memories: snapshot.memories,
+        history: snapshot.messages,
+        resolvedWindow: snapshot.window,
         contextLimit: provider.contextMessageLimit,
-        contextSummaries: freshSummaries,
+        contextSummaries: snapshot.summaries,
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
         imageDataUrlResolver: _imageStore.encodeAsDataUrl,
@@ -282,6 +278,7 @@ extension _ImActions on AppState {
     final groupId = _uuid.v4();
     final epoch = _conversationEpochFor(persona.id);
     bool contextChanged() => _disposed || _conversationEpochFor(persona.id) != epoch;
+    Future<bool> authorized() async => snapshot.revision == await _store.historyRevisionFor(persona.id) && !contextChanged();
     unawaited(adapter.sendTyping(message.target, isTyping: true));
     try {
       var payload = await buildFreshPayload();
@@ -292,11 +289,18 @@ extension _ImActions on AppState {
         fullText = await _chatService.completeChat(
           provider: provider,
           messages: payload,
+          mayDispatch: authorized,
           onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
         );
       } catch (e) {
         if (_disposed) return;
-        if (ContextCompressor.isContextLengthExceededError(e)) {
+        if (e is DispatchNotAuthorized && !contextChanged() &&
+            snapshot.revision != await _store.historyRevisionFor(persona.id)) {
+          payload = await buildFreshPayload();
+          if (contextChanged()) return;
+          fullText = await _chatService.completeChat(provider: provider, messages: payload,
+              mayDispatch: authorized, onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds));
+        } else if (ContextCompressor.isContextLengthExceededError(e)) {
           final outcome = await compressContextForPersona(
             persona.id,
             emergency: true,
@@ -309,7 +313,8 @@ extension _ImActions on AppState {
             fullText = await _chatService.completeChat(
               provider: provider,
               messages: payload,
-              onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
+              mayDispatch: authorized,
+          onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
             );
           } else {
             rethrow;

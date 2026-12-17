@@ -152,7 +152,8 @@ void main() {
       }
     }
 
-    final all = await store.getMessages(persona.id);
+    // Explicit unbounded reference oracle; getMessages now returns the UI page.
+    final all = await store.getAllPersonaMessages(persona.id);
     final paged = await store.getRecentMessageTurns(
       persona.id,
       turnLimit: MemoryExtractor.recentTurnLimit,

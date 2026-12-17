@@ -12,6 +12,15 @@ import 'chat_context_policy.dart';
 import 'memory_retrieval.dart';
 import 'token_estimator.dart';
 
+/// Metadata for a database-resolved window. [history] passed with this value
+/// contains only model-eligible turns strictly after the resolved watermark.
+/// Source-linked memories have already been vetted against their original SQL
+/// rows. Reference-only rows must never become independent conversation turns.
+class ResolvedPromptWindow {
+  const ResolvedPromptWindow(this.quoteTargets);
+  final Map<String, ChatMessage> quoteTargets;
+}
+
 class ContextBudgetExceeded implements Exception {
   const ContextBudgetExceeded(this.requiredTokens, this.inputBudget);
 
@@ -96,6 +105,7 @@ class ContextUsageSnapshot {
     required this.summaryTokens,
     required this.totalValidMessages,
     required this.compressedMessageCount,
+    this.partialHistory = false,
   }) : inputBudget = inputBudget ?? tokenLimit;
 
   final int estimatedTokens;
@@ -117,6 +127,8 @@ class ContextUsageSnapshot {
   final int summaryTokens;
   final int totalValidMessages;
   final int compressedMessageCount;
+  /// Header-only preview based on the visible recent sample, not full counts.
+  final bool partialHistory;
 
   double get usageRatio =>
       tokenLimit == 0 ? 0.0 : (inputBudget == 0
@@ -229,11 +241,31 @@ class PromptBuilder {
     Map<String, ChatMessage> quoteLookup = const {},
   }) {
     final merged = <LogicalTurn>[];
+    var role = '';
+    var messages = <ChatMessage>[];
+    var texts = <String>[];
+    var images = <String>[];
+    void finish() {
+      if (messages.isEmpty) return;
+      merged.add(LogicalTurn(
+        role: role,
+        content: texts.join(role == 'assistant' && humanizedPacing
+            ? ' $splitDelimiter ' : '\n'),
+        messages: messages, imagePaths: images,
+      ));
+      messages = [];
+      texts = [];
+      images = [];
+    }
     for (final msg in validMessages) {
       if (!msg.isModelContextAllowed) continue;
-      final role = msg.role == MessageRole.user ? 'user' : 'assistant';
+      final nextRole = msg.role.name;
+      if (role != nextRole) {
+        finish();
+        role = nextRole;
+      }
       final quoted = ChatContextPolicy.quoteTarget(msg, quoteLookup);
-      final String msgText;
+      var text = msg.content.trim();
       if (quoted != null && role == 'user') {
         final excerpt = String.fromCharCodes(quoted.content.trim().runes.take(280));
         final data = jsonEncode({'quotedHistorical': {
@@ -241,37 +273,13 @@ class PromptBuilder {
           if (excerpt.isNotEmpty) 'text': excerpt,
           if (quoted.hasImages) 'attachments': quoted.imagePaths.length,
         }});
-        msgText = '$data\n${msg.content.trim()}';
-      } else {
-        msgText = msg.content.trim();
+        text = '$data\n$text';
       }
-      if (merged.isNotEmpty && merged.last.role == role) {
-        final prev = merged.removeLast();
-        final sep = role == 'assistant' && humanizedPacing
-            ? ' $splitDelimiter '
-            : '\n';
-        final nextContent = prev.content.isEmpty
-            ? msgText
-            : (msgText.isEmpty ? prev.content : '${prev.content}$sep$msgText');
-        merged.add(
-          LogicalTurn(
-            role: role,
-            content: nextContent,
-            messages: [...prev.messages, msg],
-            imagePaths: [...prev.imagePaths, ...msg.imagePaths],
-          ),
-        );
-      } else {
-        merged.add(
-          LogicalTurn(
-            role: role,
-            content: msgText,
-            messages: [msg],
-            imagePaths: List<String>.from(msg.imagePaths),
-          ),
-        );
-      }
+      messages.add(msg);
+      if (text.isNotEmpty) texts.add(text);
+      images.addAll(msg.imagePaths);
     }
+    finish();
     return merged;
   }
 
@@ -347,6 +355,7 @@ class PromptBuilder {
     Future<String?> Function(String storedPath)? imageDataUrlResolver,
     int maxVisionImages = defaultMaxVisionImages,
     Map<String, String> visualNotes = const {},
+    ResolvedPromptWindow? resolvedWindow,
     void Function(List<String>)? onMemoriesSelected,
   }) async {
     final plan = _planPayload(
@@ -361,6 +370,7 @@ class PromptBuilder {
       includeImages: imageDataUrlResolver != null,
       maxVisionImages: maxVisionImages,
       visualNotes: visualNotes,
+      resolvedWindow: resolvedWindow,
     );
 
     plan.checkBudget();
@@ -400,6 +410,9 @@ class PromptBuilder {
     int? maxOutputTokens,
     DateTime? now,
     int maxVisionImages = defaultMaxVisionImages,
+    ResolvedPromptWindow? resolvedWindow,
+    ({int totalValidMessages, int uncompressedMessages, int rawTurns})? counts,
+    bool partialHistory = false,
   }) {
     final plan = _planPayload(
       persona: persona,
@@ -411,24 +424,28 @@ class PromptBuilder {
       maxOutputTokens: maxOutputTokens,
       now: now,
       includeImages: true,
+      resolvedWindow: resolvedWindow,
       maxVisionImages: maxVisionImages,
     );
 
-    final uncompressedMsgCount = plan.uncompressedMessages.length;
+    final rawTurns = counts?.rawTurns ?? plan.allRawTurnsCount;
+    final total = counts?.totalValidMessages ?? plan.totalValidMessages;
+    final uncompressedMsgCount = counts?.uncompressedMessages ?? plan.uncompressedMessages.length;
 
     return ContextUsageSnapshot(
       estimatedTokens: plan.estimatedTokens,
       tokenLimit: plan.window,
       inputBudget: plan.inputBudget,
-      rawTurnCount: plan.allRawTurnsCount,
+      rawTurnCount: rawTurns,
+      partialHistory: partialHistory,
       includedTurnCount: plan.keptTurns.length,
       droppedTurnCount:
-          (plan.allRawTurnsCount - plan.keptTurns.length).clamp(0, 1 << 30),
+          (rawTurns - plan.keptTurns.length).clamp(0, 1 << 30),
       summaryChunkCount: plan.summaryChunkCount,
       summaryTokens: plan.summaryTokens,
-      totalValidMessages: plan.totalValidMessages,
-      compressedMessageCount: (plan.totalValidMessages - uncompressedMsgCount)
-          .clamp(0, plan.totalValidMessages),
+      totalValidMessages: total,
+      compressedMessageCount: (total - uncompressedMsgCount)
+          .clamp(0, total),
     );
   }
 
@@ -445,12 +462,15 @@ class PromptBuilder {
     int maxVisionImages = defaultMaxVisionImages,
     Map<String, dynamic>? trailingMessage,
     Map<String, String> visualNotes = const {},
+    ResolvedPromptWindow? resolvedWindow,
   }) {
     final barrier = ChatContextPolicy.barrier(persona, history);
     final safeSummaries = ChatContextPolicy.summaries(contextSummaries, barrier);
     final safePersona = ChatContextPolicy.persona(persona, safeSummaries, barrier);
-    final safeMemories = ChatContextPolicy.memories(memories, history, barrier);
-    final quoteLookup = {for (final m in history) m.id: m};
+    final safeMemories = resolvedWindow != null
+        ? memories : ChatContextPolicy.memories(memories, history, barrier);
+    final quoteLookup = {if (resolvedWindow != null) ...resolvedWindow.quoteTargets,
+      for (final m in history) m.id: m};
     final systemMessage = <String, dynamic>{
       'role': 'system',
       'content': buildSystemPrompt(persona: safePersona, now: now),
@@ -463,7 +483,8 @@ class PromptBuilder {
       }
     }
 
-    final uncompressedMessages = sliceUncompressedHistory(history, safePersona);
+    final uncompressedMessages = resolvedWindow != null
+        ? history : sliceUncompressedHistory(history, safePersona);
     final mergedTurns = mergeIntoLogicalTurns(
       visualNotes.isEmpty ? uncompressedMessages : [
         for (final message in uncompressedMessages)

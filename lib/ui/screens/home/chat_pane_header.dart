@@ -42,6 +42,7 @@ class ChatPaneHeader extends StatelessWidget {
       (m) => m.isPendingConflict && !m.isArchivedAt(now),
     ).length;
     final contextUsage = state.activeContextUsage;
+    final tokenPrefix = contextUsage?.partialHistory == true ? '≈' : '';
     final showContextPill =
         contextUsage != null && MediaQuery.sizeOf(context).width >= 480;
     return Container(
@@ -113,10 +114,8 @@ class ChatPaneHeader extends StatelessWidget {
               label: state.isCompressingContext
                   ? l10n.compressingContext
                   : (contextUsage.tokenLimit > 0
-                      ? '${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}/${TokenEstimator.formatCompact(contextUsage.inputBudget)}'
-                      : TokenEstimator.formatCompact(
-                          contextUsage.estimatedTokens,
-                        )),
+                      ? '$tokenPrefix${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}/${TokenEstimator.formatCompact(contextUsage.inputBudget)}'
+                      : '$tokenPrefix${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}'),
               accent: contextUsage.isHighUsage ||
                   state.isCompressingContext ||
                   contextUsage.summaryChunkCount > 0,

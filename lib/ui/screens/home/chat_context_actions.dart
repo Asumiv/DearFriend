@@ -76,8 +76,9 @@ Future<void> showChatContextStatus(
   required VoidCallback onManage,
 }) async {
   final l10n = context.l10n;
-  final usage = state.activeContextUsage;
-  if (usage == null) return;
+  final personaId = state.activePersonaId;
+  final usage = await state.inspectActiveContextUsage();
+  if (!context.mounted || usage == null || personaId != state.activePersonaId) return;
   final now = DateTime.now();
   final activeMemCount = state.memories.where((m) => m.isUsableAt(now)).length;
 

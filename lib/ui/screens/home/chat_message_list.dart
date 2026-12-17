@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/app_l10n.dart';
@@ -5,6 +7,7 @@ import '../../../app/app_state.dart';
 import '../../../app/theme.dart';
 import '../../../data/models/chat_message.dart';
 import '../../../data/models/persona.dart';
+import '../../widgets/clade_ui.dart';
 import '../../widgets/message_bubble.dart';
 import '../../widgets/typing_indicator.dart';
 
@@ -21,7 +24,6 @@ class ChatMessageList extends StatefulWidget {
     required this.state,
     required this.persona,
     required this.scrollSignal,
-    required this.targetId,
     required this.selectedIds,
     required this.onMessageAction,
     required this.onOpenQuote,
@@ -30,7 +32,6 @@ class ChatMessageList extends StatefulWidget {
   final AppState state;
   final Persona persona;
   final int scrollSignal;
-  final String? targetId;
   final Set<String> selectedIds;
   final void Function(ChatMessage, ChatMessageAction) onMessageAction;
   final ValueChanged<String> onOpenQuote;
@@ -45,11 +46,11 @@ class _ChatMessageListState extends State<ChatMessageList> {
 
   final _scrollController = ScrollController();
   late String _lastPersonaId;
-  late int _lastMessageCount;
+  String? _lastAnchor;
   String? _lastMessageId;
   late bool _lastIsGenerating;
   late int _lastScrollSignal;
-  String? _anchorId;
+  String? get _anchorId => widget.state.chatAnchorId;
 
   bool get _isNearBottom =>
       !_scrollController.hasClients ||
@@ -58,7 +59,6 @@ class _ChatMessageListState extends State<ChatMessageList> {
   @override
   void initState() {
     super.initState();
-    _anchorId = widget.targetId;
     _syncSnapshots();
     widget.state.streamingContentNotifier.addListener(_onStreamingContentChanged);
   }
@@ -83,7 +83,7 @@ class _ChatMessageListState extends State<ChatMessageList> {
   void _syncSnapshots() {
     final messages = widget.state.messages;
     _lastPersonaId = widget.persona.id;
-    _lastMessageCount = messages.length;
+    _lastAnchor = _anchorId;
     _lastMessageId = messages.isEmpty ? null : messages.last.id;
     _lastIsGenerating = widget.state.isGenerating;
     _lastScrollSignal = widget.scrollSignal;
@@ -122,38 +122,56 @@ class _ChatMessageListState extends State<ChatMessageList> {
 
     final personaChanged = widget.persona.id != _lastPersonaId;
     final signalChanged = widget.scrollSignal != _lastScrollSignal;
-    final newMessageArrived = messages.length > _lastMessageCount ||
-        (lastMsgId != null && lastMsgId != _lastMessageId);
+    final newMessageArrived = lastMsgId != null && lastMsgId != _lastMessageId;
+    final leftAnchor = _lastAnchor != null && _anchorId == null;
     final startedGenerating = state.isGenerating && !_lastIsGenerating;
 
     _syncSnapshots();
 
-    if (signalChanged) {
-      _anchorId = widget.targetId;
-    } else if (personaChanged ||
-        (newMessageArrived && messages.lastOrNull?.role == MessageRole.user) ||
-        (_anchorId != null && !messages.any((m) => m.id == _anchorId))) {
-      _anchorId = null;
-    }
     if (_anchorId != null) return;
-    if (personaChanged) {
+    if (personaChanged || leftAnchor) {
       _scrollToLatest(animate: false);
-    } else if (signalChanged || newMessageArrived ||
-        (startedGenerating && _isNearBottom)) {
+    } else if (signalChanged || ((newMessageArrived || startedGenerating) && _isNearBottom)) {
       _scrollToLatest(animate: true);
     }
+  }
+
+  Future<void> _loadPage({bool newer = false}) async {
+    final owner = widget.persona.id;
+    try {
+      await widget.state.loadChatPage(newer: newer);
+    } catch (_) {
+      if (mounted && widget.persona.id == owner) {
+        showCladeToast(context, context.l10n.chatManageFailed, isError: true);
+      }
+    }
+  }
+
+  bool _onScroll(ScrollNotification notice) {
+    if (notice.depth != 0 || notice is! ScrollUpdateNotification) return false;
+    final delta = notice.scrollDelta ?? 0;
+    final position = notice.metrics;
+    // The live list is reversed. In both layouts the original rows keep their
+    // offset when the older sliver grows away from the reader.
+    final focus = _anchorId != null;
+    if ((!focus && delta > 0 && position.extentAfter < 160) ||
+        (focus && delta < 0 && position.extentBefore < 160)) {
+      unawaited(_loadPage());
+    } else if (focus && delta > 0 && position.extentAfter < 160) {
+      unawaited(_loadPage(newer: true));
+    }
+    return false;
   }
 
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
     final persona = widget.persona;
-    final messages = state.messages;
-    final hasGeneratingTail = state.isGenerating;
+    final messages = state.visibleChatMessages;
+    final hasGeneratingTail = _anchorId == null && state.isGenerating;
     final totalCount = messages.length + (hasGeneratingTail ? 1 : 0);
     final useShrinkWrap = totalCount <= _shortThreadShrinkWrapLimit;
 
-    final byId = {for (final message in messages) message.id: message};
     Widget buildRow(BuildContext context, int index) {
       if (index == messages.length) {
         return ValueListenableBuilder<String>(
@@ -195,10 +213,11 @@ class _ChatMessageListState extends State<ChatMessageList> {
               prev.role != MessageRole.assistant ||
               showTimeDivider);
 
-      final isLastAssistant = msg.role == MessageRole.assistant &&
+      final isLastAssistant = _anchorId == null && msg.role == MessageRole.assistant &&
           index == messages.length - 1 &&
           !state.isGenerating;
 
+      final quote = state.quotedChatMessage(msg.replyToMessageId);
       final row = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -212,8 +231,8 @@ class _ChatMessageListState extends State<ChatMessageList> {
             onRegenerate: isLastAssistant
                 ? () => widget.onMessageAction(msg, ChatMessageAction.regenerate) : null,
             onAction: (action) => widget.onMessageAction(msg, action),
-            quotedMessage: byId[msg.replyToMessageId],
-            onOpenQuote: byId.containsKey(msg.replyToMessageId)
+            quotedMessage: quote,
+            onOpenQuote: quote != null
                 ? () => widget.onOpenQuote(msg.replyToMessageId!) : null,
             selectionMode: widget.selectedIds.isNotEmpty,
             selected: widget.selectedIds.contains(msg.id),
@@ -240,7 +259,9 @@ class _ChatMessageListState extends State<ChatMessageList> {
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 760),
-        child: anchor < 0
+        child: NotificationListener<ScrollNotification>(
+          onNotification: _onScroll,
+          child: anchor < 0
             ? ListView.builder(
                 key: ValueKey('chat-stream-${persona.id}'),
                 controller: _scrollController,
@@ -281,13 +302,14 @@ class _ChatMessageListState extends State<ChatMessageList> {
                     bottom: 8,
                     right: 20,
                     child: FilledButton.tonalIcon(
-                      onPressed: () => setState(() => _anchorId = null),
+                      onPressed: state.backToLatestChat,
                       icon: const Icon(Icons.arrow_downward_rounded, size: 16),
                       label: Text(context.l10n.backToLatest),
                     ),
                   ),
                 ],
               ),
+        ),
       ),
     );
   }

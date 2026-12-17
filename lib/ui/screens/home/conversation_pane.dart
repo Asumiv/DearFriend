@@ -29,7 +29,6 @@ class ConversationPane extends StatefulWidget {
     required this.isWide,
     required this.sidebarOpen,
     required this.scrollSignal,
-    required this.targetId,
     required this.isChatActive,
     required this.onToggleSidebar,
     required this.onNewFriend,
@@ -43,7 +42,6 @@ class ConversationPane extends StatefulWidget {
   final bool isWide;
   final bool sidebarOpen;
   final int scrollSignal;
-  final String? targetId;
   final bool Function() isChatActive;
   final VoidCallback onToggleSidebar;
   final VoidCallback onNewFriend;
@@ -57,7 +55,7 @@ class ConversationPane extends StatefulWidget {
 }
 
 class _ConversationPaneState extends State<ConversationPane> {
-  final _quoteByPersona = <String, String>{};
+  final _quoteByPersona = <String, ChatMessage>{};
   final _selectionByPersona = <String, Set<String>>{};
 
   String _messagePreview(ChatMessage message, AppL10n l10n) {
@@ -112,7 +110,7 @@ class _ConversationPaneState extends State<ConversationPane> {
       if (mounted) {
         setState(() {
           _selectionByPersona[persona.id]?.removeAll(ids);
-          if (ids.contains(_quoteByPersona[persona.id])) _quoteByPersona.remove(persona.id);
+          if (ids.contains(_quoteByPersona[persona.id]?.id)) _quoteByPersona.remove(persona.id);
         });
       }
     } catch (_) {
@@ -121,8 +119,15 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Future<void> _showChatFavorites(AppState state, Persona persona) async {
-    final rows = state.messages.where((m) => m.pinned || m.favorite).toList().reversed.toList();
     final l10n = context.l10n;
+    final List<ChatMessage> rows;
+    try {
+      rows = await state.markedChatMessages(persona.id);
+    } catch (_) {
+      if (mounted) showCladeToast(context, l10n.chatManageFailed, isError: true);
+      return;
+    }
+    if (!mounted || state.activePersonaId != persona.id) return;
     final id = await showCladeModal<String>(
       context: context, title: l10n.chatFavorites, subtitle: persona.name, maxWidth: 580,
       bodyBuilder: (ctx) => ConstrainedBox(
@@ -165,11 +170,15 @@ class _ConversationPaneState extends State<ConversationPane> {
       );
 
   Future<void> _exportChat(
-    AppState state, Persona persona, List<ChatMessage> messages, {required bool image}
+    AppState state, Persona persona, {Set<String>? selectedIds, required bool image}
   ) async {
-    if (messages.isEmpty) return;
     final l10n = context.l10n;
     try {
+      // Export history is an explicit whole-chat action, never the viewport.
+      final messages = selectedIds == null
+          ? await state.allChatMessagesForExport(persona.id)
+          : await state.selectedChatMessages(persona.id, Set.of(selectedIds));
+      if (!mounted || state.activePersonaId != persona.id || messages.isEmpty) return;
       final bytes = image ? await ChatExportService.asPng(
         messages: messages, personaName: persona.name,
         userName: persona.userNickname.trim().isEmpty ? l10n.chatExportUser : persona.userNickname,
@@ -202,7 +211,7 @@ class _ConversationPaneState extends State<ConversationPane> {
         case ChatMessageAction.copy:
           await Clipboard.setData(ClipboardData(text: message.content));
         case ChatMessageAction.quote:
-          setState(() => _quoteByPersona[persona.id] = message.id);
+          setState(() => _quoteByPersona[persona.id] = message);
         case ChatMessageAction.favorite:
           await state.updateChatMessage(message, favorite: !message.favorite);
         case ChatMessageAction.pin:
@@ -260,10 +269,9 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Widget _buildMessageSelection(
-    BuildContext context, AppState state, Persona persona, List<ChatMessage> selected,
+    BuildContext context, AppState state, Persona persona, Set<String> ids,
   ) {
     final t = context.l10n;
-    final ids = selected.map((m) => m.id).toSet();
     return ColoredBox(
       color: context.warm.primaryWash,
       child: Padding(
@@ -271,22 +279,35 @@ class _ConversationPaneState extends State<ConversationPane> {
         child: Wrap(
           crossAxisAlignment: WrapCrossAlignment.center, spacing: 6, runSpacing: 2,
           children: [
-            Text(t.chatSelected(selected.length)),
-            TextButton(onPressed: () => setState(() {
-              _selectionByPersona[persona.id] = state.messages.map((m) => m.id).toSet();
-            }), child: Text(t.chatSelectAll)),
+            Text(t.chatSelected(ids.length)),
+            TextButton(onPressed: () async {
+              try {
+                final all = await state.allChatMessageIds(persona.id);
+                if (mounted && state.activePersonaId == persona.id) {
+                  setState(() => _selectionByPersona[persona.id] = all.toSet());
+                }
+              } catch (_) {
+                if (mounted) showCladeToast(this.context, t.chatManageFailed, isError: true);
+              }
+            }, child: Text(t.chatSelectAll)),
             IconButton(
               tooltip: t.copy,
               icon: const Icon(Icons.copy_rounded, size: 18),
               onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: _exportChatText(selected, persona, t)));
-                if (mounted) showCladeToast(this.context, t.copiedToClipboard);
+                try {
+                  final selected = await state.selectedChatMessages(persona.id, Set.of(ids));
+                  if (!mounted || state.activePersonaId != persona.id) return;
+                  await Clipboard.setData(ClipboardData(text: _exportChatText(selected, persona, t)));
+                  if (mounted) showCladeToast(this.context, t.copiedToClipboard);
+                } catch (_) {
+                  if (mounted) showCladeToast(this.context, t.chatManageFailed, isError: true);
+                }
               },
             ),
             IconButton(tooltip: t.chatExportText, icon: const Icon(Icons.file_download_outlined, size: 18),
-                onPressed: () => _exportChat(state, persona, selected, image: false)),
+                onPressed: () => _exportChat(state, persona, selectedIds: ids, image: false)),
             IconButton(tooltip: t.chatExportImage, icon: const Icon(Icons.image_outlined, size: 18),
-                onPressed: () => _exportChat(state, persona, selected, image: true)),
+                onPressed: () => _exportChat(state, persona, selectedIds: ids, image: true)),
             IconButton(tooltip: t.deleteMessage, icon: const Icon(Icons.delete_outline, size: 18),
                 onPressed: () => _confirmMessageDeletion(state, persona, ids)),
             IconButton(tooltip: t.close, icon: const Icon(Icons.close, size: 18),
@@ -312,9 +333,9 @@ class _ConversationPaneState extends State<ConversationPane> {
       case 'favorites':
         unawaited(_showChatFavorites(state, persona));
       case 'exportImage':
-        unawaited(_exportChat(state, persona, state.messages, image: true));
+        unawaited(_exportChat(state, persona, image: true));
       case 'exportText':
-        unawaited(_exportChat(state, persona, state.messages, image: false));
+        unawaited(_exportChat(state, persona, image: false));
       case 'clear':
         confirmClearChat(context, persona);
     }
@@ -348,9 +369,11 @@ class _ConversationPaneState extends State<ConversationPane> {
     final composerNavigationRevision = state.navigationRevision;
     final lastMessage = state.messages.lastOrNull;
     final selectedIds = _selectionByPersona[persona.id] ?? const <String>{};
-    final selected = state.messages.where((m) => selectedIds.contains(m.id)).toList();
-    final quoteTarget = state.messages.where((m) => m.id == _quoteByPersona[persona.id]).firstOrNull;
-    final latestPinned = state.messages.where((m) => m.pinned).lastOrNull;
+    final chosenQuote = _quoteByPersona[persona.id];
+    final quoteTarget = chosenQuote == null ? null : state.visibleChatMessages
+        .where((m) => m.id == chosenQuote.id).firstOrNull ??
+            state.quotedChatMessage(chosenQuote.id) ?? chosenQuote;
+    final latestPinned = state.latestPinnedMessage;
 
     return Column(
       children: [
@@ -407,9 +430,9 @@ class _ConversationPaneState extends State<ConversationPane> {
             ),
           ),
 
-        if (selected.isNotEmpty)
-          _buildMessageSelection(context, state, persona, selected),
-        if (latestPinned != null && selected.isEmpty)
+        if (selectedIds.isNotEmpty)
+          _buildMessageSelection(context, state, persona, selectedIds),
+        if (latestPinned != null && selectedIds.isEmpty)
           InkWell(
             onTap: () => widget.onOpenChat(latestPinned.id),
             child: Padding(
@@ -428,8 +451,7 @@ class _ConversationPaneState extends State<ConversationPane> {
             state: state,
             persona: persona,
             scrollSignal: widget.scrollSignal,
-            targetId: widget.targetId,
-            selectedIds: selected.map((m) => m.id).toSet(),
+            selectedIds: selectedIds,
             onMessageAction: (message, action) =>
                 unawaited(_handleMessageAction(state, persona, message, action)),
             onOpenQuote: (id) => widget.onOpenChat(id),
@@ -569,13 +591,16 @@ class _ConversationPaneState extends State<ConversationPane> {
           onTogglePacing: state.toggleHumanizedPacingForActive,
           onTypingActivity: state.notifyUserTypingActivity,
           onDispatch: (text, images, revision, accept) {
-            final quoteId = _quoteByPersona[persona.id];
+            final quoteId = _quoteByPersona[persona.id]?.id;
             return state.sendMessage(
               text, images: images, replyToMessageId: quoteId,
               consumeDraftFor: persona.id, expectedDraftRevision: revision,
               onAccepted: () {
                 accept();
-                if (mounted && quoteId != null && _quoteByPersona[persona.id] == quoteId) {
+                if (mounted && state.activePersonaId == persona.id && state.chatAnchorId != null) {
+                  widget.onOpenChat(null);
+                }
+                if (mounted && quoteId != null && _quoteByPersona[persona.id]?.id == quoteId) {
                   setState(() => _quoteByPersona.remove(persona.id));
                 }
               },

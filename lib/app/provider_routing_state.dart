@@ -148,6 +148,7 @@ extension _ProviderRoutingActions on AppState {
     required _LiveProviderRoute route,
     required List<ChatMessage> history,
     required Set<String> visibleUncompressedIds,
+    required Future<bool> Function() snapshotCurrent,
     required bool Function() mayContinue,
     required Future<void> abortTrigger,
   }) async {
@@ -207,7 +208,7 @@ extension _ProviderRoutingActions on AppState {
         messages: [{'role': 'user', 'content': parts}],
         maxTokens: maxOutput,
         abortTrigger: abortTrigger,
-        mayDispatch: () => mayContinue() &&
+        mayDispatch: () async => await snapshotCurrent() && mayContinue() &&
             _routeStillMatches(source, ProviderRouteKind.vision, route) &&
             providerCapability(destination).vision != false,
       );

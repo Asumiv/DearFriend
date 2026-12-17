@@ -22,6 +22,12 @@ class OpenAiApiException implements Exception {
       statusCode != null ? '[$statusCode] $message' : message;
 }
 
+/// No bytes were sent. A caller may rebuild a stale snapshot once, but only
+/// after rechecking that the originating conversation/route is still active.
+class DispatchNotAuthorized extends OpenAiApiException {
+  const DispatchNotAuthorized() : super('Request canceled before sending');
+}
+
 class ApiEndpointPolicyException extends OpenAiApiException {
   const ApiEndpointPolicyException(this.security)
       : super('API endpoint is invalid, blocked, or requires confirmation.');
@@ -122,7 +128,7 @@ class OpenAiChatService {
     int? maxTokens,
     Future<void>? abortTrigger,
     Future<void> Function()? onAccepted,
-    bool Function()? mayDispatch,
+    FutureOr<bool> Function()? mayDispatch,
   }) async* {
     await _validateEndpoint(provider);
     _validateModel(provider);
@@ -143,8 +149,8 @@ class OpenAiChatService {
       ),
     );
 
-    if (mayDispatch?.call() == false) {
-      throw const OpenAiApiException('Request canceled before sending');
+    if (mayDispatch != null && !await mayDispatch()) {
+      throw const DispatchNotAuthorized();
     }
     final attempt = _usage(provider, ApiRequestKind.stream, messages);
     try {
@@ -339,7 +345,7 @@ class OpenAiChatService {
     int? maxTokens,
     Future<void>? abortTrigger,
     Future<void> Function()? onAccepted,
-    bool Function()? mayDispatch,
+    FutureOr<bool> Function()? mayDispatch,
   }) async {
     await _validateEndpoint(provider);
     _validateModel(provider);
@@ -354,8 +360,8 @@ class OpenAiChatService {
         stream: false,
       ),
     );
-    if (mayDispatch?.call() == false) {
-      throw const OpenAiApiException('Request canceled before sending');
+    if (mayDispatch != null && !await mayDispatch()) {
+      throw const DispatchNotAuthorized();
     }
     final attempt = _usage(provider, ApiRequestKind.completion, messages);
     try {
