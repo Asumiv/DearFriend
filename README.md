@@ -247,3 +247,15 @@ flutter build ios --release --no-codesign
 - iOS：`DearFriend-<版本号>-ios-unsigned.ipa`（未签名 IPA）
 
 </details>
+
+---
+
+## 许可证
+
+除另有说明外，DearFriend 项目有权授权的源代码采用 [Mozilla Public License 2.0（MPL-2.0）](./LICENSE)。
+
+> This Source Code Form is subject to the terms of the Mozilla Public
+> License, v. 2.0. If a copy of the MPL was not distributed with this
+> file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+第三方依赖和第三方代码沿用各自的许可证。除非另有明确授权，DearFriend 的应用图标、标识及内置默认头像不在本代码许可证的授权范围内。

@@ -247,3 +247,15 @@ The repository includes `.github/workflows/build.yml` (all platforms) and `.gith
 - iOS: `DearFriend-<version>-ios-unsigned.ipa` (unsigned IPA)
 
 </details>
+
+---
+
+## License
+
+Unless otherwise noted, DearFriend's source code that the project has the right to license is available under the [Mozilla Public License 2.0 (MPL-2.0)](./LICENSE).
+
+> This Source Code Form is subject to the terms of the Mozilla Public
+> License, v. 2.0. If a copy of the MPL was not distributed with this
+> file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+Third-party dependencies and code remain under their respective licenses. This code license does not grant rights to the DearFriend app icon, branding, or bundled default avatars unless separately licensed.
