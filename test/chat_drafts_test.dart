@@ -452,6 +452,24 @@ void main() {
       await tester.pump();
       expect(state.activeDraft.images, hasLength(1));
       expect(find.text('Draft'), findsWidgets);
+
+      // A hidden chat stays mounted. Its grace timer must still read the live
+      // active tab instead of trusting the cached widget built while visible.
+      final countBeforeLeaving = state.messages.length;
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded).last);
+      await tester.pump();
+      expect(find.text('Undo send'), findsOneWidget);
+      await tester.tap(find.text(AppL10n.en.navFriends).first);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 4));
+      expect(state.messages, hasLength(countBeforeLeaving));
+      expect(requests, 0);
+      await tester.tap(find.text(AppL10n.en.navChat).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.widget<TextField>(field).controller!.text, 'only for A');
+      expect(state.activeDraft.images.single.bytes, png);
+
       await tester.tap(find.byIcon(Icons.arrow_upward_rounded).last);
       await tester.pump();
       expect(find.text('Undo send'), findsOneWidget);

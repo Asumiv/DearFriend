@@ -266,6 +266,27 @@ void main() {
     await tester.tap(find.text(t.cancel).last);
     await settle();
     expect(state.messages.any((m) => m.id == 'menu-target'), isTrue);
+
+    // A hidden workspace keeps its UI state, but a different friend must not
+    // inherit the selection or reply target when the chat pane is reused.
+    final replyPreview = find.byKey(const ValueKey('chat-reply-preview'));
+    await tester.tap(find.text(t.navFriends).first);
+    await settle();
+    expect(replyPreview, findsNothing);
+    await tester.tap(find.text(t.navChat).first);
+    await settle();
+    expect(replyPreview, findsOneWidget);
+    expect(find.text(t.chatSelected(1)), findsOneWidget);
+
+    final otherId = state.personas.firstWhere((p) => p.id != friend).id;
+    await tester.runAsync(() => state.selectPersona(otherId));
+    await settle();
+    expect(replyPreview, findsNothing);
+    expect(find.text(t.chatSelected(1)), findsNothing);
+    await tester.runAsync(() => state.selectPersona(friend));
+    await settle();
+    expect(replyPreview, findsOneWidget);
+    expect(find.text(t.chatSelected(1)), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
