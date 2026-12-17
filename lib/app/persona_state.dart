@@ -7,6 +7,7 @@ extension _PersonaActions on AppState {
     _providerRegistry.reload(await _store.getProviders());
 
     _roster.entries = await _store.getPersonas();
+    await _refreshChatUnread();
     _imChannels = await _store.getImChannels();
     await _imManager.syncBindings(_imChannels);
     if (_roster.entries.isEmpty) {
@@ -55,27 +56,52 @@ extension _PersonaActions on AppState {
   }
 
   Future<void> _selectPersonaImpl(String personaId) async {
+    bool selectable() => _roster.visible.any((p) => p.id == personaId);
+    if (!selectable()) return;
     final previousPersonaId = _roster.activeId;
-    if (previousPersonaId == personaId || !_roster.visible.any((p) => p.id == personaId)) return;
+    if (previousPersonaId == personaId) {
+      // A tap on the current friend cancels a different switch that hasn't
+      // published yet (e.g. still saving a partial streamed reply).
+      if (_roster.pendingSelection case final pending? when pending != personaId) {
+        _roster.selectionSequence++;
+        _roster.pendingSelection = null;
+      }
+      return;
+    }
+
+    final seq = ++_roster.selectionSequence;
+    _roster.pendingSelection = personaId;
     _drafts.markNavigation();
+    bool current() => !_disposed && seq == _roster.selectionSequence && selectable();
 
-    // Persist any already-generated bubbles or streamed partial text before
-    // leaving the current persona so nothing is lost on switch.
-    _cancelInAppDebounce();
-    await _flushAndStopGeneration(savePartial: true, recordTurn: true);
+    try {
+      // Persist already generated bubbles once, before whichever navigation
+      // wins. A faster second switch must not overtake the same write.
+      _cancelInAppDebounce();
+      final flush = _roster.selectionFlush ??=
+          _flushAndStopGeneration(savePartial: true, recordTurn: true);
+      try {
+        await flush;
+      } finally {
+        if (identical(_roster.selectionFlush, flush)) _roster.selectionFlush = null;
+      }
+      if (!current()) return;
+      _roster.activeId = personaId;
+      _care.unread.remove(personaId);
+      await _loadActivePersonaData();
+      if (!current() || _roster.activeId != personaId) return;
+      _safeNotifyListeners();
 
-    _roster.activeId = personaId;
-    _care.unread.remove(personaId);
-    await _loadActivePersonaData();
-    _safeNotifyListeners();
+      final prefs = await SharedPreferences.getInstance();
+      if (!current() || _roster.activeId != personaId) return;
+      await prefs.setString(AppState._prefActivePersonaId, personaId);
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(AppState._prefActivePersonaId, personaId);
-
-    // Opportunistically distill memories for the persona we just chatted with
-    // in the background so switching away preserves long-term context too.
-    if (_settings.autoMemoryEnabled && previousPersonaId != null) {
-      unawaited(_maybeExtractMemoryOnLeave(previousPersonaId));
+      // Distill memories only for a friend this navigation actually left.
+      if (_settings.autoMemoryEnabled && previousPersonaId != null) {
+        unawaited(_maybeExtractMemoryOnLeave(previousPersonaId));
+      }
+    } finally {
+      if (seq == _roster.selectionSequence) _roster.pendingSelection = null;
     }
   }
 
@@ -112,6 +138,7 @@ extension _PersonaActions on AppState {
           content: toSave.greeting.trim(),
           createdAt: DateTime.now(),
         ),
+        trackUnread: false,
       );
     }
     _roster.entries = await _store.getPersonas();
@@ -268,6 +295,9 @@ class _PersonaRoster {
   }
   String? activeId;
   int loadSequence = 0;
+  int selectionSequence = 0;
+  String? pendingSelection;
+  Future<void>? selectionFlush;
 
   Persona? get active => visible.where((p) => p.id == activeId).firstOrNull;
 

@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 14;
+  static const _dbVersion = 15;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -160,6 +160,7 @@ class DatabaseHelper {
     await _createSyncTombstonesTable(db);
     await _createDraftTables(db);
     await _createHistoryAccess(db);
+    await _createChatReadState(db);
   }
 
   static const _memoryV9Columns = <String, String>{
@@ -345,6 +346,7 @@ class DatabaseHelper {
       await _addColumnIfMissing(db, 'personas', 'roster_meta', 'TEXT');
     }
     if (oldVersion < 14) await _createHistoryAccess(db);
+    if (oldVersion < 15) await _createChatReadState(db, baselineExisting: true);
     if (oldVersion < 8) {
       await db.execute('''
         CREATE INDEX IF NOT EXISTS idx_messages_persona_group
@@ -363,6 +365,58 @@ class DatabaseHelper {
       "OR COALESCE(TRIM(source,$_whiteSpace),'')!='' OR ($_emptyBody))";
   static const modelEligibleSql = "is_error=0 AND context_excluded=0 "
       "AND COALESCE(TRIM(source,$_whiteSpace),'')!='local_care' AND NOT ($_emptyBody)";
+
+  // Read progress is device-local. This ledger records newly received
+  // assistant or external messages, not every row in a restored history.
+  static const chatIncomingSql = "is_error=0 AND alternative_to_id IS NULL "
+      "AND NOT ($_emptyBody) AND (role='assistant' OR "
+      "(role='user' AND COALESCE(TRIM(source,$_whiteSpace),'') "
+      "NOT IN ('','proactive','local_care')))";
+
+  Future<void> _createChatReadState(Database db, {bool baselineExisting = false}) async {
+    await db.execute("""CREATE TABLE IF NOT EXISTS chat_read_cursors (
+      persona_id TEXT PRIMARY KEY REFERENCES personas(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      position INTEGER NOT NULL
+    )""");
+    await db.execute("""CREATE TABLE IF NOT EXISTS chat_unread_messages (
+      message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      persona_id TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      position INTEGER NOT NULL
+    )""");
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_chat_unread_persona_position '
+        'ON chat_unread_messages(persona_id,created_at,position)');
+    final cols = (await db.rawQuery('PRAGMA table_info(messages)')).map((r) => r['name']).toSet();
+    if (!cols.containsAll({'id','persona_id','created_at','role','content','is_error',
+        'source','image_paths','alternative_to_id'})) {
+      return;
+    }
+    // Reordering/edits do not manufacture new unread events. A row that is no
+    // longer a genuine incoming message is removed from the ledger.
+    await db.execute("""CREATE TRIGGER IF NOT EXISTS chat_unread_after_message_update
+        AFTER UPDATE ON messages BEGIN
+        DELETE FROM chat_unread_messages WHERE message_id=OLD.id AND (
+          NEW.id!=OLD.id OR NEW.persona_id!=OLD.persona_id OR NOT EXISTS (
+            SELECT 1 FROM messages WHERE id=NEW.id AND ($chatIncomingSql)
+          )
+        );
+        UPDATE chat_unread_messages SET created_at=NEW.created_at,position=NEW.rowid
+          WHERE message_id=NEW.id;
+      END""");
+    final personaCols = await db.rawQuery('PRAGMA table_info(personas)');
+    if (!baselineExisting || !personaCols.any((r) => r['name'] == 'id')) return;
+    // One indexed tail lookup per friend. Upgrading must not turn existing
+    // transcripts into thousands of new notifications.
+    await db.execute("""INSERT OR IGNORE INTO chat_read_cursors
+      (persona_id,message_id,created_at,position)
+      SELECT p.id,m.id,m.created_at,m.rowid FROM personas p
+      JOIN messages m ON m.rowid = (
+        SELECT rowid FROM messages WHERE persona_id=p.id
+        ORDER BY created_at DESC,rowid DESC LIMIT 1
+      )""");
+  }
 
   // A transactionally consistent revision for request-scoped snapshots. Triggers
   // also see database imports, cascade deletes and writes from other connections.

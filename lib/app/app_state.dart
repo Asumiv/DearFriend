@@ -4,7 +4,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, debugPrint, mapEquals, visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,6 +48,7 @@ import 'app_info.dart';
 import 'app_l10n.dart';
 
 part 'chat_state.dart';
+part 'chat_read_state.dart';
 part 'chat_paging_state.dart';
 part 'memory_state.dart';
 part 'persona_state.dart';
@@ -131,6 +133,7 @@ class AppState extends ChangeNotifier {
         );
     _ownsCloudSync = cloudSyncCoordinator == null;
     _store.onDataMutated = _cloudSync.markLocalDirty;
+    _store.onChatUnreadChanged = _onChatUnreadChanged;
     final existingUsageListener = _chatService.onRequestUsage;
     _chatService.onRequestUsage = (attempt) {
       _providerPolicy.record(attempt);
@@ -229,6 +232,7 @@ class AppState extends ChangeNotifier {
   final _memoryWork = _MemoryWork();
   final _imWork = _ImRuntime();
   final _contextUsage = _ContextUsageCache();
+  final _chatRead = _ChatReadState();
 
   ValueNotifier<String> get streamingContentNotifier => _chat.output.notifier;
   int _conversationEpochFor(String personaId) => _chat.epochFor(personaId);
@@ -284,6 +288,18 @@ class AppState extends ChangeNotifier {
   bool get proactiveDeliverToIm => _settings.proactiveDeliverToIm;
   bool hasUnreadProactive(String personaId) =>
       _care.unread.contains(personaId);
+
+  int unreadChatCount(String personaId) => _chatRead.status[personaId]?.count ?? 0;
+  String? firstUnreadChatId(String personaId) => _chatRead.status[personaId]?.firstId;
+
+  Future<void> markChatReadThrough(
+    String personaId,
+    String messageId, {
+    bool Function()? mayMarkRead,
+  }) => _markChatReadThroughImpl(personaId, messageId, mayMarkRead: mayMarkRead);
+
+  @visibleForTesting
+  Future<void> get chatUnreadSettled => _waitForChatUnreadSettled();
   bool isSendingProactiveFor(String personaId) =>
       _care.running.contains(personaId);
   bool get isWaitingDebounce =>
@@ -861,6 +877,7 @@ class AppState extends ChangeNotifier {
       _cloudSync.dispose();
     }
     _store.onDataMutated = null;
+    _store.onChatUnreadChanged = null;
     _chat.dispose();
     _chatService.dispose();
     _providerUsage.dispose();

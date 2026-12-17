@@ -10,6 +10,7 @@ import 'app_state.dart';
 import '../services/sync/cloud_sync_engine.dart';
 
 part 'care_l10n.dart';
+part 'chat_time_l10n.dart';
 part 'provider_routing_l10n.dart';
 part 'friend_manager_l10n.dart';
 part 'sync_review_l10n.dart';

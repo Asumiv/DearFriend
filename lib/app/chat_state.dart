@@ -460,6 +460,7 @@ extension _ChatActions on AppState {
           content: latest.greeting.trim(),
           createdAt: DateTime.now(),
         ),
+        trackUnread: false,
       );
     }
     _roster.entries = await _store.getPersonas();

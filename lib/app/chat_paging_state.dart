@@ -12,6 +12,7 @@ class _ChatPages {
   bool focusOlder = false;
   bool focusNewer = false;
   String? anchor;
+  bool readingRestored = false;
   List<ChatMessage> focused = const [];
   Map<String, ChatMessage> recentQuotes = {};
   Map<String, ChatMessage> focusedQuotes = {};
@@ -31,6 +32,7 @@ class _ChatPages {
     focusRead++;
     pendingPage = null;
     anchor = null;
+    readingRestored = false;
     focused = const [];
     focusedQuotes = {};
     focusOlder = false;
@@ -50,6 +52,9 @@ extension ChatPaging on AppState {
   static const _radius = 25;
 
   String? get chatAnchorId => _paging.anchor;
+  /// A centered reading window has the same bounded layout as a search
+  /// result, but does not highlight a hit or replace the user's return point.
+  bool get isChatReadingRestored => _paging.readingRestored;
   List<ChatMessage> get visibleChatMessages =>
       UnmodifiableListView(_paging.anchor == null ? _messages : _paging.focused);
 
@@ -155,18 +160,38 @@ extension ChatPaging on AppState {
     return true;
   }
 
-  Future<bool> openChatMessage(String id, String targetId) async {
-    if (!_isPageOwner(id)) return false;
+  Future<bool> openChatMessage(
+    String personaId,
+    String targetId, {
+    bool Function()? mayPublish,
+  }) => _openChatWindow(personaId, targetId, restored: false, mayPublish: mayPublish);
+
+  Future<bool> restoreChatReading(
+    String personaId,
+    String messageId, {
+    bool Function()? mayPublish,
+  }) => _openChatWindow(personaId, messageId, restored: true, mayPublish: mayPublish);
+
+  Future<bool> _openChatWindow(
+    String id,
+    String targetId, {
+    required bool restored,
+    bool Function()? mayPublish,
+  }) async {
+    if (!_isPageOwner(id) || !(mayPublish?.call() ?? true)) return false;
     final seq = ++_paging.focusRead;
     _paging.pendingPage = null;
-    while (_isPageOwner(id) && seq == _paging.focusRead) {
+    bool current() => _isPageOwner(id) && seq == _paging.focusRead &&
+        (mayPublish?.call() ?? true);
+    while (current()) {
       final revision = await _store.historyRevisionFor(id);
       final rows = await _store.getMessageWindow(id, targetId, radius: _radius);
       final quotes = await _pageQuotes(id, rows);
       if (revision != await _store.historyRevisionFor(id)) continue;
-      if (!_isPageOwner(id) || seq != _paging.focusRead) return false;
+      if (!current()) return false;
       if (!rows.any((m) => m.id == targetId)) return false;
       _applyFocus(targetId, rows, quotes);
+      _paging.readingRestored = restored;
       _safeNotifyListeners();
       return true;
     }

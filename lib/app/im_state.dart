@@ -154,7 +154,19 @@ extension _ImActions on AppState {
     );
     await _store.insertMessage(userMsg);
     if (_roster.activeId == persona.id) {
-      _messages = [..._messages, userMsg];
+      // A delayed external event can have an earlier persisted timestamp.
+      // Use SQLite's millisecond ordering and append after all equal times
+      // (the newest rowid), instead of moving the date/unread boundary to tail.
+      final millis = userMsg.createdAt.millisecondsSinceEpoch;
+      final at = _messages.lastIndexWhere(
+        (m) => m.createdAt.millisecondsSinceEpoch <= millis,
+      ) + 1;
+      // Older-than-window rows are read when the reader requests that page.
+      if (at > 0 || !_paging.older || _messages.isEmpty) {
+        _messages = [
+          ..._messages.take(at), userMsg, ..._messages.skip(at),
+        ];
+      }
     }
 
     final latestPersona = await _store.getPersona(persona.id) ?? persona;

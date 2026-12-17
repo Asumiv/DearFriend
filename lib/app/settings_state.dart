@@ -1,5 +1,30 @@
 part of 'app_state.dart';
 
+/// A device-local display preference. Dates remain visible in all three modes.
+enum MessageTimeMode {
+  interval,
+  everyMessage,
+  hidden;
+
+  static MessageTimeMode fromPreference(Object? value) => switch (value) {
+    'everyMessage' => everyMessage,
+    'hidden' => hidden,
+    _ => interval,
+  };
+}
+
+extension ChatTimeSettings on AppState {
+  MessageTimeMode get messageTimeMode => _settings.messageTimeMode;
+
+  Future<void> setMessageTimeMode(MessageTimeMode mode) async {
+    if (mode == _settings.messageTimeMode) return;
+    _settings.messageTimeMode = mode;
+    _safeNotifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_AppSettings.messageTimeModeKey, mode.name);
+  }
+}
+
 // Compatibility slice: AppState keeps its public API and notification owner.
 extension _SettingsActions on AppState {
   Future<void> _setThemeModeImpl(ThemeMode mode) async {
@@ -134,6 +159,8 @@ extension _SettingsActions on AppState {
 class _AppSettings {
   _AppSettings({required this.messageDebounceEnabled});
 
+  static const messageTimeModeKey = 'chat_message_time_mode';
+  MessageTimeMode messageTimeMode = MessageTimeMode.interval;
   ThemeMode themeMode = ThemeMode.system;
   AppLanguage language = AppLanguage.zhHans;
   bool autoMemoryEnabled = true;
@@ -156,6 +183,7 @@ class _AppSettings {
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,
     };
+    messageTimeMode = MessageTimeMode.fromPreference(prefs.get(messageTimeModeKey));
     language = AppLanguage.fromCode(prefs.getString(AppState._prefLanguage));
     ctrlEnterToSend = prefs.getBool('composer_ctrl_enter_to_send') ?? false;
     autoMemoryEnabled = prefs.getBool(AppState._prefAutoMemoryEnabled) ?? true;

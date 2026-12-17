@@ -438,7 +438,16 @@ void main() {
       expect(find.text('马上回复你！'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
+      // The viewport can start a read receipt during the preceding frame.
+      // Let the real SQLite worker and the widget test's fake-zone future
+      // finish together before closing that database connection.
+      var readSettled = false;
+      unawaited(state.chatUnreadSettled.then<void>((_) => readSettled = true));
+      for (var i = 0; i < 100 && !readSettled; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      expect(readSettled, isTrue);
       state.dispose();
       await tester.runAsync(() => dbHelper.close());
     });

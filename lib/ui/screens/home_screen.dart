@@ -15,6 +15,7 @@ import '../widgets/about_section.dart';
 import '../widgets/clade_command_palette.dart';
 import '../widgets/clade_ui.dart';
 import 'home/chat_context_actions.dart';
+import 'home/chat_message_list.dart';
 import 'home/conversation_pane.dart';
 import 'home/friends_gallery.dart';
 import 'home/persona_sidebar.dart';
@@ -54,6 +55,10 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _sidebarOpen = true;
   int _chatScrollSignal = 0;
   int _historyNavigation = 0;
+  int? _navigatingChat;
+  final _readingPositions = <String, ChatReadingPosition>{};
+  ({String owner, ChatReadingPosition? position})? _searchOrigin;
+  ChatReadingPosition? _restorePosition;
   DateTime? _lastBackPressedAt;
   bool _updateModalOpen = false;
 
@@ -125,18 +130,107 @@ class _HomeScreenState extends State<HomeScreen> {
     (widget.onExitApp ?? SystemNavigator.pop)();
   }
 
-  void _selectTab(WorkspaceTab tab, {bool keepChatFocus = false}) {
+  void _selectTab(WorkspaceTab tab) {
+    final state = context.read<AppState>();
+    final owner = state.activePersonaId;
+    if (_navigatingChat != null && owner != null) {
+      unawaited(state.selectPersona(owner));
+    }
     _historyNavigation++;
-    if (!keepChatFocus) context.read<AppState>().backToLatestChat();
+    _navigatingChat = null;
+    _searchOrigin = null;
+    _restorePosition = null;
+    state.backToLatestChat();
     setState(() {
       _activeTab = tab;
-      if (tab == WorkspaceTab.chat) {
-        _chatScrollSignal++;
-      }
+      if (tab == WorkspaceTab.chat) _chatScrollSignal++;
     });
   }
 
   void _openChatTab() => _selectTab(WorkspaceTab.chat);
+
+  bool _currentNavigation(int id) => mounted && _historyNavigation == id;
+
+  void _showChatAfterNavigation(int id) {
+    if (!_currentNavigation(id)) return;
+    setState(() {
+      _activeTab = WorkspaceTab.chat;
+      _navigatingChat = null;
+      _chatScrollSignal++;
+    });
+  }
+
+  Future<void> _showSavedReadingPosition(
+    AppState state,
+    String owner,
+    ChatReadingPosition? position,
+    int navigation,
+  ) async {
+    bool current() => _currentNavigation(navigation) && state.activePersonaId == owner;
+    if (!current()) return;
+    _restorePosition = position;
+    final atSameTail = position?.atLatest == true &&
+        state.messages.lastOrNull?.id == position?.messageId;
+    if (position == null || atSameTail ||
+        !await state.restoreChatReading(owner, position.messageId, mayPublish: current)) {
+      if (!current()) return;
+      _restorePosition = null;
+      state.backToLatestChat();
+    }
+  }
+
+  Future<void> _selectChatFriend(AppState state, String id) async {
+    final navigation = ++_historyNavigation;
+    _navigatingChat = navigation;
+    _searchOrigin = null;
+    _restorePosition = null;
+    try {
+      await state.selectPersona(id);
+      if (!_currentNavigation(navigation) || state.activePersonaId != id) return;
+      await _showSavedReadingPosition(state, id, _readingPositions[id], navigation);
+      _showChatAfterNavigation(navigation);
+    } catch (_) {
+      if (mounted && _currentNavigation(navigation)) {
+        showCladeToast(context, context.l10n.searchUnavailable, isError: true);
+      }
+    } finally {
+      if (_currentNavigation(navigation) && _navigatingChat == navigation) {
+        setState(() => _navigatingChat = null);
+      }
+    }
+  }
+
+  Future<void> _returnToReading(AppState state) async {
+    final origin = _searchOrigin;
+    if (origin == null) {
+      _openChatTab();
+      return;
+    }
+    final navigation = ++_historyNavigation;
+    _navigatingChat = navigation;
+    try {
+      await state.selectPersona(origin.owner);
+      if (!_currentNavigation(navigation)) return;
+      if (state.activePersonaId != origin.owner) {
+        // An archived/deleted origin cannot be restored. Leave the target's
+        // latest conversation reachable without ever loading another history.
+        _openChatTab();
+        return;
+      }
+      await _showSavedReadingPosition(state, origin.owner, origin.position, navigation);
+      if (!_currentNavigation(navigation)) return;
+      _searchOrigin = null;
+      _showChatAfterNavigation(navigation);
+    } catch (_) {
+      if (mounted && _currentNavigation(navigation)) {
+        showCladeToast(context, context.l10n.searchUnavailable, isError: true);
+      }
+    } finally {
+      if (_currentNavigation(navigation) && _navigatingChat == navigation) {
+        setState(() => _navigatingChat = null);
+      }
+    }
+  }
 
   void _openPersonaEditor({Persona? existing}) {
     Navigator.of(context).push(
@@ -157,28 +251,50 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openHistoryItem(AppState state, String owner, String id, {bool memory = false}) async {
     final l10n = context.l10n;
     final navigation = ++_historyNavigation;
+    final original = state.activePersonaId;
+    // Establish the origin before switching friends. A second search or a
+    // quote jump inside the results never replaces the reader's first origin.
+    final previousOrigin = _searchOrigin;
+    if (!memory && previousOrigin == null && original != null) {
+      _searchOrigin = (owner: original, position: _readingPositions[original]);
+    }
+    _navigatingChat = navigation;
+    var opened = false;
+    bool current() => _currentNavigation(navigation) && state.activePersonaId == owner;
     try {
       if (state.personas.any((p) => p.id == owner)) {
         await state.selectPersona(owner);
-        if (!mounted || navigation != _historyNavigation || state.activePersonaId != owner) return;
+        if (!current()) return;
         if (memory) {
           final item = state.memories.where((m) => m.id == id).firstOrNull;
           if (item != null) {
             _selectTab(WorkspaceTab.memory);
-            await MemoryView.openEditor(context, existing: item);
+            if (mounted) await MemoryView.openEditor(context, existing: item);
             return;
           }
-        } else if (await state.openChatMessage(owner, id)) {
-          if (!mounted || navigation != _historyNavigation || state.activePersonaId != owner) return;
-          _selectTab(WorkspaceTab.chat, keepChatFocus: true);
+        } else if (await state.openChatMessage(owner, id, mayPublish: current)) {
+          if (!current()) return;
+          opened = true;
+          _restorePosition = null;
+          _showChatAfterNavigation(navigation);
           return;
         }
       }
+      if (mounted && _currentNavigation(navigation)) {
+        showCladeToast(context, l10n.searchUnavailable, isError: true);
+      }
     } catch (_) {
       // A sync or deletion can invalidate a result while the panel is open.
-    }
-    if (mounted && navigation == _historyNavigation && state.activePersonaId == owner) {
-      showCladeToast(context, l10n.searchUnavailable, isError: true);
+      if (mounted && _currentNavigation(navigation)) {
+        showCladeToast(context, l10n.searchUnavailable, isError: true);
+      }
+    } finally {
+      if (_currentNavigation(navigation) && _navigatingChat == navigation) {
+        setState(() {
+          if (!opened) _searchOrigin = previousOrigin;
+          _navigatingChat = null;
+        });
+      }
     }
   }
 
@@ -192,10 +308,7 @@ class _HomeScreenState extends State<HomeScreen> {
           subtitle: p.tagline.isNotEmpty ? p.tagline : l10n.paletteSwitchChatSub,
           persona: p,
           shortcut: p.id == state.activePersonaId ? l10n.current : '↵',
-          onSelect: () {
-            state.selectPersona(p.id);
-            _openChatTab();
-          },
+          onSelect: () => unawaited(_selectChatFriend(state, p.id)),
         ),
       ),
       CladePaletteAction(
@@ -347,6 +460,7 @@ class _HomeScreenState extends State<HomeScreen> {
         autofocus: true,
         child: Scaffold(
           key: _scaffoldKey,
+          onDrawerChanged: (_) => setState(() {}),
           backgroundColor: warm.canvas,
           drawer: (!isWide && _activeTab == WorkspaceTab.chat)
               ? Drawer(
@@ -386,6 +500,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           onNewFriend: () => _openPersonaEditor(),
                           onEdit: (p) => _openPersonaEditor(existing: p),
                           onOpenChat: _openChatTab,
+                          onSelectChatFriend: (id) => unawaited(_selectChatFriend(state, id)),
                           onOpenMemory: () => _selectTab(WorkspaceTab.memory),
                         ),
                       WorkspaceTab.memory => const MemoryView(),
@@ -444,6 +559,18 @@ class _HomeScreenState extends State<HomeScreen> {
             scrollSignal: _chatScrollSignal,
             // Read live tab state: a pending send must not dispatch offstage.
             isChatActive: () => _activeTab == WorkspaceTab.chat,
+            canReadChat: () => _activeTab == WorkspaceTab.chat &&
+                _navigatingChat == null &&
+                _scaffoldKey.currentState?.isDrawerOpen != true,
+            onReadingPosition: (position) {
+              final id = state.activePersonaId;
+              if (id != null) _readingPositions[id] = position;
+            },
+            restorePosition: _restorePosition,
+            onBackToReading: _searchOrigin == null
+                ? null
+                : () => unawaited(_returnToReading(state)),
+            onJumpToLatest: _openChatTab,
             onToggleSidebar: () => setState(() => _sidebarOpen = !_sidebarOpen),
             onNewFriend: () => _openPersonaEditor(),
             onEdit: (p) => _openPersonaEditor(existing: p),
@@ -469,6 +596,7 @@ class _HomeScreenState extends State<HomeScreen> {
         closeDrawerOnSelect: closeDrawerOnSelect,
         onNewFriend: () => _openPersonaEditor(),
         onOpenChat: _openChatTab,
+        onSelectPersona: (id) => unawaited(_selectChatFriend(state, id)),
         onOpenSettings: () => _selectTab(WorkspaceTab.settings),
       );
 }

@@ -30,6 +30,11 @@ class ConversationPane extends StatefulWidget {
     required this.sidebarOpen,
     required this.scrollSignal,
     required this.isChatActive,
+    required this.canReadChat,
+    required this.onReadingPosition,
+    required this.restorePosition,
+    required this.onBackToReading,
+    required this.onJumpToLatest,
     required this.onToggleSidebar,
     required this.onNewFriend,
     required this.onEdit,
@@ -43,6 +48,11 @@ class ConversationPane extends StatefulWidget {
   final bool sidebarOpen;
   final int scrollSignal;
   final bool Function() isChatActive;
+  final bool Function() canReadChat;
+  final ValueChanged<ChatReadingPosition> onReadingPosition;
+  final ChatReadingPosition? restorePosition;
+  final VoidCallback? onBackToReading;
+  final VoidCallback onJumpToLatest;
   final VoidCallback onToggleSidebar;
   final VoidCallback onNewFriend;
   final ValueChanged<Persona> onEdit;
@@ -451,6 +461,11 @@ class _ConversationPaneState extends State<ConversationPane> {
             state: state,
             persona: persona,
             scrollSignal: widget.scrollSignal,
+            canReadChat: widget.canReadChat,
+            onReadingPosition: widget.onReadingPosition,
+            restorePosition: widget.restorePosition,
+            onBackToReading: widget.onBackToReading,
+            onJumpToLatest: widget.onJumpToLatest,
             selectedIds: selectedIds,
             onMessageAction: (message, action) =>
                 unawaited(_handleMessageAction(state, persona, message, action)),

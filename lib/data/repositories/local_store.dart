@@ -22,6 +22,7 @@ import 'chat_draft_store.dart';
 
 part 'care_store.dart';
 part 'message_history_store.dart';
+part 'chat_read_store.dart';
 
 enum ImportMode {
   merge,
@@ -55,6 +56,9 @@ class LocalStore with _MessageHistoryQueries {
 
   /// Optional callback fired whenever user-syncable data changes locally.
   void Function()? onDataMutated;
+
+  /// Committed unread changes only; null requests a full (ledger-only) reload.
+  void Function(String? personaId)? onChatUnreadChanged;
 
   SecretStore get secretStore => _secretStore;
 
@@ -162,6 +166,7 @@ class LocalStore with _MessageHistoryQueries {
         content: dafeiyu.greeting,
         createdAt: now,
       ),
+      trackUnread: false,
     );
     await insertMessage(
       ChatMessage(
@@ -171,6 +176,7 @@ class LocalStore with _MessageHistoryQueries {
         content: su.greeting,
         createdAt: now,
       ),
+      trackUnread: false,
     );
   }
 
@@ -240,6 +246,7 @@ class LocalStore with _MessageHistoryQueries {
         content: dafeiyu.greeting,
         createdAt: now,
       ),
+      trackUnread: false,
     );
     return true;
   }
@@ -400,6 +407,7 @@ class LocalStore with _MessageHistoryQueries {
     for (final row in channelRows) {
       await _secretStore.delete(_imChannelSecretKey(row['id'] as String));
     }
+    onChatUnreadChanged?.call(id);
     _notifyMutated();
   }
 
@@ -738,7 +746,10 @@ class LocalStore with _MessageHistoryQueries {
       if (result.isNotEmpty) await _invalidateDerivedContext(txn, personaId, at);
       return result;
     });
-    if (removed.isNotEmpty) _notifyMutated();
+    if (removed.isNotEmpty) {
+      onChatUnreadChanged?.call(personaId);
+      _notifyMutated();
+    }
     return removed;
   }
 
@@ -770,38 +781,63 @@ class LocalStore with _MessageHistoryQueries {
     _notifyMutated();
   }
 
-  Future<void> insertMessage(ChatMessage message) async {
+  Future<void> insertMessage(ChatMessage message, {bool trackUnread = true}) async {
     final db = await _db;
-    await db.insert(
-      'messages',
-      message.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    await _clearTombstone(db, SyncEntityType.message, message.id);
+    final unreadChanged = await db.transaction((txn) async {
+      final prior = await txn.query('messages', columns: ['persona_id'],
+          where: 'id=?', whereArgs: [message.id], limit: 1);
+      if (prior.isEmpty) {
+        await txn.insert('messages', message.toDbMap());
+        if (trackUnread && message.isValidHistoryMessage &&
+            message.alternativeToId == null &&
+            (message.role == MessageRole.assistant || message.isFromExternalIm)) {
+          await _recordIncomingChat(txn, message.id);
+        }
+      } else {
+        // Existing ids are revisions, not new deliveries. UPDATE preserves
+        // unread eligibility and same-time order, unlike INSERT OR REPLACE.
+        await txn.update('messages', message.toDbMap(), where: 'id=?', whereArgs: [message.id]);
+      }
+      await _clearTombstone(txn, SyncEntityType.message, message.id);
+      if (prior.isNotEmpty) return prior.single['persona_id'] as String;
+      return trackUnread && message.isValidHistoryMessage && message.alternativeToId == null &&
+          (message.role == MessageRole.assistant || message.isFromExternalIm) ? message.personaId : null;
+    });
+    if (unreadChanged != null) onChatUnreadChanged?.call(unreadChanged);
     _notifyMutated();
   }
 
   Future<void> updateMessageContent(String id, String content) async {
     final db = await _db;
-    await db.update(
-      'messages',
-      {
-        'content': content,
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
-      },
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    final owner = await db.transaction((txn) async {
+      final pending = await txn.query('chat_unread_messages', columns: ['persona_id'],
+          where: 'message_id=?', whereArgs: [id], limit: 1);
+      await txn.update(
+        'messages',
+        {
+          'content': content,
+          'updated_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return pending.firstOrNull?['persona_id'] as String?;
+    });
+    if (owner != null) onChatUnreadChanged?.call(owner);
     _notifyMutated();
   }
 
   Future<void> deleteMessage(String id) async {
     final db = await _db;
     final now = DateTime.now();
-    await db.transaction((txn) async {
+    final owner = await db.transaction((txn) async {
+      final pending = await txn.query('chat_unread_messages', columns: ['persona_id'],
+          where: 'message_id=?', whereArgs: [id], limit: 1);
       await txn.delete('messages', where: 'id = ?', whereArgs: [id]);
       await _recordTombstone(txn, SyncEntityType.message, id, at: now);
+      return pending.firstOrNull?['persona_id'] as String?;
     });
+    if (owner != null) onChatUnreadChanged?.call(owner);
     _notifyMutated();
   }
 
@@ -837,6 +873,7 @@ class LocalStore with _MessageHistoryQueries {
         await batch.commit(noResult: true);
       }
     });
+    onChatUnreadChanged?.call(personaId);
     _notifyMutated();
   }
 
@@ -872,6 +909,7 @@ class LocalStore with _MessageHistoryQueries {
         await batch.commit(noResult: true);
       }
     });
+    onChatUnreadChanged?.call(personaId);
     _notifyMutated();
   }
 
@@ -1397,6 +1435,7 @@ class LocalStore with _MessageHistoryQueries {
 
       // 3. Replace messages, memories, context summaries, and tombstones using
       //    a single batched commit to avoid per-row IPC round-trips.
+      await _snapshotUnreadBeforeSync(txn);
       final batch = txn.batch();
       batch.delete('messages');
       for (final msg in payload.messages) {
@@ -1453,7 +1492,9 @@ class LocalStore with _MessageHistoryQueries {
         batch.insert('care_events', care, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       await batch.commit(noResult: true);
+      await _restoreUnreadAfterSync(txn);
     });
+    onChatUnreadChanged?.call(null);
 
     for (final channelId in channelIdsToClean) {
       await _secretStore.delete(_imChannelSecretKey(channelId));
@@ -1636,6 +1677,7 @@ class LocalStore with _MessageHistoryQueries {
       await _secretStore.delete(_imChannelSecretKey(channelId));
     }
 
+    onChatUnreadChanged?.call(null);
     _notifyMutated();
 
     return ImportResult(

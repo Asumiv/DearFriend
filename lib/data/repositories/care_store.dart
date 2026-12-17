@@ -82,13 +82,17 @@ extension CareStore on LocalStore {
       if (friend.roster.archived || (!manual && (!friend.proactiveEnabled || friend.roster.muted))) return false;
       for (final m in messages) {
         await tx.insert('messages', m.toDbMap());
+        await _recordIncomingChat(tx, m.id);
       }
       await tx.update('personas', {'last_proactive_at': at.millisecondsSinceEpoch,
         'updated_at': at.isAfter(friend.updatedAt) ? at.millisecondsSinceEpoch : friend.updatedAt.millisecondsSinceEpoch},
         where: 'id=?', whereArgs: [id]);
       return true;
     });
-    if (sent) _notifyMutated();
+    if (sent) {
+      onChatUnreadChanged?.call(id);
+      _notifyMutated();
+    }
     return sent;
   }
 
@@ -262,6 +266,7 @@ extension CareStore on LocalStore {
         excludedFromContext: true,
       );
       await txn.insert('messages', message.toDbMap());
+      await _recordIncomingChat(txn, message.id);
       await txn.update(
         'care_events',
         {'status': 'delivered'},
@@ -276,7 +281,10 @@ extension CareStore on LocalStore {
       );
       return message;
     });
-    if (result != null) _notifyMutated();
+    if (result != null) {
+      onChatUnreadChanged?.call(id);
+      _notifyMutated();
+    }
     return result;
   }
 }

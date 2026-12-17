@@ -798,6 +798,35 @@ class _SettingsViewState extends State<SettingsView> {
                       const SizedBox(height: 12),
                       CladeSetCard(
                         children: [
+                          _LabeledSettingBlock(
+                            isCompact: isCompact,
+                            title: l10n.messageTimeTitle,
+                            subtitle: l10n.messageTimeHint,
+                            child: Semantics(
+                              label: l10n.messageTimeTitle,
+                              child: DropdownButtonFormField<MessageTimeMode>(
+                                key: const ValueKey('chat-message-time-setting'),
+                                initialValue: state.messageTimeMode,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  contentPadding: EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                ),
+                                items: [
+                                  for (final mode in MessageTimeMode.values)
+                                    DropdownMenuItem(
+                                      value: mode,
+                                      child: Text(l10n.messageTimeOption(mode)),
+                                    ),
+                                ],
+                                onChanged: (mode) {
+                                  if (mode != null) state.setMessageTimeMode(mode);
+                                },
+                              ),
+                            ),
+                          ),
                           CladeSetRow(
                             title: l10n.debounceToggleTitle,
                             subtitle: l10n.debounceToggleSub,

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/app_l10n.dart';
 import '../../../app/app_state.dart';
+import '../../../app/chat_reading_l10n.dart';
 import '../../../app/theme.dart';
 import '../../../data/models/im_channel_binding.dart';
 import '../../../data/models/persona.dart';
@@ -18,6 +19,7 @@ class PersonaSidebar extends StatelessWidget {
     required this.onNewFriend,
     required this.onOpenChat,
     required this.onOpenSettings,
+    this.onSelectPersona,
   });
 
   final AppState state;
@@ -25,6 +27,7 @@ class PersonaSidebar extends StatelessWidget {
   final VoidCallback onNewFriend;
   final VoidCallback onOpenChat;
   final VoidCallback onOpenSettings;
+  final ValueChanged<String>? onSelectPersona;
 
   @override
   Widget build(BuildContext context) {
@@ -83,11 +86,16 @@ class PersonaSidebar extends StatelessWidget {
                 hasDraft: state.hasDraft(p.id),
                 onlineImTypes: state.onlineImChannelTypesForPersona(p.id),
                 hasUnreadProactive: state.hasUnreadProactive(p.id),
+                unreadCount: state.unreadChatCount(p.id),
                 onTap: () {
                   if (p.id == state.activePersonaId) {
                     onOpenChat();
                   } else {
-                    state.selectPersona(p.id);
+                    if (onSelectPersona case final select?) {
+                      select(p.id);
+                    } else {
+                      state.selectPersona(p.id);
+                    }
                   }
                   if (closeDrawerOnSelect) Navigator.pop(context);
                 },
@@ -181,6 +189,7 @@ class _SidebarPersonaItem extends StatefulWidget {
     required this.onTap,
     this.onlineImTypes = const {},
     this.hasUnreadProactive = false,
+    this.unreadCount = 0,
   });
 
   final Persona persona;
@@ -189,6 +198,7 @@ class _SidebarPersonaItem extends StatefulWidget {
   final VoidCallback onTap;
   final Set<ImChannelType> onlineImTypes;
   final bool hasUnreadProactive;
+  final int unreadCount;
 
   @override
   State<_SidebarPersonaItem> createState() => _SidebarPersonaItemState();
@@ -297,7 +307,16 @@ class _SidebarPersonaItemState extends State<_SidebarPersonaItem> {
                     onlineTypes: widget.onlineImTypes,
                   ),
                 ],
-                if (widget.hasUnreadProactive && !widget.selected)
+                if (widget.unreadCount > 0) ...[
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: context.l10n.chatUnreadJump(widget.unreadCount),
+                    child: CladePillBadge(
+                      label: widget.unreadCount > 99 ? '99+' : widget.unreadCount.toString(),
+                      accent: true,
+                    ),
+                  ),
+                ] else if (widget.hasUnreadProactive && !widget.selected)
                   Container(
                     width: 7,
                     height: 7,

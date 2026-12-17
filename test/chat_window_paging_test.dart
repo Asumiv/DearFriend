@@ -16,6 +16,20 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 class _GatedPageStore extends LocalStore {
   _GatedPageStore(super.db) : super(secretStore: InMemorySecretStore());
   Completer<void>? olderGate;
+  Completer<void>? windowGate;
+  int windowReads = 0;
+
+  @override
+  Future<List<ChatMessage>> getMessageWindow(
+    String personaId,
+    String targetId, {
+    int radius = 25,
+  }) async {
+    windowReads++;
+    final gate = windowGate;
+    if (gate != null) await gate.future;
+    return super.getMessageWindow(personaId, targetId, radius: radius);
+  }
 
   @override
   Future<List<ChatMessage>> getMessagePage(
@@ -133,6 +147,47 @@ void main() {
       expect(state.quotedChatMessage('m2'), isNull);
     },
   );
+
+  test('restoring a saved reader anchor is bounded and distinct from search', () async {
+    await seed();
+    addTearDown(db.close);
+    addTearDown(state.dispose);
+    expect(await state.restoreChatReading(owner, 'm111'), isTrue);
+    expect(state.isChatReadingRestored, isTrue);
+    expect(state.chatAnchorId, 'm111');
+    expect(state.visibleChatMessages.map((m) => m.id),
+        [for (var n = 86; n <= 136; n++) 'm$n']);
+    expect(state.messages.last.id, 'm359');
+    expect(store.windowReads, 1);
+
+    expect(await state.openChatMessage(owner, 'm300'), isTrue);
+    expect(state.isChatReadingRestored, isFalse);
+    final cancel = Completer<void>();
+    store.windowGate = cancel;
+    var permitted = true;
+    final lateRestore = state.restoreChatReading(owner, 'm111',
+        mayPublish: () => permitted);
+    permitted = false;
+    cancel.complete();
+    expect(await lateRestore, isFalse);
+    expect(state.chatAnchorId, 'm300');
+    expect(state.isChatReadingRestored, isFalse);
+    state.backToLatestChat();
+    expect(state.chatAnchorId, isNull);
+    expect(state.visibleChatMessages.last.id, 'm359');
+  });
+
+  test('a rapid tap back to the current friend cancels a pending switch', () async {
+    await seed();
+    addTearDown(db.close);
+    addTearDown(state.dispose);
+    final other = (await store.getPersonas()).firstWhere((p) => p.id != owner).id;
+    final delayedSwitch = state.selectPersona(other);
+    await state.selectPersona(owner);
+    await delayedSwitch;
+    expect(state.activePersonaId, owner);
+    expect(state.messages.last.id, 'm359');
+  });
 
   testWidgets(
     'scrolling to the older edge loads fifty without jumping to newest',

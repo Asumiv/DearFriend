@@ -1,14 +1,14 @@
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_l10n.dart';
 import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
 import '../../data/models/persona.dart';
+import 'chat_markdown.dart';
+import 'chat_reading_body.dart';
 import 'clade_ui.dart';
 import 'persona_avatar.dart';
 
@@ -28,7 +28,7 @@ class TimeDivider extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
-              context.l10n.formatFriendlyTime(timestamp),
+              context.l10n.chatTimeLabel(timestamp),
               style: CladeFonts.mono(
                 context,
                 size: 11,
@@ -55,6 +55,9 @@ class MessageBubble extends StatefulWidget {
     required this.message,
     required this.persona,
     this.showAssistantHeader = true,
+    this.showTimestamp = true,
+    this.isStreaming = false,
+    this.onReadingLayoutChanged,
     this.isLastAssistant = false,
     this.imageFileResolver,
     this.onRegenerate,
@@ -69,6 +72,9 @@ class MessageBubble extends StatefulWidget {
   final ChatMessage message;
   final Persona persona;
   final bool showAssistantHeader;
+  final bool showTimestamp;
+  final bool isStreaming;
+  final VoidCallback? onReadingLayoutChanged;
   final bool isLastAssistant;
   final File? Function(String storedPath)? imageFileResolver;
   final VoidCallback? onRegenerate;
@@ -84,8 +90,6 @@ class MessageBubble extends StatefulWidget {
 }
 
 class _MessageBubbleState extends State<MessageBubble> {
-  static final DateFormat _hmFormat = DateFormat('HH:mm');
-
   final ValueNotifier<bool> _hoveredNotifier = ValueNotifier<bool>(false);
 
   @override
@@ -95,11 +99,16 @@ class _MessageBubbleState extends State<MessageBubble> {
   }
 
   void _copyContent() {
-    Clipboard.setData(ClipboardData(text: widget.message.content));
-    showCladeToast(
-      context,
-      context.l10n.copiedToClipboard,
-      duration: const Duration(seconds: 1),
+    copyChatText(context, widget.message.content);
+  }
+
+  Widget _readingBody(Widget child) {
+    if (widget.isStreaming) return child;
+    return FoldableChatBody(
+      key: ValueKey((widget.message.personaId, widget.message.id)),
+      messageId: widget.message.id,
+      onReadingLayoutChanged: widget.onReadingLayoutChanged,
+      child: child,
     );
   }
 
@@ -288,6 +297,7 @@ class _MessageBubbleState extends State<MessageBubble> {
     final warm = context.warm;
     final hasText = widget.message.content.trim().isNotEmpty;
     final hasImages = widget.message.hasImages;
+    final textStyle = TextStyle(color: warm.ink, fontSize: 14.5, height: 1.58);
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 3),
       child: Column(
@@ -327,13 +337,14 @@ class _MessageBubbleState extends State<MessageBubble> {
                     ),
                   if (hasImages && hasText) const SizedBox(height: 8),
                   if (hasText)
-                    SelectableText(
-                      widget.message.content,
-                      style: TextStyle(
-                        color: warm.ink,
-                        fontSize: 14.5,
-                        height: 1.58,
-                      ),
+                    _readingBody(
+                      ChatMarkdown.mayContainFence(widget.message.content)
+                          ? ChatMarkdown(
+                              data: widget.message.content,
+                              styleSheet: _markdownStyle(context),
+                              literalUserStyle: textStyle,
+                            )
+                          : SelectableText(widget.message.content, style: textStyle),
                     ),
                 ],
               ),
@@ -372,15 +383,10 @@ class _MessageBubbleState extends State<MessageBubble> {
                       color: warm.ink,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    DateFormat('HH:mm').format(widget.message.createdAt),
-                    style: CladeFonts.mono(
-                      context,
-                      size: 11,
-                      color: warm.mutedSoft,
-                    ),
-                  ),
+                  if (widget.showTimestamp) ...[
+                    const SizedBox(width: 8),
+                    _bubbleTime(context),
+                  ],
                   if (widget.message.isProactive) ...[
                     const SizedBox(width: 6),
                     _MessageSourceChip(
@@ -427,14 +433,14 @@ class _MessageBubbleState extends State<MessageBubble> {
                       ),
                       const SizedBox(width: 8),
                       Flexible(
-                        child: SelectableText(
+                        child: _readingBody(SelectableText(
                           widget.message.content,
                           style: TextStyle(
                             color: warm.danger,
                             fontSize: 13.5,
                             height: 1.55,
                           ),
-                        ),
+                        )),
                       ),
                     ],
                   )
@@ -451,18 +457,10 @@ class _MessageBubbleState extends State<MessageBubble> {
                           const SizedBox(height: 8),
                       ],
                       if (widget.message.content.trim().isNotEmpty)
-                        // Use material_ui's SelectionArea instead of MarkdownBody(selectable: true):
-                        // flutter_markdown_plus imports legacy package:flutter/material.dart, whose
-                        // SelectableText context menu fails to find legacy MaterialLocalizations
-                        // inside a material_ui MaterialApp (rendering a full-screen ErrorWidget in
-                        // release builds) and falls back to default purple selection handles.
-                        SelectionArea(
-                          child: MarkdownBody(
-                            data: widget.message.content,
-                            selectable: false,
-                            styleSheet: _markdownStyle(context),
-                          ),
-                        ),
+                        _readingBody(ChatMarkdown(
+                          data: widget.message.content,
+                          styleSheet: _markdownStyle(context),
+                        )),
                     ],
                   ),
           ),
@@ -472,76 +470,82 @@ class _MessageBubbleState extends State<MessageBubble> {
     );
   }
 
+  Widget _bubbleTime(BuildContext context) => Text(
+    context.l10n.chatTimeLabel(widget.message.createdAt),
+    style: CladeFonts.mono(context, size: 11, color: context.warm.mutedSoft),
+  );
+
   Widget _buildHoverActions(BuildContext context, {required bool alignEnd}) {
     final warm = context.warm;
-    return ValueListenableBuilder<bool>(
-      valueListenable: _hoveredNotifier,
-      builder: (context, hovered, child) {
-        return AnimatedOpacity(
-          duration: CladeMotion.fast,
-          curve: CladeMotion.editorial,
-          opacity: hovered ? 1 : 0,
-          child: IgnorePointer(
-            ignoring: !hovered,
-            child: child,
-          ),
-        );
-      },
-      child: Padding(
-        padding: const EdgeInsets.only(top: 5),
-        child: Row(
-          mainAxisAlignment:
-              alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
-          children: [
-            if (widget.message.isProactive) ...[
-              _MessageSourceChip(
-                label: context.l10n.proactiveBadgeLabel,
-                accent: true,
-              ),
-              const SizedBox(width: 6),
-            ] else if (widget.message.isFromExternalIm) ...[
-              _MessageSourceChip(
-                label: _resolveSourceLabel(context, widget.message.source),
-              ),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              _hmFormat.format(widget.message.createdAt),
-              style: CladeFonts.mono(
-                context,
-                size: 10.5,
-                color: warm.mutedSoft,
+    return Row(
+      mainAxisAlignment: alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
+      children: [
+        if (widget.showTimestamp && (alignEnd || !widget.showAssistantHeader))
+          Padding(padding: const EdgeInsets.only(top: 5, right: 6), child: _bubbleTime(context)),
+        Flexible(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _hoveredNotifier,
+            builder: (context, hovered, child) {
+              return AnimatedOpacity(
+                duration: CladeMotion.fast,
+                curve: CladeMotion.editorial,
+                opacity: hovered ? 1 : 0,
+                child: IgnorePointer(
+                  ignoring: !hovered,
+                  child: child,
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.only(top: 5),
+              child: Row(
+                mainAxisAlignment:
+                    alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.message.isProactive) ...[
+                    _MessageSourceChip(
+                      label: context.l10n.proactiveBadgeLabel,
+                      accent: true,
+                    ),
+                    const SizedBox(width: 6),
+                  ] else if (widget.message.isFromExternalIm) ...[
+                    _MessageSourceChip(
+                      label: _resolveSourceLabel(context, widget.message.source),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  if (widget.message.content.trim().isNotEmpty)
+                    _TinyActionButton(
+                      icon: Icons.copy_rounded,
+                      tooltip: context.l10n.copy,
+                      onTap: _copyContent,
+                    ),
+                  if (widget.isLastAssistant && widget.onRegenerate != null)
+                    _TinyActionButton(
+                      icon: Icons.refresh_rounded,
+                      tooltip: context.l10n.regenerate,
+                      onTap: widget.onRegenerate!,
+                    ),
+                  if (widget.onAction != null)
+                    _TinyActionButton(
+                      icon: Icons.more_horiz_rounded,
+                      tooltip: context.l10n.moreActions,
+                      onTap: _showMobileActions,
+                    ),
+                  if (widget.onDelete != null)
+                    _TinyActionButton(
+                      icon: Icons.delete_outline_rounded,
+                      tooltip: context.l10n.delete,
+                      color: warm.danger,
+                      onTap: widget.onDelete!,
+                    ),
+                ],
               ),
             ),
-            const SizedBox(width: 6),
-            if (widget.message.content.trim().isNotEmpty)
-              _TinyActionButton(
-                icon: Icons.copy_rounded,
-                tooltip: context.l10n.copy,
-                onTap: _copyContent,
-              ),
-            if (widget.isLastAssistant && widget.onRegenerate != null)
-              _TinyActionButton(
-                icon: Icons.refresh_rounded,
-                tooltip: context.l10n.regenerate,
-                onTap: widget.onRegenerate!,
-              ),
-            if (widget.onAction != null)
-              _TinyActionButton(
-                icon: Icons.more_horiz_rounded,
-                tooltip: context.l10n.moreActions,
-                onTap: _showMobileActions,
-              ),
-            if (widget.onDelete != null)
-              _TinyActionButton(
-                icon: Icons.delete_outline_rounded,
-                tooltip: context.l10n.delete,
-                color: warm.danger,
-                onTap: widget.onDelete!,
-              ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 

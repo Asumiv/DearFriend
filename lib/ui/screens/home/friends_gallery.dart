@@ -19,6 +19,7 @@ class FriendsGallery extends StatefulWidget {
     required this.onNewFriend,
     required this.onEdit,
     required this.onOpenChat,
+    this.onSelectChatFriend,
     required this.onOpenMemory,
   });
 
@@ -26,6 +27,7 @@ class FriendsGallery extends StatefulWidget {
   final VoidCallback onNewFriend;
   final ValueChanged<Persona> onEdit;
   final VoidCallback onOpenChat;
+  final ValueChanged<String>? onSelectChatFriend;
   final VoidCallback onOpenMemory;
 
   @override
@@ -171,8 +173,12 @@ class _FriendsGalleryState extends State<FriendsGallery> {
                               onlineImTypes: state
                                   .onlineImChannelTypesForPersona(persona.id),
                               onChat: () {
-                                state.selectPersona(persona.id);
-                                widget.onOpenChat();
+                                if (widget.onSelectChatFriend case final select?) {
+                                  select(persona.id);
+                                } else {
+                                  state.selectPersona(persona.id);
+                                  widget.onOpenChat();
+                                }
                               },
                               onMemory: () {
                                 state.selectPersona(persona.id);
