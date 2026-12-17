@@ -123,7 +123,7 @@ extension _ProactiveActions on AppState {
     var triggered = 0;
     for (final persona in personas) {
       if (_disposed || triggered >= 2) break;
-      if (!persona.proactiveEnabled) continue;
+      if (!persona.proactiveEnabled || persona.roster.quiet) continue;
       if (_care.running.contains(persona.id)) continue;
       if (_chat.generatingPersonaId == persona.id ||
           _chat.debouncePersonaId == persona.id) {
@@ -168,7 +168,7 @@ extension _ProactiveActions on AppState {
     }
 
     final persona = await _store.getPersona(personaId);
-    if (persona == null || _disposed) {
+    if (persona == null || persona.roster.archived || (!manual && persona.roster.muted) || _disposed) {
       return const ProactiveCheckinOutcome(sent: false);
     }
 
@@ -224,7 +224,7 @@ extension _ProactiveActions on AppState {
           : split;
 
       final latestPersona = await _store.getPersona(personaId);
-      if (latestPersona == null || _disposed) {
+      if (latestPersona == null || latestPersona.roster.archived || (!manual && latestPersona.roster.muted) || _disposed) {
         return const ProactiveCheckinOutcome(sent: false);
       }
       // Recheck consent, contact windows, and replies received while the
@@ -257,15 +257,12 @@ extension _ProactiveActions on AppState {
           groupId: groupId,
           source: ChatMessage.proactiveSource,
         );
-        await _store.insertMessage(msg);
         inserted.add(msg);
       }
 
-      final updatedPersona = latestPersona.copyWith(
-        lastProactiveAt: current,
-        updatedAt: current,
-      );
-      await _store.upsertPersona(updatedPersona);
+      if (!await _store.commitProactiveMessages(personaId, inserted, current, manual: manual)) {
+        return const ProactiveCheckinOutcome(sent: false);
+      }
       _roster.entries = await _store.getPersonas();
 
       if (_roster.activeId == personaId) {
@@ -275,10 +272,16 @@ extension _ProactiveActions on AppState {
       }
       _safeNotifyListeners();
 
+      // User-requested greetings still appear in a muted chat, but never
+      // generate a desktop notification or get forwarded to an external IM.
+      final notifyFriend = await _store.getPersona(personaId);
+      if (_disposed || notifyFriend == null || notifyFriend.roster.quiet) {
+        return const ProactiveCheckinOutcome(sent: true);
+      }
       final preview = segments.join(' ');
       unawaited(
         DesktopWindowService.instance.showNotification(
-          title: updatedPersona.name,
+          title: notifyFriend.name,
           body: preview,
         ),
       );
@@ -289,6 +292,7 @@ extension _ProactiveActions on AppState {
           personaId: personaId,
           bindings: _imChannels,
           segments: segments,
+          maySend: () async => !_disposed && (await _store.getPersona(personaId))?.roster.quiet == false,
         );
       }
 

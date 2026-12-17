@@ -41,7 +41,7 @@ class ProactiveCheckinService {
     required bool lastValidMessageIsProactive,
     required DateTime now,
   }) {
-    if (!persona.proactiveEnabled) return false;
+    if (!persona.proactiveEnabled || persona.roster.quiet) return false;
     if (!hasUserMessage || lastValidMessageAt == null) return false;
 
     // Never send a second unprompted check-in until the user responds.
@@ -77,7 +77,7 @@ class ProactiveCheckinService {
     required List<ChatMessage> history,
     required DateTime now,
   }) {
-    if (!persona.proactiveEnabled) return false;
+    if (!persona.proactiveEnabled || persona.roster.quiet) return false;
 
     var hasUserTurn = false;
     ChatMessage? lastValid;

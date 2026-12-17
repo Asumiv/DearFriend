@@ -390,6 +390,13 @@ void main() {
       expect(oneBotResult.deliveredCount, 0);
       expect(adapters['ch-onebot']!.sent, isEmpty);
 
+      final muted = await manager.sendProactiveSegmentsForPersona(
+        personaId: 'persona-2', bindings: [qqBinding],
+        segments: const ['should remain silent'], maySend: () async => false,
+      );
+      expect(muted.deliveredCount, 0);
+      expect(adapters['ch-qq']!.sent, isEmpty);
+
       final qqResult = await manager.sendProactiveSegmentsForPersona(
         personaId: 'persona-2',
         bindings: [oneBotBinding, qqBinding],

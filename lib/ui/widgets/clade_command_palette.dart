@@ -223,6 +223,8 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       if (_tab == _Tab.all && _filtered) return false;
       return q.isEmpty || a.title.toLowerCase().contains(q) ||
           (a.subtitle?.toLowerCase().contains(q) ?? false) ||
+          (a.persona != null && [a.persona!.roster.group, a.persona!.roster.note,
+            ...a.persona!.roster.tags].any((s) => s.toLowerCase().contains(q))) ||
           a.group.toLowerCase().contains(q);
     });
   }

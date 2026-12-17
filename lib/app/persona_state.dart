@@ -46,7 +46,7 @@ extension _PersonaActions on AppState {
 
   Future<void> _selectPersonaImpl(String personaId) async {
     final previousPersonaId = _roster.activeId;
-    if (previousPersonaId == personaId) return;
+    if (previousPersonaId == personaId || !_roster.visible.any((p) => p.id == personaId)) return;
     _drafts.markNavigation();
 
     // Persist any already-generated bubbles or streamed partial text before
@@ -156,30 +156,114 @@ extension _PersonaActions on AppState {
       await _store.seedDefaultsIfEmpty();
       _roster.entries = await _store.getPersonas();
     }
-    if (_roster.activeId == personaId ||
-        !_roster.entries.any((p) => p.id == _roster.activeId)) {
-      _roster.activeId = _roster.entries.first.id;
-    }
+    _roster.selectAvailable();
     await _loadActivePersonaData();
     _safeNotifyListeners();
+  }
+}
+
+extension FriendManagement on AppState {
+  List<Persona> get archivedFriends => _roster.archived;
+  bool get sortFriendsByRecent => _roster.recent;
+  Future<void> setSortFriendsByRecent(bool value) async {
+    _roster.recent = value;
+    _safeNotifyListeners();
+    await (await SharedPreferences.getInstance()).setBool('friend_sort_recent', value);
+  }
+
+  Future<void> editFriend(String id, {bool? pinned, bool? muted, bool? archived,
+      String? group, String? note, Iterable<String>? tags}) async {
+    await _store.editFriendRoster({id: (old) => old.copyWith(pinned: pinned, muted: muted,
+      archived: archived, group: group, note: note, tags: tags)}, clock());
+    if (archived == true || muted == true) {
+      _care.unread.remove(id);
+      _care.clearNotice(id);
+    }
+    if (archived == true && _roster.activeId == id) {
+      _drafts.markNavigation();
+      _cancelInAppDebounce();
+      await _flushAndStopGeneration(savePartial: true, recordTurn: true);
+    }
+    _roster.entries = await _store.getPersonas();
+    final oldId = _roster.activeId;
+    _roster.selectAvailable();
+    if (oldId != _roster.activeId) {
+      await _loadActivePersonaData();
+      final prefs = await SharedPreferences.getInstance();
+      final id = _roster.activeId;
+      if (id == null) {
+        await prefs.remove(AppState._prefActivePersonaId);
+      } else {
+        await prefs.setString(AppState._prefActivePersonaId, id);
+      }
+    }
+    _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) _cloudSync.scheduleAutoSyncAfterTurn();
+  }
+
+  /// Reorder the displayed subset within a pinned tier. Friends hidden by a
+  /// group filter keep their slots; dragging never silently changes group or pin.
+  Future<void> reorderFriends(List<String> previous, List<String> next) async {
+    if (_roster.recent || previous.length < 2 || previous.length != next.length ||
+        previous.toSet().length != previous.length || !previous.toSet().containsAll(next) ||
+        next.toSet().length != next.length) {
+      return;
+    }
+    final ids = previous.toSet();
+    final full = personas.where((p) => ids.contains(p.id)).toList();
+    if (full.length != previous.length || full.map((p) => p.roster.pinned).toSet().length != 1) return;
+    for (var i=0;i<full.length;i++) { if (full[i].id != previous[i]) return; }
+    var cursor = 0;
+    final tier = personas.where((p) => p.roster.pinned == full.first.roster.pinned);
+    final sequence = [for (final p in tier) ids.contains(p.id) ? next[cursor++] : p.id];
+    await _store.editFriendRoster({for (var i=0;i<sequence.length;i++)
+      sequence[i]: (old) => old.copyWith(rank: i)}, clock());
+    _roster.entries = await _store.getPersonas();
+    _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) _cloudSync.scheduleAutoSyncAfterTurn();
   }
 }
 
 /// Selection and the async-load generation belong to the persona domain.
 /// Shared chat/debounce cleanup stays in the existing switch orchestration.
 class _PersonaRoster {
-  List<Persona> entries = [];
+  List<Persona> _entries = [];
+  List<Persona> get entries => _entries;
+  set entries(List<Persona> value) {
+    _entries = value;
+    _refresh();
+  }
+  bool _recent = false;
+  bool get recent => _recent;
+  set recent(bool value) {
+    _recent = value;
+    _refresh();
+  }
+  List<Persona> visible = const [], archived = const [];
+  void _refresh() {
+    final ordered = [..._entries]..sort((a,b) {
+      if (a.roster.pinned != b.roster.pinned) return a.roster.pinned ? -1 : 1;
+      if (recent) {
+        final activity = (b.lastChatAt?.millisecondsSinceEpoch ?? -1)
+            .compareTo(a.lastChatAt?.millisecondsSinceEpoch ?? -1);
+        if (activity != 0) return activity;
+      }
+      final rank = (a.roster.rank ?? 0x7fffffff).compareTo(b.roster.rank ?? 0x7fffffff);
+      if (rank != 0) return rank;
+      final age = b.createdAt.compareTo(a.createdAt);
+      return age == 0 ? a.id.compareTo(b.id) : age;
+    });
+    visible = List.unmodifiable(ordered.where((p) => !p.roster.archived));
+    archived = List.unmodifiable(ordered.where((p) => p.roster.archived));
+  }
   String? activeId;
   int loadSequence = 0;
 
-  Persona? get active => entries.isEmpty ? null : entries.firstWhere(
-    (persona) => persona.id == activeId,
-    orElse: () => entries.first,
-  );
+  Persona? get active => visible.where((p) => p.id == activeId).firstOrNull;
 
   void selectAvailable() {
-    if (!entries.any((persona) => persona.id == activeId)) {
-      activeId = entries.firstOrNull?.id;
+    if (!visible.any((persona) => persona.id == activeId)) {
+      activeId = visible.firstOrNull?.id;
     }
   }
 }

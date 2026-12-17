@@ -286,6 +286,8 @@ class _SidebarPersonaItemState extends State<_SidebarPersonaItem> {
                     ],
                   ),
                 ),
+                if (p.roster.pinned) Icon(Icons.push_pin_outlined, size: 13, color: warm.muted),
+                if (p.roster.muted) Icon(Icons.notifications_off_outlined, size: 13, color: warm.muted),
                 if (widget.hasDraft)
                   CladePillBadge(label: context.l10n.draftBadge),
                 if (widget.onlineImTypes.isNotEmpty) ...[

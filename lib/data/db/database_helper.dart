@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 12;
+  static const _dbVersion = 13;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -119,6 +119,7 @@ class DatabaseHelper {
         proactive_enabled INTEGER NOT NULL DEFAULT 1,
         proactive_idle_hours INTEGER NOT NULL DEFAULT 8,
         last_proactive_at INTEGER,
+        roster_meta TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -338,6 +339,9 @@ class DatabaseHelper {
       await _addChatV10Columns(db);
       await _createCareTables(db);
       await _createDraftTables(db);
+    }
+    if (oldVersion < 13 && (await db.rawQuery('PRAGMA table_info(personas)')).isNotEmpty) {
+      await _addColumnIfMissing(db, 'personas', 'roster_meta', 'TEXT');
     }
     if (oldVersion < 8) {
       await db.execute('''

@@ -325,7 +325,7 @@ class AppState extends ChangeNotifier {
 
   String? get defaultProviderId => _providerRegistry.defaultId;
 
-  List<Persona> get personas => List.unmodifiable(_roster.entries);
+  List<Persona> get personas => _roster.visible;
   String? get activePersonaId => _roster.activeId;
 
   Persona? get activePersona => _roster.active;
@@ -333,7 +333,7 @@ class AppState extends ChangeNotifier {
   List<ChatMessage> get messages => List.unmodifiable(_messages);
   List<MemoryItem> get memories => List.unmodifiable(_memories);
   Future<List<HistoryHit>> searchHistory(HistoryQuery query) =>
-      _store.searchHistory(query);
+      _store.searchHistory(query, excludePersonaIds: _roster.archived.map((p) => p.id).toSet());
   List<ContextSummaryChunk> get contextSummaries =>
       List.unmodifiable(_contextSummaries);
   List<ImChannelBinding> get imChannels => List.unmodifiable(_imChannels);
@@ -431,6 +431,7 @@ class AppState extends ChangeNotifier {
     _settings.restore(prefs, defaultMessageDebounceEnabled);
     _providerPolicy.restore(prefs);
     _providerRegistry.defaultId = prefs.getString(_prefDefaultProviderId);
+    _roster.recent = prefs.getBool('friend_sort_recent') ?? false;
     _roster.activeId = prefs.getString(_prefActivePersonaId);
     _providerRegistry.compressionId = prefs.getString(_prefCompressProviderId);
     unawaited(_syncDesktopTray());

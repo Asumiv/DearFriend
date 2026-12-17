@@ -1,3 +1,8 @@
+import 'dart:convert';
+
+import 'friend_roster.dart';
+export 'friend_roster.dart';
+
 class Persona {
   const Persona({
     required this.id,
@@ -21,6 +26,8 @@ class Persona {
     this.proactiveEnabled = true,
     this.proactiveIdleHours = defaultProactiveIdleHours,
     this.lastProactiveAt,
+    this.roster = const FriendRoster(),
+    this.lastChatAt,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -32,6 +39,9 @@ class Persona {
   static const int defaultProactiveIdleHours = 8;
   static const List<int> proactiveIdleHourOptions = [4, 8, 12, 24, 48, 72];
 
+  final FriendRoster roster;
+  // Read-only projection of messages.created_at, never serialized or used in prompts.
+  final DateTime? lastChatAt;
   final String id;
   final String name;
   final String tagline;
@@ -100,11 +110,14 @@ class Persona {
     int? proactiveIdleHours,
     DateTime? lastProactiveAt,
     bool clearLastProactiveAt = false,
+    FriendRoster? roster,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
     return Persona(
       id: id ?? this.id,
+      roster: roster ?? this.roster,
+      lastChatAt: lastChatAt,
       name: name ?? this.name,
       tagline: tagline ?? this.tagline,
       systemPrompt: systemPrompt ?? this.systemPrompt,
@@ -143,6 +156,7 @@ class Persona {
     return {
       'id': id,
       'name': name,
+      if (roster.revision > 0) 'roster_meta': jsonEncode(roster.toJson()),
       'tagline': tagline,
       'system_prompt': systemPrompt,
       'greeting': greeting,
@@ -170,6 +184,8 @@ class Persona {
   factory Persona.fromDbMap(Map<String, dynamic> map) {
     return Persona(
       id: map['id'] as String,
+      roster: FriendRoster.fromStorage(map['roster_meta']),
+      lastChatAt: _fromMillis(map['last_chat_at']),
       name: map['name'] as String,
       tagline: map['tagline'] as String? ?? '',
       systemPrompt: map['system_prompt'] as String? ?? '',
@@ -211,6 +227,7 @@ class Persona {
       'id': id,
       'name': name,
       'tagline': tagline,
+      if (roster.revision > 0) 'roster': roster.toJson(),
       'systemPrompt': systemPrompt,
       'greeting': greeting,
       'avatarEmoji': avatarEmoji,
@@ -245,6 +262,7 @@ class Persona {
     final now = DateTime.now();
     return Persona(
       id: json['id'] as String,
+      roster: FriendRoster.fromJson(json['roster']),
       name: json['name'] as String? ?? 'Friend',
       tagline: json['tagline'] as String? ?? '',
       systemPrompt: json['systemPrompt'] as String? ?? '',

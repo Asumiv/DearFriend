@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -301,7 +303,10 @@ class LocalStore {
   // ---------------------------------------------------------------------------
   Future<List<Persona>> getPersonas() async {
     final db = await _db;
-    final rows = await db.query('personas', orderBy: 'updated_at DESC');
+    final rows = await db.rawQuery('''
+      SELECT p.*, (SELECT MAX(created_at) FROM messages m WHERE m.persona_id=p.id)
+        AS last_chat_at FROM personas p ORDER BY p.updated_at DESC, p.id
+    ''');
     return rows.map(Persona.fromDbMap).toList();
   }
 
@@ -322,7 +327,8 @@ class LocalStore {
   /// `messages` and `memories`.
   Future<void> upsertPersona(Persona persona) async {
     final db = await _db;
-    final map = persona.toDbMap();
+    // Background chat/IM/memory saves can hold an older Persona; never undo filing edits.
+    final map = persona.toDbMap()..remove('roster_meta');
     final updated = await db.update(
       'personas',
       map,
@@ -330,9 +336,29 @@ class LocalStore {
       whereArgs: [persona.id],
     );
     if (updated == 0) {
-      await db.insert('personas', map);
+      await db.insert('personas', persona.toDbMap());
     }
     await _clearTombstone(db, SyncEntityType.persona, persona.id);
+    _notifyMutated();
+  }
+
+  /// Apply changes to the latest filing record, never to a stale editor snapshot.
+  Future<void> editFriendRoster(Map<String, FriendRoster Function(FriendRoster)> edits,
+      DateTime at) async {
+    final db = await _db;
+    await db.transaction((tx) async {
+      for (final edit in edits.entries) {
+        final rows = await tx.query('personas', columns: ['roster_meta','updated_at'],
+          where: 'id=?', whereArgs: [edit.key], limit: 1);
+        if (rows.isEmpty) continue;
+        final previous = FriendRoster.fromStorage(rows.first['roster_meta']);
+        final revision = [at.millisecondsSinceEpoch, previous.revision + 1,
+          (rows.first['updated_at'] as int) + 1].reduce((a,b) => a > b ? a : b);
+        final next = edit.value(previous).copyWith(revision: revision);
+        await tx.update('personas', {'roster_meta': jsonEncode(next.toJson()), 'updated_at': revision},
+          where: 'id=?', whereArgs: [edit.key]);
+      }
+    });
     _notifyMutated();
   }
 
@@ -420,11 +446,33 @@ class LocalStore {
   // ---------------------------------------------------------------------------
   // Messages
   // ---------------------------------------------------------------------------
-  Future<List<HistoryHit>> searchHistory(HistoryQuery query) async {
+  Future<List<HistoryHit>> searchHistory(HistoryQuery query, {Set<String> excludePersonaIds = const {}}) async {
     if (query.limit <= 0) return const [];
+    if (excludePersonaIds.contains(query.personaId)) return const [];
+    // Apply exclusions BEFORE pagination so archived threads cannot crowd all
+    // visible matches off page one. Older SQLite builds cap bound variables.
+    if (excludePersonaIds.length > 400 && query.personaId == null) {
+      final result = <HistoryHit>[];
+      var skip = query.offset;
+      for (var offset=0; ; offset+=128) {
+        final page = await searchHistory(HistoryQuery(kind: query.kind, keyword: query.keyword,
+          startDay: query.startDay, endDay: query.endDay, limit: 128, offset: offset));
+        for (final hit in page) {
+          if (excludePersonaIds.contains(hit.personaId)) continue;
+          if (skip > 0) { skip--; continue; }
+          result.add(hit);
+          if (result.length == query.limit) return result;
+        }
+        if (page.length < 128) return result;
+      }
+    }
     final memories = query.kind == HistoryKind.memories;
     final conditions = <String>[];
     final args = <Object>[];
+    if (excludePersonaIds.isNotEmpty && query.personaId == null) {
+      conditions.add('persona_id NOT IN (${List.filled(excludePersonaIds.length, '?').join(',')})');
+      args.addAll(excludePersonaIds);
+    }
     if (memories) {
       conditions.add('(conflict_with_id IS NULL OR archived_at IS NOT NULL)');
     } else {
@@ -1476,11 +1524,14 @@ class LocalStore {
 
       for (final persona in bundle.personas) {
         final previous = mode == ImportMode.merge ? await txn.query(
-          'personas', columns: ['model_context_barrier'], where: 'id = ?',
+          'personas', columns: ['model_context_barrier','roster_meta'], where: 'id = ?',
           whereArgs: [persona.id], limit: 1,
         ) : const <Map<String, Object?>>[];
         final keepBarrier = previous.firstOrNull?['model_context_barrier'] as int?;
         final map = persona.toDbMap();
+        if (FriendRoster.fromStorage(previous.firstOrNull?['roster_meta']).revision > persona.roster.revision) {
+          map.remove('roster_meta');
+        }
         if (keepBarrier != null &&
             keepBarrier > (persona.modelContextBarrier?.millisecondsSinceEpoch ?? 0)) {
           map['model_context_barrier'] = keepBarrier;

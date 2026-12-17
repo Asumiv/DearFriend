@@ -96,7 +96,7 @@ extension _ChatActions on AppState {
       }
     }
     onAccepted?.call();
-    if (_settings.proactiveCheckinEnabled && persona.proactiveEnabled) {
+    if (_settings.proactiveCheckinEnabled && persona.proactiveEnabled && !persona.roster.quiet) {
       try {
         if (await _store.proposeCareEvent(userMsg)) {
           _care.recordProposal(persona.id);
@@ -378,7 +378,7 @@ extension _ChatActions on AppState {
       createdAt: now, updatedAt: now, turnsSinceMemoryExtract: 0,
       clearCompressionWatermark: true, clearModelContextBarrier: true,
       clearRollingSummaryAt: true, proactiveEnabled: false,
-      clearLastProactiveAt: true,
+      clearLastProactiveAt: true, roster: const FriendRoster(),
       clearAvatarImage: !(source.avatarImagePath?.startsWith('assets/') ?? false),
     );
     final prefix = history.sublist(0, end + 1);

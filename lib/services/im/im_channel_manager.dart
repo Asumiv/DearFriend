@@ -241,15 +241,16 @@ class ImChannelManager {
 
   /// Sends a single text segment through [adapter] while respecting the
   /// channel's anti-risk minimum cooldown interval.
-  Future<void> sendThrottledSegment({
+  Future<bool> sendThrottledSegment({
     required ImChannelBinding binding,
     required ImChannelAdapter adapter,
     required ImReplyTarget target,
     required String text,
     required int sequence,
     Duration plannedDelay = Duration.zero,
+    Future<bool> Function()? maySend,
   }) async {
-    if (_disposed) return;
+    if (_disposed) return false;
 
     var waitMs = plannedDelay.inMilliseconds;
     final lastSent = _lastOutboundAt[binding.id];
@@ -264,10 +265,10 @@ class ImChannelManager {
     if (waitMs > 0) {
       await _delayFn(Duration(milliseconds: waitMs));
     }
-    if (_disposed) return;
-
+    if (_disposed || (maySend != null && !await maySend())) return false;
     await adapter.sendText(target, text, sequence: sequence);
     _lastOutboundAt[binding.id] = DateTime.now();
+    return true;
   }
 
   /// Sends proactive check-in segments to any enabled external IM channel bound
@@ -281,6 +282,7 @@ class ImChannelManager {
     required String personaId,
     required List<ImChannelBinding> bindings,
     required List<String> segments,
+    Future<bool> Function()? maySend,
   }) async {
     if (_disposed || segments.isEmpty) {
       return const ProactiveImDeliveryResult();
@@ -319,20 +321,24 @@ class ImChannelManager {
           : segments;
 
       try {
+        var sentAny = false;
         for (var i = 0; i < toSend.length; i++) {
           if (_disposed) break;
-          await sendThrottledSegment(
+          final sent = await sendThrottledSegment(
             binding: binding,
             adapter: managed.adapter,
             target: target,
             text: toSend[i],
+            maySend: maySend,
             sequence: i + 1,
             plannedDelay: i == 0
                 ? Duration.zero
                 : Duration(milliseconds: binding.minReplyIntervalMs),
           );
+          if (!sent) break;
+          sentAny = true;
         }
-        delivered++;
+        if (sentAny) delivered++;
       } catch (e) {
         final safe = ImSecretSanitizer.redact(e, secrets: [binding.secret]);
         errors.add('${_channelLabel(binding)}：$safe');

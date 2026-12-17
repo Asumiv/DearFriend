@@ -43,7 +43,9 @@ extension CareStore on LocalStore {
     if (e == null) return false;
     final db = await _db;
     return db.transaction((txn) async {
-      if (!(await _readCarePrefs(txn, msg.personaId)).detectEvents) {
+      final roster = await txn.query('personas', columns: ['roster_meta'], where: 'id=?', whereArgs: [msg.personaId]);
+      if (roster.isEmpty || FriendRoster.fromStorage(roster.single['roster_meta']).quiet ||
+          !(await _readCarePrefs(txn, msg.personaId)).detectEvents) {
         return false;
       }
       final rows = await txn.query(
@@ -67,6 +69,27 @@ extension CareStore on LocalStore {
       }, conflictAlgorithm: ConflictAlgorithm.ignore);
       return Sqflite.firstIntValue(await txn.rawQuery('SELECT changes()')) == 1;
     });
+  }
+
+  /// Check mute/archive at commit time, not only before the HTTP request.
+  Future<bool> commitProactiveMessages(String id, List<ChatMessage> messages,
+      DateTime at, {required bool manual}) async {
+    final db = await _db;
+    final sent = await db.transaction((tx) async {
+      final rows = await tx.query('personas', where: 'id=?', whereArgs: [id], limit: 1);
+      if (rows.isEmpty) return false;
+      final friend = Persona.fromDbMap(rows.single);
+      if (friend.roster.archived || (!manual && (!friend.proactiveEnabled || friend.roster.muted))) return false;
+      for (final m in messages) {
+        await tx.insert('messages', m.toDbMap());
+      }
+      await tx.update('personas', {'last_proactive_at': at.millisecondsSinceEpoch,
+        'updated_at': at.isAfter(friend.updatedAt) ? at.millisecondsSinceEpoch : friend.updatedAt.millisecondsSinceEpoch},
+        where: 'id=?', whereArgs: [id]);
+      return true;
+    });
+    if (sent) _notifyMutated();
+    return sent;
   }
 
   Future<List<CareEvent>> upcomingCare(String id, DateTime now) async {
@@ -200,6 +223,7 @@ extension CareStore on LocalStore {
       );
       if (ps.isEmpty) return null;
       final friend = Persona.fromDbMap(ps.first);
+      if (friend.roster.quiet) return null;
       final last = friend.lastProactiveAt;
       if (last != null) {
         if (now.difference(last) < Duration(hours: friend.proactiveIdleHours)) {

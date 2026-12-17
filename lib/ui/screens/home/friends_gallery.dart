@@ -5,6 +5,7 @@ import '../../../app/app_state.dart';
 import '../../../app/theme.dart';
 import '../../../data/models/im_channel_binding.dart';
 import '../../../data/models/persona.dart';
+import '../friend_manager_screen.dart';
 import '../../widgets/clade_backdrop.dart';
 import '../../widgets/clade_ui.dart';
 import '../../widgets/im_channel_widgets.dart';
@@ -101,6 +102,13 @@ class _FriendsGalleryState extends State<FriendsGallery> {
                           style: TextStyle(color: warm.muted, fontSize: 13.5),
                         ),
                       ],
+                    ),
+                    OutlinedButton.icon(
+                      key: const ValueKey('manage-friends'),
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => FriendManagerScreen(state: state))),
+                      icon: const Icon(Icons.tune_rounded, size: 18),
+                      label: Text(l10n.friendsManage),
                     ),
                     FilledButton.icon(
                       onPressed: widget.onNewFriend,
@@ -318,6 +326,9 @@ class _PersonaBookCardState extends State<_PersonaBookCard> {
                             ? l10n.pacingHumanized
                             : l10n.pacingStream,
                       ),
+                      if (p.roster.pinned) CladeMonoTag(label: l10n.friendsPin),
+                      if (p.roster.muted) CladeMonoTag(label: l10n.friendsMute),
+                      if (p.roster.group.isNotEmpty) CladeMonoTag(label: p.roster.group),
                       if (p.userNickname.isNotEmpty)
                         CladeMonoTag(label: l10n.nicknameTag(p.userNickname)),
                       if (widget.onlineImTypes.isNotEmpty)

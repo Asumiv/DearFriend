@@ -754,7 +754,8 @@ class CloudSyncEngine {
   /// personas/greetings and no user-authored messages, memories, or custom
   /// personas yet.
   static bool _looksLikeFreshSeededDevice(CloudSyncSnapshotPayload local) {
-    if (local.memories.isNotEmpty || local.contextSummaries.isNotEmpty) {
+    if (local.personas.any((p) => p.roster.revision > 0) ||
+        local.memories.isNotEmpty || local.contextSummaries.isNotEmpty) {
       return false;
     }
     if (local.tombstones.isNotEmpty) {
@@ -868,6 +869,13 @@ class CloudSyncEngine {
         localWon = false;
       }
 
+      // Filing changes have their own clock; chat edits on a legacy client
+      // must not silently unarchive or unmute a friend.
+      for (final other in [lp, rp].nonNulls) {
+        if (other.roster.revision > winner.roster.revision) {
+          winner = winner.copyWith(roster: other.roster);
+        }
+      }
       final barriers = [lp?.modelContextBarrier, rp?.modelContextBarrier].nonNulls.toList()
         ..sort((a, b) => b.compareTo(a));
       if (barriers.isNotEmpty) winner = winner.copyWith(modelContextBarrier: barriers.first);
