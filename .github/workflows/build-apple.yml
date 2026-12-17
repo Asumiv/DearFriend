@@ -1,0 +1,126 @@
+name: Build Apple artifact
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      runner_policy:
+        description: auto, arm64, or intel
+        required: true
+        type: string
+      mode:
+        description: release (staging) or standalone (downloadable artifact)
+        required: true
+        type: string
+      version:
+        type: string
+        default: ''
+      numeric_version:
+        type: string
+        default: ''
+      run_tests:
+        type: boolean
+        default: false
+    secrets:
+      onedrive_client_id:
+        required: false
+    outputs:
+      artifact_id:
+        description: ID of the single successfully uploaded Apple artifact
+        value: ${{ jobs.verify.outputs.artifact_id }}
+
+permissions:
+  contents: read
+
+jobs:
+  preferred:
+    name: Apple ${{ inputs.platform }} preferred
+    runs-on: ${{ inputs.runner_policy == 'intel' && 'macos-26-intel' || 'macos-26' }}
+    # Allow the final gate to distinguish a hosted scheduling failure from a
+    # build failure. The gate requires an upload ID; errors cannot pass silently.
+    continue-on-error: ${{ inputs.runner_policy == 'auto' }}
+    outputs:
+      artifact_id: ${{ steps.build.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and upload
+        id: build
+        uses: ./.github/actions/build-apple
+        with: &apple-build-inputs
+          platform: ${{ inputs.platform }}
+          mode: ${{ inputs.mode }}
+          version: ${{ inputs.version }}
+          numeric-version: ${{ inputs.numeric_version }}
+          run-tests: ${{ inputs.run_tests }}
+          intel-compiler-cache: ${{ vars.APPLE_INTEL_COMPILER_CACHE || 'false' }}
+          onedrive-client-id: ${{ secrets.onedrive_client_id }}
+
+  capacity:
+    # No polling while queued, no cancellation API, and no parallel duplicate builds.
+    needs: preferred
+    if: ${{ !cancelled() && inputs.runner_policy == 'auto' && needs.preferred.outputs.artifact_id == '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      retry: ${{ steps.inspect.outputs.retry }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check GitHub's terminal job and annotations
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLE_JOB_NAME: Apple ${{ inputs.platform }} preferred
+        run: python3 .github/scripts/apple_runner_capacity.py
+
+  intel-fallback:
+    name: Apple ${{ inputs.platform }} Intel fallback
+    needs: capacity
+    if: ${{ !cancelled() && needs.capacity.result == 'success' && needs.capacity.outputs.retry == 'true' }}
+    runs-on: macos-26-intel
+    outputs:
+      artifact_id: ${{ steps.build.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and upload
+        id: build
+        uses: ./.github/actions/build-apple
+        with: *apple-build-inputs
+
+  verify:
+    name: Require one ${{ inputs.platform }} artifact
+    needs: [preferred, intel-fallback]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      artifact_id: ${{ steps.gate.outputs.artifact_id }}
+    steps:
+      - name: Fail closed unless exactly one valid upload succeeded
+        id: gate
+        shell: bash
+        env:
+          PRIMARY_ID: ${{ needs.preferred.outputs.artifact_id }}
+          PRIMARY_RESULT: ${{ needs.preferred.result }}
+          RETRY_ID: ${{ needs.intel-fallback.outputs.artifact_id }}
+          RETRY_RESULT: ${{ needs.intel-fallback.result }}
+        run: |
+          if [[ "$PRIMARY_RESULT" == success && "$PRIMARY_ID" =~ ^[1-9][0-9]*$ && -z "$RETRY_ID" && "$RETRY_RESULT" == skipped ]]; then
+            id="$PRIMARY_ID"
+          elif [[ -z "$PRIMARY_ID" && "$RETRY_RESULT" == success && "$RETRY_ID" =~ ^[1-9][0-9]*$ ]]; then
+            id="$RETRY_ID"
+          else
+            echo "::error::No single verified Apple upload. Inspect the preferred job and any capacity decision."
+            exit 1
+          fi
+          echo "artifact_id=$id" >> "$GITHUB_OUTPUT"

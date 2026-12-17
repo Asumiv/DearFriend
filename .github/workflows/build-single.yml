@@ -3,6 +3,14 @@ name: Build Single Platform (Windows / macOS / Android v8a / iOS)
 on:
   workflow_dispatch:
     inputs:
+      apple_runner:
+        description: 'Apple runner: auto tries Apple Silicon, then Intel only for a confirmed capacity failure'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - intel
+          - arm64
       target:
         description: '选择要打包的目标（仅打包所选项，不发布 Release）'
         type: choice
@@ -169,91 +177,19 @@ jobs:
 
   build-macos-universal:
     if: ${{ inputs.target == 'macos-universal' }}
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Resolve build version
-        id: meta
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          PUB_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
-          PUB_VER="${PUB_VER:-1.0.0}"
-          RAW_VER="${INPUT_VERSION#"${INPUT_VERSION%%[![:space:]]*}"}"
-          RAW_VER="${RAW_VER%"${RAW_VER##*[![:space:]]}"}"
-          if [ -z "$RAW_VER" ]; then
-            VER="${PUB_VER}-$(date -u +%Y%m%d-%H%M)"
-          else
-            VER="${RAW_VER#v}"
-            VER=$(printf '%s' "$VER" | tr '/\\:"*?<>|' '-')
-          fi
-          if echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
-            NUM_VER=$(echo "$VER" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
-          else
-            NUM_VER="$PUB_VER"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "numeric_version=$NUM_VER" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/setup-flutter-pub
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-          key: swiftpm-${{ runner.os }}-macos-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            swiftpm-${{ runner.os }}-macos-
-      - name: Run flutter analyze
-        if: ${{ inputs.run_tests }}
-        run: flutter analyze
-      - name: Run flutter test
-        if: ${{ inputs.run_tests }}
-        run: flutter test
-      - name: Build macOS Universal (.app)
-        env:
-          NUM_VER: ${{ steps.meta.outputs.numeric_version }}
-          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
-        run: |
-          DART_DEFINES=()
-          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
-            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
-          fi
-          flutter build macos --release --build-name="${NUM_VER}" "${DART_DEFINES[@]}"
-          lipo -info build/macos/Build/Products/Release/DearFriend.app/Contents/MacOS/DearFriend
-      - name: Package macOS Universal DMG
-        env:
-          APP_VER: ${{ steps.meta.outputs.version }}
-        run: |
-          APP_PATH="build/macos/Build/Products/Release/DearFriend.app"
-          DMG_STAGE="build/dmg-stage"
-          DMG_OUT="dist/DearFriend-${APP_VER}-macos-universal.dmg"
-          rm -rf "$DMG_STAGE" dist
-          mkdir -p "$DMG_STAGE" dist
-          cp -R "$APP_PATH" "$DMG_STAGE/"
-          ln -s /Applications "$DMG_STAGE/Applications"
-          hdiutil create \
-            -volname "DearFriend" \
-            -srcfolder "$DMG_STAGE" \
-            -ov \
-            -format UDZO \
-            "$DMG_OUT"
-          ls -lh "$DMG_OUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: DearFriend-${{ steps.meta.outputs.version }}-macos-universal
-          path: dist/DearFriend-${{ steps.meta.outputs.version }}-macos-universal.dmg
-          retention-days: 14
-          if-no-files-found: error
-          compression-level: 0
-      - name: Write build summary
-        env:
-          APP_VER: ${{ steps.meta.outputs.version }}
-        run: |
-          echo "### DearFriend macOS (Universal) 构建完成（未发布 Release）" >> "$GITHUB_STEP_SUMMARY"
-          echo "- 目标平台：macOS Universal (arm64 + x86_64)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- 产物文件名：\`DearFriend-${APP_VER}-macos-universal.dmg\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载" >> "$GITHUB_STEP_SUMMARY"
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    uses: ./.github/workflows/build-apple.yml
+    with:
+      platform: macos
+      runner_policy: ${{ inputs.apple_runner || 'auto' }}
+      mode: standalone
+      version: ${{ inputs.version }}
+      run_tests: ${{ inputs.run_tests }}
+    secrets:
+      onedrive_client_id: ${{ secrets.ONEDRIVE_CLIENT_ID }}
 
   build-android-arm64-v8a:
     if: ${{ inputs.target == 'android-arm64-v8a' }}
@@ -371,82 +307,16 @@ jobs:
 
   build-ios-unsigned:
     if: ${{ inputs.target == 'ios-unsigned' }}
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Resolve build version
-        id: meta
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          PUB_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
-          PUB_VER="${PUB_VER:-1.0.0}"
-          RAW_VER="${INPUT_VERSION#"${INPUT_VERSION%%[![:space:]]*}"}"
-          RAW_VER="${RAW_VER%"${RAW_VER##*[![:space:]]}"}"
-          if [ -z "$RAW_VER" ]; then
-            VER="${PUB_VER}-$(date -u +%Y%m%d-%H%M)"
-          else
-            VER="${RAW_VER#v}"
-            VER=$(printf '%s' "$VER" | tr '/\\:"*?<>|' '-')
-          fi
-          if echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
-            NUM_VER=$(echo "$VER" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
-          else
-            NUM_VER="$PUB_VER"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "numeric_version=$NUM_VER" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/setup-flutter-pub
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-          key: swiftpm-${{ runner.os }}-ios-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            swiftpm-${{ runner.os }}-ios-
-      - name: Run flutter analyze
-        if: ${{ inputs.run_tests }}
-        run: flutter analyze
-      - name: Run flutter test
-        if: ${{ inputs.run_tests }}
-        run: flutter test
-      - name: Build iOS Release (.app, unsigned)
-        env:
-          NUM_VER: ${{ steps.meta.outputs.numeric_version }}
-          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
-        run: |
-          DART_DEFINES=()
-          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
-            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
-          fi
-          flutter build ios --release --no-codesign --build-name="${NUM_VER}" "${DART_DEFINES[@]}"
-          lipo -info build/ios/iphoneos/Runner.app/Runner
-      - name: Package iOS Unsigned IPA
-        env:
-          APP_VER: ${{ steps.meta.outputs.version }}
-        run: |
-          APP_PATH="build/ios/iphoneos/Runner.app"
-          IPA_STAGE="build/ipa-stage"
-          IPA_OUT="$(pwd)/dist/DearFriend-${APP_VER}-ios-unsigned.ipa"
-          rm -rf "$IPA_STAGE" dist
-          mkdir -p "$IPA_STAGE/Payload" dist
-          cp -R "$APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$IPA_OUT" Payload)
-          ls -lh "$IPA_OUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: DearFriend-${{ steps.meta.outputs.version }}-ios-unsigned
-          path: dist/DearFriend-${{ steps.meta.outputs.version }}-ios-unsigned.ipa
-          retention-days: 14
-          if-no-files-found: error
-          compression-level: 0
-      - name: Write build summary
-        env:
-          APP_VER: ${{ steps.meta.outputs.version }}
-        run: |
-          echo "### DearFriend iOS (Unsigned IPA) 构建完成（未发布 Release）" >> "$GITHUB_STEP_SUMMARY"
-          echo "- 目标平台：iOS (arm64, iOS 15.0+, Unsigned IPA)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- 产物文件名：\`DearFriend-${APP_VER}-ios-unsigned.ipa\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- 下载方式：请在当前运行页面的 **Artifacts** 区域下载，使用 AltStore / SideStore / TrollStore / Xcode 自签安装" >> "$GITHUB_STEP_SUMMARY"
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    uses: ./.github/workflows/build-apple.yml
+    with:
+      platform: ios
+      runner_policy: ${{ inputs.apple_runner || 'auto' }}
+      mode: standalone
+      version: ${{ inputs.version }}
+      run_tests: ${{ inputs.run_tests }}
+    secrets:
+      onedrive_client_id: ${{ secrets.ONEDRIVE_CLIENT_ID }}

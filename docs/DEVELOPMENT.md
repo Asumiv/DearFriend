@@ -149,6 +149,15 @@ lib/
 - **GitHub Actions 官方发版**：在仓库的 `Settings → Secrets and variables → Actions` 新增名为 `ONEDRIVE_CLIENT_ID` 的 Secret，[build.yml](../.github/workflows/build.yml) 与 [build-single.yml](../.github/workflows/build-single.yml) 会在打包 Windows / macOS / Android / iOS 时自动通过 `--dart-define=ONEDRIVE_CLIENT_ID=...` 注入，普通用户下载安装包即可一键登录 OneDrive。
 - **本地自编译**：构建或运行时传 `--dart-define=ONEDRIVE_CLIENT_ID=<你的ID>`，或直接在 App 设置页「云端同步 → OneDrive → 自定义 Client ID」中填写（也随时可改用无需任何账号注册的 WebDAV / NAS 同步）。
 
+## Apple 构建与 runner 选择
+
+在 [单平台打包](../.github/workflows/build-single.yml) 中选择 `macos-universal` 或 `ios-unsigned` 即可验证 Apple 构建，只上传 Artifacts，不发布 Release。[全平台发版](../.github/workflows/build.yml) 使用相同的 Apple 构建步骤。
+
+- `apple_runner=auto`（默认）：优先 Apple Silicon。只有任务已经结束、尚未分配 runner、没有任何步骤执行，且 GitHub 的检查注解确认 ARM 容量不足时，才会在 Intel 上重试一次。macOS 和 iOS 独立判断；不会因为排队几分钟就同时启动两份构建。
+- `intel` / `arm64`：固定使用该架构，不自动重试。手动取消、编译或测试失败，以及无法确认的基础设施故障，都不触发回退。未知注解宁可报错，也不猜测原因。
+- Intel 可选实验：仓库 Actions **变量** `APPLE_INTEL_COMPILER_CACHE=true` 开启 Xcode 原生编译缓存；默认关闭。每次只尝试保存不超过 256 MiB 的独立编译缓存，不保存整个 DerivedData、App 或签名文件。评估时应比较同一提交、架构与工具链，分别记录队列、依赖准备、原生构建与缓存传输耗时。
+- 无论 runner 架构如何，打包前都要验证 macOS 为 x86_64 + arm64、iOS 为 arm64。只有验证并上传 Apple 产物且其他平台及测试通过，发版任务才会继续。
+
 ## 提交前检查
 
 ```bash

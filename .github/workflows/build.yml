@@ -3,6 +3,14 @@ name: Build Windows, macOS, Android & iOS
 on:
   workflow_dispatch:
     inputs:
+      apple_runner:
+        description: 'Apple runner: auto tries Apple Silicon, then Intel only for a confirmed capacity failure'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - intel
+          - arm64
       release_tag:
         description: 'Release 版本号（例如 v1.1.0 或 1.1.0，留空则自动按时间生成）'
         required: false
@@ -230,102 +238,43 @@ jobs:
 
   build-macos:
     needs: meta
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/setup-flutter-pub
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-          key: swiftpm-${{ runner.os }}-macos-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            swiftpm-${{ runner.os }}-macos-
-      - name: Build macOS Universal (.app)
-        env:
-          NUM_VER: ${{ needs.meta.outputs.numeric_version }}
-          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
-        run: |
-          DART_DEFINES=()
-          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
-            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
-          fi
-          flutter build macos --release --build-name="${NUM_VER}" "${DART_DEFINES[@]}"
-          lipo -info build/macos/Build/Products/Release/DearFriend.app/Contents/MacOS/DearFriend
-      - name: Package macOS Universal DMG
-        env:
-          APP_VER: ${{ needs.meta.outputs.version }}
-        run: |
-          APP_PATH="build/macos/Build/Products/Release/DearFriend.app"
-          DMG_STAGE="build/dmg-stage"
-          DMG_OUT="dist/DearFriend-${APP_VER}-macos-universal.dmg"
-          rm -rf "$DMG_STAGE" dist
-          mkdir -p "$DMG_STAGE" dist
-          cp -R "$APP_PATH" "$DMG_STAGE/"
-          ln -s /Applications "$DMG_STAGE/Applications"
-          hdiutil create \
-            -volname "DearFriend" \
-            -srcfolder "$DMG_STAGE" \
-            -ov \
-            -format UDZO \
-            "$DMG_OUT"
-          ls -lh "$DMG_OUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: staging-macos
-          path: dist/DearFriend-*-macos-universal.dmg
-          retention-days: 1
-          compression-level: 0
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    uses: ./.github/workflows/build-apple.yml
+    with:
+      platform: macos
+      runner_policy: ${{ inputs.apple_runner || 'auto' }}
+      mode: release
+      version: ${{ needs.meta.outputs.version }}
+      numeric_version: ${{ needs.meta.outputs.numeric_version }}
+    secrets:
+      onedrive_client_id: ${{ secrets.ONEDRIVE_CLIENT_ID }}
 
   build-ios:
     needs: meta
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/setup-flutter-pub
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-          key: swiftpm-${{ runner.os }}-ios-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            swiftpm-${{ runner.os }}-ios-
-      - name: Build iOS Release (.app, unsigned)
-        env:
-          NUM_VER: ${{ needs.meta.outputs.numeric_version }}
-          ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
-        run: |
-          DART_DEFINES=()
-          if [ -n "${ONEDRIVE_CLIENT_ID:-}" ]; then
-            DART_DEFINES+=(--dart-define="ONEDRIVE_CLIENT_ID=${ONEDRIVE_CLIENT_ID}")
-          fi
-          flutter build ios --release --no-codesign --build-name="${NUM_VER}" "${DART_DEFINES[@]}"
-          lipo -info build/ios/iphoneos/Runner.app/Runner
-      - name: Package iOS Unsigned IPA
-        env:
-          APP_VER: ${{ needs.meta.outputs.version }}
-        run: |
-          APP_PATH="build/ios/iphoneos/Runner.app"
-          IPA_STAGE="build/ipa-stage"
-          IPA_OUT="$(pwd)/dist/DearFriend-${APP_VER}-ios-unsigned.ipa"
-          rm -rf "$IPA_STAGE" dist
-          mkdir -p "$IPA_STAGE/Payload" dist
-          cp -R "$APP_PATH" "$IPA_STAGE/Payload/"
-          (cd "$IPA_STAGE" && zip -qry "$IPA_OUT" Payload)
-          ls -lh "$IPA_OUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: staging-ios
-          path: dist/DearFriend-*-ios-unsigned.ipa
-          retention-days: 1
-          compression-level: 0
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    uses: ./.github/workflows/build-apple.yml
+    with:
+      platform: ios
+      runner_policy: ${{ inputs.apple_runner || 'auto' }}
+      mode: release
+      version: ${{ needs.meta.outputs.version }}
+      numeric_version: ${{ needs.meta.outputs.numeric_version }}
+    secrets:
+      onedrive_client_id: ${{ secrets.ONEDRIVE_CLIENT_ID }}
 
   publish-release:
     needs: [meta, test, build-android, build-windows, build-macos, build-ios]
+    # Only a final, verified upload enables publication, including after a capacity retry.
+    if: >-
+      ${{ !cancelled() && needs.meta.result == 'success' && needs.test.result == 'success' &&
+          needs.build-android.result == 'success' && needs.build-windows.result == 'success' &&
+          needs.build-macos.outputs.artifact_id != '' && needs.build-ios.outputs.artifact_id != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

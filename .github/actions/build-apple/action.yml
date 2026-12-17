@@ -1,0 +1,221 @@
+name: Build and package an Apple artifact
+description: Build a universal macOS DMG or unsigned device IPA; never publishes a release.
+inputs:
+  platform:
+    description: macos or ios
+    required: true
+  mode:
+    description: release (staging artifact) or standalone (downloadable artifact)
+    required: true
+  version:
+    description: Release artifact version, or optional version for a standalone build
+    required: false
+  numeric-version:
+    description: Resolved Flutter build name for release mode
+    required: false
+  run-tests:
+    description: Run analyze and tests before building (standalone)
+    required: false
+    default: 'false'
+  onedrive-client-id:
+    description: Optional client ID passed only to the Flutter build step
+    required: false
+  intel-compiler-cache:
+    description: Opt in to bounded Xcode native compilation caching on Intel
+    required: false
+    default: 'false'
+outputs:
+  artifact-id:
+    description: ID of the uploaded artifact
+    value: ${{ steps.upload.outputs.artifact-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve artifact metadata
+      id: meta
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        MODE: ${{ inputs.mode }}
+        VERSION: ${{ inputs.version }}
+        NUM_VER: ${{ inputs.numeric-version }}
+      run: |
+        case "$PLATFORM" in
+          macos) suffix=macos-universal; ext=dmg ;;
+          ios)   suffix=ios-unsigned;    ext=ipa ;;
+          *) echo "::error::Unknown Apple target"; exit 1 ;;
+        esac
+        case "$MODE" in
+          standalone)
+            pub_ver=$(awk '/^version:/ {split($2,v,"+"); print v[1]; exit}' pubspec.yaml)
+            pub_ver=${pub_ver:-1.0.0}
+            raw=${VERSION#"${VERSION%%[![:space:]]*}"}
+            raw=${raw%"${raw##*[![:space:]]}"}
+            if [[ -z "$raw" ]]; then
+              VERSION="$pub_ver-$(date -u +%Y%m%d-%H%M)"
+            else
+              VERSION=$(printf '%s' "${raw#v}" | tr '/\\:"*?<>|' '-')
+            fi
+            if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+              NUM_VER=${BASH_REMATCH[1]}
+            else
+              NUM_VER=$pub_ver
+            fi
+            artifact="DearFriend-$VERSION-$suffix"
+            retention=14 ;;
+          release)
+            artifact="staging-$PLATFORM"
+            retention=1 ;;
+          *) echo "::error::Unknown Apple packaging mode"; exit 1 ;;
+        esac
+        # Keep GitHub output commands and the output path single-line and local to dist/.
+        if [[ -z "$VERSION" || "$VERSION" == */* || "$VERSION" == *\\* ||
+              "$VERSION" =~ [[:cntrl:]] || -z "$NUM_VER" || "$NUM_VER" =~ [[:cntrl:]] ]]; then
+          echo "::error::Invalid Apple artifact version"; exit 1
+        fi
+        {
+          printf 'numeric_version=%s\n' "$NUM_VER"
+          printf 'file=DearFriend-%s-%s.%s\n' "$VERSION" "$suffix" "$ext"
+          printf 'artifact=%s\nretention=%s\n' "$artifact" "$retention"
+        } >> "$GITHUB_OUTPUT"
+
+    - uses: ./.github/actions/setup-flutter-pub
+
+    - name: Analyze
+      if: inputs.run-tests == 'true'
+      shell: bash
+      run: flutter analyze --no-pub
+
+    - name: Test
+      if: inputs.run-tests == 'true'
+      shell: bash
+      run: flutter test --no-pub
+
+    # Opt-in: only Xcode's native content-addressed compiler store; not DerivedData.
+    - name: Fingerprint Intel toolchain
+      id: cas
+      if: runner.arch == 'X64' && inputs.intel-compiler-cache == 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        INPUTS_HASH: ${{ hashFiles('pubspec.lock', format('{0}/**/project.pbxproj', inputs.platform), format('{0}/Runner/Configs/*.xcconfig', inputs.platform), format('{0}/**/Package.resolved', inputs.platform), format('{0}/Podfile.lock', inputs.platform)) }}
+      run: python3 "$GITHUB_ACTION_PATH/intel_cache.py" key
+
+    - name: Restore Intel compiler cache
+      id: restore-cas
+      if: steps.cas.outputs.key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        key: ${{ steps.cas.outputs.key }}
+        path: ${{ runner.temp }}/dearfriend-xcode-cas
+
+    - name: Build and verify Apple architectures
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        NUM_VER: ${{ steps.meta.outputs.numeric_version }}
+        ONEDRIVE_CLIENT_ID: ${{ inputs.onedrive-client-id }}
+        FLUTTER_MACOS_ARM64_ONLY: 'false'
+        CAS_RESTORE: ${{ steps.restore-cas.outcome }}
+        CAS_HIT: ${{ steps.restore-cas.outputs.cache-hit }}
+      run: |
+        if [[ "$CAS_RESTORE" == success ]] && python3 "$GITHUB_ACTION_PATH/intel_cache.py" use; then
+          export FLUTTER_XCODE_COMPILATION_CACHE_ENABLE_CACHING=YES
+          export FLUTTER_XCODE_COMPILATION_CACHE_CAS_PATH="$RUNNER_TEMP/dearfriend-xcode-cas"
+          echo "Intel compiler cache enabled (restored: ${CAS_HIT:-false})."
+        fi
+        args=(--release --no-pub --build-name="$NUM_VER")
+        if [[ -n "${ONEDRIVE_CLIENT_ID:-}" ]]; then
+          args+=(--dart-define="ONEDRIVE_CLIENT_ID=$ONEDRIVE_CLIENT_ID")
+        fi
+        if [[ "$PLATFORM" == macos ]]; then
+          archs=(x86_64 arm64)
+          app=build/macos/Build/Products/Release/DearFriend.app/Contents
+          main="$app/MacOS/DearFriend"; engine=FlutterMacOS
+        else
+          args+=(--no-codesign)
+          archs=(arm64)
+          app=build/ios/iphoneos/Runner.app
+          main="$app/Runner"; engine=Flutter
+        fi
+        SECONDS=0
+        flutter build "$PLATFORM" "${args[@]}"
+        echo "Flutter $PLATFORM release build on $RUNNER_ARCH took ${SECONDS}s."
+        # Check the launcher, compiled Dart code and engine before accepting either build.
+        for binary in "$main" "$app/Frameworks/App.framework/App" "$app/Frameworks/$engine.framework/$engine"; do
+          lipo -info "$binary"
+          lipo "$binary" -verify_arch "${archs[@]}"
+        done
+
+    - name: Package macOS Universal DMG
+      if: inputs.platform == 'macos'
+      shell: bash
+      env:
+        ARTIFACT_FILE: ${{ steps.meta.outputs.file }}
+      run: |
+        stage=$(mktemp -d "$RUNNER_TEMP/dearfriend-dmg.XXXXXX")
+        mkdir -p dist
+        cp -R build/macos/Build/Products/Release/DearFriend.app "$stage/"
+        ln -s /Applications "$stage/Applications"
+        hdiutil create -volname DearFriend -srcfolder "$stage" -ov -format UDZO "dist/$ARTIFACT_FILE"
+
+    - name: Package iOS unsigned IPA
+      if: inputs.platform == 'ios'
+      shell: bash
+      env:
+        ARTIFACT_FILE: ${{ steps.meta.outputs.file }}
+      run: |
+        stage=$(mktemp -d "$RUNNER_TEMP/dearfriend-ipa.XXXXXX")
+        mkdir -p "$stage/Payload" dist
+        cp -R build/ios/iphoneos/Runner.app "$stage/Payload/"
+        ipa="$PWD/dist/$ARTIFACT_FILE"
+        (cd "$stage" && zip -qry "$ipa" Payload)
+
+    - name: Upload verified package
+      id: upload
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ steps.meta.outputs.artifact }}
+        path: dist/${{ steps.meta.outputs.file }}
+        retention-days: ${{ steps.meta.outputs.retention }}
+        if-no-files-found: error
+        compression-level: 0
+
+    - name: Check Intel compiler cache before saving
+      id: can-save
+      if: steps.restore-cas.outcome == 'success' && steps.restore-cas.outputs.cache-hit != 'true'
+      continue-on-error: true
+      shell: bash
+      run: |
+        if python3 "$GITHUB_ACTION_PATH/intel_cache.py" save; then echo 'save=true' >> "$GITHUB_OUTPUT"; fi
+
+    - name: Save bounded Intel compiler cache
+      if: steps.can-save.outputs.save == 'true'
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        key: ${{ steps.cas.outputs.key }}
+        path: ${{ runner.temp }}/dearfriend-xcode-cas
+
+    - name: Write standalone build summary
+      if: inputs.mode == 'standalone'
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        ARTIFACT_FILE: ${{ steps.meta.outputs.file }}
+      run: |
+        if [[ "$PLATFORM" == macos ]]; then
+          target='macOS Universal (arm64 + x86_64)'
+          note=''
+        else
+          target='iOS (arm64, iOS 15.0+, Unsigned IPA)'
+          note='，使用 AltStore / SideStore / TrollStore / Xcode 自签安装'
+        fi
+        {
+          printf '### DearFriend %s 构建完成（未发布 Release）\n' "$target"
+          printf -- '- 目标平台：%s\n- 产物文件名：`%s`\n' "$target" "$ARTIFACT_FILE"
+          printf -- '- 下载方式：请在当前运行页面的 **Artifacts** 区域下载%s\n' "$note"
+        } >> "$GITHUB_STEP_SUMMARY"
