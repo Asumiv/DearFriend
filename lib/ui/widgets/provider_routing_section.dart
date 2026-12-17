@@ -256,7 +256,10 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
               ],
             ],
           ),
-          _UsageBlock(usage: state.providerUsage),
+          ValueListenableBuilder<ProviderUsageSummary>(
+            valueListenable: state.providerUsageListenable,
+            builder: (_, usage, _) => _UsageBlock(usage: usage),
+          ),
           if (source != null)
             Align(
               alignment: Alignment.centerLeft,

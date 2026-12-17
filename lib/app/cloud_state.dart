@@ -132,11 +132,8 @@ extension _CloudActions on AppState {
     BackupBundle bundle, {
     ImportMode mode = ImportMode.merge,
     bool importProviders = false,
-  }) async {
-    final writesProviders = importProviders && bundle.providers.isNotEmpty;
-    if (_providerRegistry.importing) throw StateError('Provider import in progress');
-    if (writesProviders) _providerRegistry.importing = true;
-    try {
+  }) => _ProviderActions(this)._withProviderMutation(() async {
+      final writesProviders = importProviders && bundle.providers.isNotEmpty;
       _cancelInAppDebounce();
       _cancelImDebouncesWhere((_) => true);
       await _flushAndStopGeneration(savePartial: false, recordTurn: false);
@@ -164,9 +161,5 @@ extension _CloudActions on AppState {
       );
       await _reloadAll();
       return res;
-    } finally {
-      if (writesProviders) _providerRegistry.importing = false;
-      _safeNotifyListeners();
-    }
-  }
+  });
 }

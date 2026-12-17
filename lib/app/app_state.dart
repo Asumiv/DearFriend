@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -131,7 +132,7 @@ class AppState extends ChangeNotifier {
     final existingUsageListener = _chatService.onRequestUsage;
     _chatService.onRequestUsage = (attempt) {
       _providerPolicy.record(attempt);
-      _safeNotifyListeners();
+      if (!_disposed) _providerUsage.value = _providerPolicy.usage;
       existingUsageListener?.call(attempt);
     };
     _imManager.onInboundMessage = _handleIncomingImMessage;
@@ -212,6 +213,7 @@ class AppState extends ChangeNotifier {
 
   final _providerRegistry = _ProviderRegistry();
   final _providerPolicy = ProviderPolicyStore();
+  final _providerUsage = ValueNotifier(const ProviderUsageSummary());
 
   final _roster = _PersonaRoster();
 
@@ -322,6 +324,7 @@ class AppState extends ChangeNotifier {
       _ProviderRoutingActions(this)._setProviderTokenPrice(provider, value);
 
   ProviderUsageSummary get providerUsage => _providerPolicy.usage;
+  ValueListenable<ProviderUsageSummary> get providerUsageListenable => _providerUsage;
   Future<void> get providerUsageSettled => _providerPolicy.usageSettled;
 
   String? get defaultProviderId => _providerRegistry.defaultId;
@@ -431,6 +434,7 @@ class AppState extends ChangeNotifier {
 
     _settings.restore(prefs, defaultMessageDebounceEnabled);
     _providerPolicy.restore(prefs);
+    _providerUsage.value = _providerPolicy.usage;
     _providerRegistry.defaultId = prefs.getString(_prefDefaultProviderId);
     _roster.recent = prefs.getBool('friend_sort_recent') ?? false;
     _roster.activeId = prefs.getString(_prefActivePersonaId);
@@ -854,6 +858,7 @@ class AppState extends ChangeNotifier {
     _store.onDataMutated = null;
     _chat.dispose();
     _chatService.dispose();
+    _providerUsage.dispose();
     unawaited(_imManager.dispose());
     super.dispose();
   }

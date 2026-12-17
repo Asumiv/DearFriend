@@ -43,12 +43,31 @@ http.Response failed(int status, String text) => http.Response(
   headers: {'content-type': 'application/json'},
 );
 
+class _DelayedProviderStore extends LocalStore {
+  _DelayedProviderStore(super.db, this.entered, this.release)
+      : super(secretStore: InMemorySecretStore());
+
+  final Completer<void> entered;
+  final Completer<void> release;
+
+  @override
+  Future<void> upsertProvider(ApiProviderConfig provider) async {
+    if (provider.apiKey == 'replacement-fake-key') {
+      entered.complete();
+      await release.future;
+    }
+    await super.upsertProvider(provider);
+  }
+}
+
 class Harness {
-  Harness(this.response);
+  Harness(this.response, {this.makeStore});
+  final LocalStore Function(DatabaseHelper)? makeStore;
   final FutureOr<http.Response> Function(http.Request) response;
   final requests = <http.Request>[];
   final db = DatabaseHelper(customPath: inMemoryDatabasePath);
-  late final LocalStore store = LocalStore(db, secretStore: InMemorySecretStore());
+  late final LocalStore store = makeStore?.call(db) ??
+      LocalStore(db, secretStore: InMemorySecretStore());
   late Directory dir;
   late AppState state;
 
@@ -297,6 +316,37 @@ void main() {
     await h.state.sendMessage('do not give this to the newly imported account');
     expect(h.hosts, ['alpha.example']);
     expect(h.state.providers.firstWhere((p) => p.id == backup.id).apiKey, 'new-account-fake');
+  });
+
+  test('an in-flight credential save fences stale approvals and secondary dispatch', () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final h = Harness(
+      (_) => failed(503, 'Primary unavailable'),
+      makeStore: (db) => _DelayedProviderStore(db, entered, release),
+    );
+    await h.open();
+    addTearDown(h.close);
+    await h.state.setProviderRoute(primary, backup, kind: ProviderRouteKind.fallback);
+    final edit = h.state.saveProvider(backup.copyWith(apiKey: 'replacement-fake-key'));
+    await entered.future;
+    try {
+      await expectLater(
+        h.state.setProviderRoute(primary, backup, kind: ProviderRouteKind.fallback),
+        throwsStateError,
+      );
+      await expectLater(
+        h.state.setProviderRoute(primary, backup, kind: ProviderRouteKind.vision),
+        throwsStateError,
+      );
+    } finally {
+      release.complete();
+      await edit;
+    }
+    expect(h.state.providerRoute(primary, ProviderRouteKind.fallback), isNull);
+    expect(h.state.providerRoute(primary, ProviderRouteKind.vision), isNull);
+    await h.state.sendMessage('must not route to a new account without review');
+    expect(h.hosts, ['alpha.example']);
   });
 
   test('revoking consent while the primary is pending blocks the alternate route', () async {

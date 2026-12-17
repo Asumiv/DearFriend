@@ -11,7 +11,7 @@ extension _ProviderRoutingActions on AppState {
           original.apiKey == current.apiKey;
 
   _LiveProviderRoute? _liveProviderRoute(ApiProviderConfig source, ProviderRouteKind kind) {
-    if (_providerRegistry.importing ||
+    if (_providerRegistry.mutating ||
         !_providerStillMatches(source, _providerRegistry.byId(source.id))) {
       return null;
     }
@@ -64,7 +64,7 @@ extension _ProviderRoutingActions on AppState {
   }
 
   void _requireCurrentProvider(ApiProviderConfig provider) {
-    if (_disposed || _providerRegistry.importing ||
+    if (_disposed || _providerRegistry.mutating ||
         !_providerStillMatches(provider, _providerRegistry.byId(provider.id))) {
       throw StateError('Provider changed before this action could finish');
     }
