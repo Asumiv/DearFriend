@@ -77,38 +77,7 @@ class MemoryView extends StatefulWidget {
 
   final bool showPersonaSwitcher;
 
-  @override
-  State<MemoryView> createState() => _MemoryViewState();
-}
-
-class _MemoryViewState extends State<MemoryView> {
-  static const _allKey = '__all__';
-  static final DateFormat _dateFmt = DateFormat('yyyy-MM-dd');
-  static final DateFormat _rangeFmt = DateFormat('MM-dd HH:mm');
-  final _uuid = const Uuid();
-  final _scrollController = ScrollController();
-  String _selectedCategory = _allKey;
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _triggerExtract() async {
-    final state = context.read<AppState>();
-    final l10n = context.l10n;
-    try {
-      final added = await state.extractMemoriesNow(silent: false);
-      if (!mounted) return;
-      showCladeToast(context, l10n.extractSuccessToast(added));
-    } catch (e) {
-      if (!mounted) return;
-      showCladeToast(context, l10n.extractFailToast(e), isError: true);
-    }
-  }
-
-  Future<void> _openMemoryDialog({MemoryItem? existing}) async {
+  static Future<void> openEditor(BuildContext context, {MemoryItem? existing}) async {
     final state = context.read<AppState>();
     final persona = state.activePersona;
     if (persona == null) return;
@@ -144,7 +113,7 @@ class _MemoryViewState extends State<MemoryView> {
 
     if (saved == true && text.isNotEmpty) {
       final item = MemoryItem(
-        id: existing?.id ?? _uuid.v4(),
+        id: existing?.id ?? const Uuid().v4(),
         personaId: persona.id,
         content: text,
         category: selectedCategory,
@@ -152,6 +121,36 @@ class _MemoryViewState extends State<MemoryView> {
         createdAt: existing?.createdAt ?? DateTime.now(),
       );
       await state.saveMemory(item);
+    }
+  }
+
+  @override
+  State<MemoryView> createState() => _MemoryViewState();
+}
+
+class _MemoryViewState extends State<MemoryView> {
+  static const _allKey = '__all__';
+  static final DateFormat _dateFmt = DateFormat('yyyy-MM-dd');
+  static final DateFormat _rangeFmt = DateFormat('MM-dd HH:mm');
+  final _scrollController = ScrollController();
+  String _selectedCategory = _allKey;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _triggerExtract() async {
+    final state = context.read<AppState>();
+    final l10n = context.l10n;
+    try {
+      final added = await state.extractMemoriesNow(silent: false);
+      if (!mounted) return;
+      showCladeToast(context, l10n.extractSuccessToast(added));
+    } catch (e) {
+      if (!mounted) return;
+      showCladeToast(context, l10n.extractFailToast(e), isError: true);
     }
   }
 
@@ -384,7 +383,7 @@ class _MemoryViewState extends State<MemoryView> {
                           ),
                         ),
                         FilledButton.icon(
-                          onPressed: () => _openMemoryDialog(),
+                          onPressed: () => MemoryView.openEditor(context),
                           icon: const Icon(Icons.add_rounded, size: 17),
                           label: Text(l10n.addManually),
                         ),
@@ -661,7 +660,7 @@ class _MemoryViewState extends State<MemoryView> {
                               ),
                         subtitle: l10n.noMemoriesSubtitle,
                         action: OutlinedButton.icon(
-                          onPressed: () => _openMemoryDialog(),
+                          onPressed: () => MemoryView.openEditor(context),
                           icon: const Icon(Icons.add_rounded, size: 16),
                           label: Text(l10n.addFirstMemory),
                         ),
@@ -787,7 +786,7 @@ class _MemoryViewState extends State<MemoryView> {
                                         size: 28,
                                         iconSize: 14,
                                         onTap: () =>
-                                            _openMemoryDialog(existing: mem),
+                                            MemoryView.openEditor(context, existing: mem),
                                       ),
                                       const SizedBox(width: 6),
                                       CladeCircleButton(

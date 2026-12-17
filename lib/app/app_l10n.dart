@@ -93,10 +93,25 @@ class AppL10n {
   // Command Palette
   // ---------------------------------------------------------------------------
   String get palettePlaceholder => _pick(
-        '搜索朋友、页面或快捷操作…',
-        '搜尋朋友、頁面或快捷操作…',
-        'Search friends, workspaces, or actions…',
+        '搜索聊天记录、朋友、记忆和快捷操作…',
+        '搜尋聊天紀錄、朋友、記憶和快捷操作…',
+        'Search chats, friends, memories and actions…',
       );
+  String get searchChats => _pick('聊天记录', '聊天紀錄', 'Messages');
+  String get searchImages => _pick('图片', '圖片', 'Images');
+  String get searchImageHint =>
+      _pick('搜索图片配文…', '搜尋圖片說明…', 'Search image captions…');
+  String get searchAllFriends => _pick('所有朋友', '所有朋友', 'All friends');
+  String get searchDates => _pick('日期范围', '日期範圍', 'Date range');
+  String get clearSearchDates =>
+      _pick('清除日期范围', '清除日期範圍', 'Clear date range');
+  String get searchMore => _pick('查看更多', '查看更多', 'Show more');
+  String get searchFailed =>
+      _pick('搜索失败，点击重试', '搜尋失敗，點擊重試', 'Search failed. Tap to retry');
+  String get searchUnavailable =>
+      _pick('这条记录已不可用', '這筆紀錄已無法使用', 'This entry is no longer available');
+  String get backToLatest =>
+      _pick('回到最新消息', '回到最新訊息', 'Back to latest');
   String get paletteEmpty =>
       _pick('没有找到匹配的结果', '沒有找到相符的結果', 'No matching results');
   String get paletteGroupFriends => _pick('朋友对话', '朋友對話', 'Friends');

@@ -7,6 +7,7 @@ import '../models/backup_bundle.dart';
 import '../models/chat_message.dart';
 import '../models/cloud_sync_models.dart';
 import '../models/context_summary_chunk.dart';
+import '../models/history_search.dart';
 import '../models/im_channel_binding.dart';
 import '../models/memory_item.dart';
 import '../models/persona.dart';
@@ -411,6 +412,59 @@ class LocalStore {
   // ---------------------------------------------------------------------------
   // Messages
   // ---------------------------------------------------------------------------
+  Future<List<HistoryHit>> searchHistory(HistoryQuery query) async {
+    if (query.limit <= 0) return const [];
+    final memories = query.kind == HistoryKind.memories;
+    final conditions = <String>[];
+    final args = <Object>[];
+    if (!memories) {
+      conditions.add('is_error = 0');
+      const hasImages = "image_paths NOT IN ('', '[]')";
+      conditions.add(query.kind == HistoryKind.images
+          ? hasImages
+          : "(trim(content) <> '' OR $hasImages)");
+    }
+    if (query.personaId case final id?) {
+      conditions.add('persona_id = ?');
+      args.add(id);
+    }
+    if (query.startDay case final start?) {
+      conditions.add('created_at >= ?');
+      args.add(DateTime(start.year, start.month, start.day).millisecondsSinceEpoch);
+    }
+    if (query.endDay case final end?) {
+      conditions.add('created_at < ?');
+      args.add(DateTime(end.year, end.month, end.day + 1).millisecondsSinceEpoch);
+    }
+    final keyword = query.keyword.trim();
+    if (keyword.isNotEmpty) {
+      // Literal substring search, including SQL wildcard characters and CJK.
+      conditions.add('instr(lower(content), lower(?)) > 0');
+      args.add(keyword);
+    }
+    final db = await _db;
+    final rows = await db.query(
+      memories ? 'memories' : 'messages',
+      columns: [
+        'id', 'persona_id', 'content', 'created_at',
+        if (!memories) 'image_paths',
+      ],
+      where: conditions.isEmpty ? null : conditions.join(' AND '),
+      whereArgs: args,
+      orderBy: 'created_at DESC, rowid DESC',
+      limit: query.limit,
+      offset: query.offset,
+    );
+    return rows.map((row) => HistoryHit(
+      kind: query.kind,
+      id: row['id'] as String,
+      personaId: row['persona_id'] as String,
+      content: row['content'] as String,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
+      imagePath: ChatMessage.decodeImagePaths(row['image_paths']).firstOrNull,
+    )).toList();
+  }
+
   Future<List<ChatMessage>> getMessages(String personaId) async {
     final db = await _db;
     final rows = await db.query(

@@ -13,6 +13,7 @@ import '../data/models/backup_bundle.dart';
 import '../data/models/chat_message.dart';
 import '../data/models/cloud_sync_models.dart';
 import '../data/models/context_summary_chunk.dart';
+import '../data/models/history_search.dart';
 import '../data/models/im_channel_binding.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
@@ -318,6 +319,8 @@ class AppState extends ChangeNotifier {
 
   List<ChatMessage> get messages => List.unmodifiable(_messages);
   List<MemoryItem> get memories => List.unmodifiable(_memories);
+  Future<List<HistoryHit>> searchHistory(HistoryQuery query) =>
+      _store.searchHistory(query);
   List<ContextSummaryChunk> get contextSummaries =>
       List.unmodifiable(_contextSummaries);
   List<ImChannelBinding> get imChannels => List.unmodifiable(_imChannels);

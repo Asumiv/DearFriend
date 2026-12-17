@@ -10,6 +10,7 @@ import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/models/chat_message.dart';
+import '../../data/models/history_search.dart';
 import '../../data/models/im_channel_binding.dart';
 import '../../data/models/persona.dart';
 import '../../services/app_update_service.dart';
@@ -61,6 +62,7 @@ class _HomeScreenState extends State<HomeScreen> {
   _WorkspaceTab _activeTab = _WorkspaceTab.chat;
   bool _sidebarOpen = true;
   int _chatScrollSignal = 0;
+  String? _chatTargetId;
   int _heroPromptIndex = 0;
   DateTime? _lastBackPressedAt;
   bool _updateModalOpen = false;
@@ -97,10 +99,11 @@ class _HomeScreenState extends State<HomeScreen> {
     (widget.onExitApp ?? SystemNavigator.pop)();
   }
 
-  void _selectTab(_WorkspaceTab tab) {
+  void _selectTab(_WorkspaceTab tab, {String? messageId}) {
     setState(() {
       _activeTab = tab;
       if (tab == _WorkspaceTab.chat) {
+        _chatTargetId = messageId;
         _chatScrollSignal++;
       }
     });
@@ -121,7 +124,31 @@ class _HomeScreenState extends State<HomeScreen> {
     state.setThemeMode(isDark ? ThemeMode.light : ThemeMode.dark);
   }
 
-  void _openCommandPalette(AppState state) {
+  Future<void> _openHistoryHit(AppState state, HistoryHit hit) async {
+    final l10n = context.l10n;
+    try {
+      if (state.personas.any((p) => p.id == hit.personaId)) {
+        await state.selectPersona(hit.personaId);
+        if (!mounted || state.activePersonaId != hit.personaId) return;
+        if (hit.kind == HistoryKind.memories) {
+          final item = state.memories.where((m) => m.id == hit.id).firstOrNull;
+          if (item != null) {
+            _selectTab(_WorkspaceTab.memory);
+            await MemoryView.openEditor(context, existing: item);
+            return;
+          }
+        } else if (state.messages.any((m) => m.id == hit.id)) {
+          _selectTab(_WorkspaceTab.chat, messageId: hit.id);
+          return;
+        }
+      }
+    } catch (_) {
+      // A sync or deletion can invalidate a result while the panel is open.
+    }
+    if (mounted) showCladeToast(context, l10n.searchUnavailable, isError: true);
+  }
+
+  void _openCommandPalette(AppState state, {bool currentChat = false}) {
     final l10n = context.l10n;
     final actions = <CladePaletteAction>[
       ...state.personas.map(
@@ -192,7 +219,13 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     ];
 
-    showCladeCommandPalette(context: context, actions: actions);
+    showCladeCommandPalette(
+      context: context,
+      actions: actions,
+      state: state,
+      initialPersonaId: currentChat ? state.activePersonaId : null,
+      onHit: (hit) => _openHistoryHit(state, hit),
+    );
   }
 
   Future<void> _handleSendFromComposer(
@@ -513,6 +546,12 @@ class _HomeScreenState extends State<HomeScreen> {
               _openCommandPalette(state),
           const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
               _openCommandPalette(state),
+          if (_activeTab == _WorkspaceTab.chat && state.activePersona != null)
+            const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
+                _openCommandPalette(state, currentChat: true),
+          if (_activeTab == _WorkspaceTab.chat && state.activePersona != null)
+            const SingleActivator(LogicalKeyboardKey.keyF, meta: true): () =>
+                _openCommandPalette(state, currentChat: true),
         },
         child: Focus(
           autofocus: true,
@@ -861,7 +900,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 hasUnreadProactive: state.hasUnreadProactive(p.id),
                 onTap: () {
                   if (p.id == state.activePersonaId) {
-                    setState(() => _chatScrollSignal++);
+                    _openChatTab();
                   } else {
                     state.selectPersona(p.id);
                   }
@@ -1232,7 +1271,8 @@ class _HomeScreenState extends State<HomeScreen> {
           child: _ChatMessageList(
             state: state,
             persona: persona,
-            scrollToLatestSignal: _chatScrollSignal,
+            scrollSignal: _chatScrollSignal,
+            targetId: _chatTargetId,
           ),
         ),
 
@@ -2497,12 +2537,14 @@ class _ChatMessageList extends StatefulWidget {
   const _ChatMessageList({
     required this.state,
     required this.persona,
-    required this.scrollToLatestSignal,
+    required this.scrollSignal,
+    required this.targetId,
   });
 
   final AppState state;
   final Persona persona;
-  final int scrollToLatestSignal;
+  final int scrollSignal;
+  final String? targetId;
 
   @override
   State<_ChatMessageList> createState() => _ChatMessageListState();
@@ -2518,6 +2560,7 @@ class _ChatMessageListState extends State<_ChatMessageList> {
   String? _lastMessageId;
   late bool _lastIsGenerating;
   late int _lastScrollSignal;
+  String? _anchorId;
 
   bool get _isNearBottom =>
       !_scrollController.hasClients ||
@@ -2526,6 +2569,7 @@ class _ChatMessageListState extends State<_ChatMessageList> {
   @override
   void initState() {
     super.initState();
+    _anchorId = widget.targetId;
     _syncSnapshots();
     widget.state.streamingContentNotifier.addListener(_onStreamingContentChanged);
   }
@@ -2553,7 +2597,7 @@ class _ChatMessageListState extends State<_ChatMessageList> {
     _lastMessageCount = messages.length;
     _lastMessageId = messages.isEmpty ? null : messages.last.id;
     _lastIsGenerating = widget.state.isGenerating;
-    _lastScrollSignal = widget.scrollToLatestSignal;
+    _lastScrollSignal = widget.scrollSignal;
   }
 
   void _scrollToLatest({required bool animate}) {
@@ -2588,17 +2632,24 @@ class _ChatMessageListState extends State<_ChatMessageList> {
     final lastMsgId = messages.isEmpty ? null : messages.last.id;
 
     final personaChanged = widget.persona.id != _lastPersonaId;
-    final signalChanged = widget.scrollToLatestSignal != _lastScrollSignal;
+    final signalChanged = widget.scrollSignal != _lastScrollSignal;
     final newMessageArrived = messages.length > _lastMessageCount ||
         (lastMsgId != null && lastMsgId != _lastMessageId);
     final startedGenerating = state.isGenerating && !_lastIsGenerating;
 
     _syncSnapshots();
 
+    if (signalChanged) {
+      _anchorId = widget.targetId;
+    } else if (personaChanged ||
+        (newMessageArrived && messages.lastOrNull?.role == MessageRole.user) ||
+        (_anchorId != null && !messages.any((m) => m.id == _anchorId))) {
+      _anchorId = null;
+    }
+    if (_anchorId != null) return;
     if (personaChanged) {
       _scrollToLatest(animate: false);
-    } else if (signalChanged ||
-        newMessageArrived ||
+    } else if (signalChanged || newMessageArrived ||
         (startedGenerating && _isNearBottom)) {
       _scrollToLatest(animate: true);
     }
@@ -2613,83 +2664,134 @@ class _ChatMessageListState extends State<_ChatMessageList> {
     final totalCount = messages.length + (hasGeneratingTail ? 1 : 0);
     final useShrinkWrap = totalCount <= _shortThreadShrinkWrapLimit;
 
+    Widget buildRow(BuildContext context, int index) {
+      if (index == messages.length) {
+        return ValueListenableBuilder<String>(
+          valueListenable: state.streamingContentNotifier,
+          builder: (context, streamingText, _) {
+            if (streamingText.isNotEmpty) {
+              return MessageBubble(
+                message: ChatMessage(
+                  id: 'streaming',
+                  personaId: persona.id,
+                  role: MessageRole.assistant,
+                  content: streamingText,
+                  createdAt: DateTime.now(),
+                ),
+                persona: persona,
+                showAssistantHeader: messages.isEmpty ||
+                    messages.last.role != MessageRole.assistant,
+              );
+            }
+            return Align(
+              alignment: Alignment.centerLeft,
+              child: TypingIndicator(
+                name: persona.name,
+                showSkip: state.isPacingBubbles,
+                onSkip: state.skipPacing,
+              ),
+            );
+          },
+        );
+      }
+
+      final msg = messages[index];
+      final prev = index > 0 ? messages[index - 1] : null;
+      final showTimeDivider = prev == null ||
+          msg.createdAt.difference(prev.createdAt).inMinutes >= 5;
+
+      final showAssistantHeader = msg.role == MessageRole.assistant &&
+          (prev == null ||
+              prev.role != MessageRole.assistant ||
+              showTimeDivider);
+
+      final isLastAssistant = msg.role == MessageRole.assistant &&
+          index == messages.length - 1 &&
+          !state.isGenerating;
+
+      final row = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showTimeDivider) TimeDivider(timestamp: msg.createdAt),
+          MessageBubble(
+            message: msg,
+            persona: persona,
+            showAssistantHeader: showAssistantHeader,
+            isLastAssistant: isLastAssistant,
+            imageFileResolver: state.resolveChatImageFile,
+            onRegenerate: isLastAssistant ? state.regenerateLastReply : null,
+            onDelete: () => state.deleteMessage(msg),
+          ),
+        ],
+      );
+      if (msg.id != _anchorId) return row;
+      final warm = context.warm;
+      return DecoratedBox(
+        key: ValueKey('chat-hit-${msg.id}'),
+        decoration: BoxDecoration(
+          color: warm.primaryWash,
+          borderRadius: BorderRadius.circular(CladeRadius.tile),
+          border: Border.all(color: warm.primary),
+        ),
+        child: row,
+      );
+    }
+
+    final anchor = _anchorId == null
+        ? -1
+        : messages.indexWhere((m) => m.id == _anchorId);
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 760),
-        child: ListView.builder(
-          key: ValueKey('chat-stream-${persona.id}'),
-          controller: _scrollController,
-          reverse: true,
-          shrinkWrap: useShrinkWrap,
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-          itemCount: totalCount,
-          itemBuilder: (ctx, reverseIndex) {
-            if (hasGeneratingTail && reverseIndex == 0) {
-              return ValueListenableBuilder<String>(
-                valueListenable: state.streamingContentNotifier,
-                builder: (context, streamingText, _) {
-                  if (streamingText.isNotEmpty) {
-                    return MessageBubble(
-                      message: ChatMessage(
-                        id: 'streaming',
-                        personaId: persona.id,
-                        role: MessageRole.assistant,
-                        content: streamingText,
-                        createdAt: DateTime.now(),
+        child: anchor < 0
+            ? ListView.builder(
+                key: ValueKey('chat-stream-${persona.id}'),
+                controller: _scrollController,
+                reverse: true,
+                shrinkWrap: useShrinkWrap,
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+                itemCount: totalCount,
+                itemBuilder: (ctx, i) => buildRow(ctx, totalCount - 1 - i),
+              )
+            : Stack(
+                children: [
+                  // Both slivers grow away from the exact hit. No height
+                  // estimates or eager layout of intervening bubbles needed.
+                  CustomScrollView(
+                    key: ValueKey(widget.scrollSignal),
+                    primary: false,
+                    center: const ValueKey('search-center'),
+                    anchor: anchor == 0 ? 0 : 0.2,
+                    slivers: [
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                        sliver: SliverList.builder(
+                          itemCount: anchor,
+                          itemBuilder: (ctx, i) => buildRow(ctx, anchor - 1 - i),
+                        ),
                       ),
-                      persona: persona,
-                      showAssistantHeader: messages.isEmpty ||
-                          messages.last.role != MessageRole.assistant,
-                    );
-                  }
-                  return Align(
-                    alignment: Alignment.centerLeft,
-                    child: TypingIndicator(
-                      name: persona.name,
-                      showSkip: state.isPacingBubbles,
-                      onSkip: state.skipPacing,
+                      SliverPadding(
+                        key: const ValueKey('search-center'),
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 64),
+                        sliver: SliverList.builder(
+                          itemCount: totalCount - anchor,
+                          itemBuilder: (ctx, i) => buildRow(ctx, anchor + i),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Positioned(
+                    bottom: 8,
+                    right: 20,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () => setState(() => _anchorId = null),
+                      icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                      label: Text(context.l10n.backToLatest),
                     ),
-                  );
-                },
-              );
-            }
-
-            final index = messages.length -
-                1 -
-                (hasGeneratingTail ? reverseIndex - 1 : reverseIndex);
-            final msg = messages[index];
-            final prev = index > 0 ? messages[index - 1] : null;
-            final showTimeDivider = prev == null ||
-                msg.createdAt.difference(prev.createdAt).inMinutes >= 5;
-
-            final showAssistantHeader = msg.role == MessageRole.assistant &&
-                (prev == null ||
-                    prev.role != MessageRole.assistant ||
-                    showTimeDivider);
-
-            final isLastAssistant = msg.role == MessageRole.assistant &&
-                index == messages.length - 1 &&
-                !state.isGenerating;
-
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (showTimeDivider) TimeDivider(timestamp: msg.createdAt),
-                MessageBubble(
-                  message: msg,
-                  persona: persona,
-                  showAssistantHeader: showAssistantHeader,
-                  isLastAssistant: isLastAssistant,
-                  imageFileResolver: state.resolveChatImageFile,
-                  onRegenerate:
-                      isLastAssistant ? state.regenerateLastReply : null,
-                  onDelete: () => state.deleteMessage(msg),
-                ),
-              ],
-            );
-          },
-        ),
+                  ),
+                ],
+              ),
       ),
     );
   }

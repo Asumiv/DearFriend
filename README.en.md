@@ -138,10 +138,13 @@ Open the **Memory** tab to inspect everything the active friend remembers about 
 
 | Shortcut | Platform | Action |
 | :--- | :--- | :--- |
-| `Ctrl + K` / `⌘ + K` | Windows / macOS | Open the **Quick Jump Command Palette** to fuzzy-search friends, switch workspaces, trigger compression, create a new friend, or toggle themes |
+| `Ctrl + K` / `⌘ + K` | Windows / macOS | Search messages, friends, memories and images in **Quick Jump**, switch workspaces, compress context, create friends or toggle themes |
+| `Ctrl + F` / `⌘ + F` | Windows / macOS | Search the current chat and select a result to jump to the original message |
 | `Ctrl + V` / `⌘ + V` | Windows / macOS | Paste screenshots, copied web/chat images, or local image files directly into the chat composer |
 | `Enter` | Windows / macOS | Send the message in the composer |
 | `Shift + Enter` | Windows / macOS | Insert a newline without sending |
+
+Use the search button at the top to filter by friend and date range. Both dates are included. In **Images**, leave the field empty to browse image messages or enter a keyword to search captions. After opening a result, select **Back to latest** to return to the end of the chat.
 
 ---
 

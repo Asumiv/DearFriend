@@ -81,7 +81,7 @@ class ChatMessage {
     );
   }
 
-  static List<String> _decodeImagePaths(dynamic raw) {
+  static List<String> decodeImagePaths(dynamic raw) {
     if (raw == null) return const [];
     if (raw is List) {
       return raw
@@ -137,7 +137,7 @@ class ChatMessage {
       groupId: map['group_id'] as String?,
       isError: (map['is_error'] as int? ?? 0) == 1,
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
-      imagePaths: _decodeImagePaths(map['image_paths']),
+      imagePaths: decodeImagePaths(map['image_paths']),
       updatedAt: (rawUpdated != null && rawUpdated > 0)
           ? DateTime.fromMillisecondsSinceEpoch(rawUpdated)
           : createdAt,
@@ -178,7 +178,7 @@ class ChatMessage {
       groupId: json['groupId'] as String?,
       isError: json['isError'] as bool? ?? false,
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
-      imagePaths: _decodeImagePaths(json['imagePaths']),
+      imagePaths: decodeImagePaths(json['imagePaths']),
       updatedAt: updatedAt,
     );
   }
