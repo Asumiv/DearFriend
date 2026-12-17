@@ -7,7 +7,7 @@ extension _MemoryActions on AppState {
     if (persona == null) return null;
     return _contextUsage.inspect(
       persona: persona,
-      provider: resolveProviderFor(persona),
+      plan: _ProviderRoutingActions(this)._chatPromptPlan(resolveProviderFor(persona)),
       now: clock(),
       messages: _messages,
       historyEpoch: _conversationEpochFor(persona.id) + _paging.latestRead,
@@ -23,21 +23,51 @@ extension _MemoryActions on AppState {
   }
 
   Future<ContextUsageSnapshot?> _usageFromStore(Persona persona) async {
-    final provider = resolveProviderFor(persona);
     final cache = _RequestHistory(_store, persona.id);
     for (var attempt = 0; attempt < 3; attempt++) {
-      final snap = provider == null ? await cache.read(
-          turnLimit: ApiProviderConfig.defaultContextMessageLimit)
-          : await cache.forProvider(provider);
+      final plan = _ProviderRoutingActions(this)._chatPromptPlan(resolveProviderFor(persona));
+      final provider = plan.primary.provider;
+      final vision = plan.vision;
+      final snap = provider == null ? await cache.read(turnLimit: plan.primary.messages)
+          : await cache.forProvider(provider, includeVision: vision != null);
       final counts = await _store.getContextHistoryCounts(snap.persona);
+      final now = clock();
+      final fallbackPlan = plan.fallback;
+      final fallback = fallbackPlan == null ? null : await cache.forProvider(fallbackPlan.provider!);
+      if (fallback != null && fallback.revision != snap.revision) continue;
+
+      ContextVisionEstimate? visionCost;
+      var notes = const <String, String>{};
+      var captionPending = false;
+      if (vision != null) {
+        final photos = _VisionPrompt.photos(snap.vision!, snap.messages.map((m) => m.id).toSet());
+        final imageCount = await _ProviderRoutingActions(this)._countVisionPhotos(vision, photos);
+        if (imageCount > 0) {
+          visionCost = ContextVisionEstimate(model: vision.provider.normalizedModelId,
+              estimatedTokens: vision.tokens(imageCount), inputBudget: vision.inputBudget, imageCount: imageCount);
+        }
+        final current = _chat.visionPreview;
+        if (current?.personaId == persona.id && current?.key == plan.key && current?.revision == snap.revision) {
+          notes = current!.notes;
+        } else if (imageCount > 0) {
+          captionPending = true;
+        } else if (photos.isNotEmpty) {
+          // The live recognizer emits an explicit short note (not a caption)
+          // when none of the candidate files can be sent.
+          notes = {photos.first.messageId: AppL10n.of(_settings.language).providerVisionUnavailable};
+        }
+      }
       if (await _store.historyRevisionFor(persona.id) != snap.revision) continue;
       if (_disposed || _roster.activeId != persona.id) return null;
-      return PromptBuilder.inspectContextUsage(
+      if (_ProviderRoutingActions(this)._chatPromptPlan(resolveProviderFor(activePersona)).key != plan.key) continue;
+
+      return plan.primary.inspect(
         persona: snap.persona, memories: snap.memories, history: snap.messages,
-        resolvedWindow: snap.window, counts: counts, contextSummaries: snap.summaries,
-        contextLimit: provider?.contextMessageLimit ?? ApiProviderConfig.defaultContextMessageLimit,
-        contextTokenLimit: provider?.contextTokenLimit, maxOutputTokens: provider?.maxTokens,
-        now: clock(),
+        resolvedWindow: snap.window, counts: counts, summaries: snap.summaries,
+        now: now, notes: notes, pendingVisionCaption: captionPending, vision: visionCost,
+        fallback: fallback == null ? null : fallbackPlan!.inspect(
+            persona: fallback.persona, memories: fallback.memories, history: fallback.messages,
+            resolvedWindow: fallback.window, counts: counts, summaries: fallback.summaries, now: now),
       );
     }
     return null;
@@ -499,11 +529,10 @@ extension _MemoryActions on AppState {
     final probe = math.max(16, _requestTurnLimit(provider) + 1);
     final snap = await _RequestHistory(_store, persona.id).read(turnLimit: probe,
         adaptiveTokenBudget: provider.contextMessageLimit == 0 ? provider.contextTokenLimit : 0);
-    final usage = PromptBuilder.inspectContextUsage(
+    final primary = _ProviderRoutingActions(this)._chatPromptPlan(provider).primary;
+    final usage = primary.inspect(
       persona: snap.persona, memories: snap.memories, history: snap.messages,
-      resolvedWindow: snap.window, contextSummaries: snap.summaries,
-      contextLimit: provider.contextMessageLimit,
-      contextTokenLimit: provider.contextTokenLimit, maxOutputTokens: provider.maxTokens,
+      resolvedWindow: snap.window, summaries: snap.summaries, now: clock(),
     );
 
     if (usage.rawTurnCount < 16) return false;
@@ -582,7 +611,7 @@ class _ContextUsageCache {
     int sampleCount,
     List<MemoryItem> memories,
     List<ContextSummaryChunk> summaries,
-    (int?, int?, int?) limits,
+    Object planKey,
     int historyEpoch,
     int minute,
     ContextUsageSnapshot usage,
@@ -596,44 +625,47 @@ class _ContextUsageCache {
     required int historyEpoch,
     required List<MemoryItem> memories,
     required List<ContextSummaryChunk> summaries,
-    required ApiProviderConfig? provider,
+    required _ChatPromptPlan plan,
     required DateTime now,
   }) {
     final minute = now.millisecondsSinceEpoch ~/ 60000;
     final last = _last;
     final lastMessage = messages.lastOrNull;
     final sampleCount = math.min(messages.length, 80);
-    final limits = (provider?.contextMessageLimit, provider?.contextTokenLimit, provider?.maxTokens);
+    final planKey = plan.key;
     if (last != null &&
         identical(last.persona, persona) &&
         identical(last.lastMessage, lastMessage) &&
         last.sampleCount == sampleCount && last.historyEpoch == historyEpoch &&
         identical(last.memories, memories) &&
         identical(last.summaries, summaries) &&
-        last.limits == limits &&
+        last.planKey == planKey &&
         last.minute == minute) {
       return last.usage;
     }
 
-    final usage = PromptBuilder.inspectContextUsage(
-      persona: persona,
-      memories: memories,
-      history: messages.length <= 80 ? messages : messages.sublist(messages.length - 80),
-      partialHistory: messages.length >= 80,
-      contextLimit: provider?.contextMessageLimit ??
-          ApiProviderConfig.defaultContextMessageLimit,
-      contextSummaries: summaries,
-      contextTokenLimit: provider?.contextTokenLimit ??
-          ApiProviderConfig.defaultContextTokenLimit,
-      maxOutputTokens: provider?.maxTokens,
-      now: now,
+    final sampled = messages.length <= 80 ? messages : messages.sublist(messages.length - 80);
+    final vision = plan.vision;
+    var captionPending = false;
+    if (vision != null && vision.canFit(1)) {
+      final barrier = ChatContextPolicy.barrier(persona, sampled);
+      final allowed = ChatContextPolicy.persona(persona, ChatContextPolicy.summaries(summaries, barrier), barrier);
+      final visible = PromptBuilder.sliceUncompressedHistory(sampled, allowed).map((m) => m.id).toSet();
+      captionPending = _VisionPrompt.photos(sampled, visible).isNotEmpty;
+    }
+    // Header remains synchronous: it uses the already-loaded tail and never
+    // performs file/DB reads. Details obtain bounded authoritative snapshots.
+    final usage = plan.primary.inspect(
+      persona: persona, memories: memories, history: sampled,
+      partialHistory: messages.length >= 80, summaries: summaries,
+      pendingVisionCaption: captionPending, now: now,
     );
     _last = (
       persona: persona,
       lastMessage: lastMessage, sampleCount: sampleCount, historyEpoch: historyEpoch,
       memories: memories,
       summaries: summaries,
-      limits: limits,
+      planKey: planKey,
       minute: minute,
       usage: usage,
     );

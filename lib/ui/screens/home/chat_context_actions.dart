@@ -5,6 +5,7 @@ import '../../../app/app_l10n.dart';
 import '../../../app/app_state.dart';
 import '../../../app/theme.dart';
 import '../../../data/models/persona.dart';
+import '../../../services/prompt_builder.dart';
 import '../../../services/token_estimator.dart';
 import '../../widgets/clade_ui.dart';
 
@@ -71,14 +72,73 @@ Future<void> compressChatContext(BuildContext context) async {
   }
 }
 
+String _promptTokenText(AppL10n t, int estimate, int budget, {
+  required bool limited,
+}) {
+  final tokenText = TokenEstimator.formatCompact(estimate);
+  return limited
+      ? '$tokenText / ${TokenEstimator.formatCompact(budget)} tokens'
+      : '$tokenText tokens (${t.contextUnlimited})';
+}
+
+/// Reuses the context modal's compact monospace usage tag. The model is
+/// intentionally a separate line so it does not crowd the numeric budget.
+Widget _usageRow(
+  BuildContext context, {
+  required String label,
+  String? detail,
+  required String value,
+  bool highlight = false,
+}) {
+  final warm = context.warm;
+  return Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: TextStyle(color: warm.muted, fontSize: 13)),
+            if (detail != null) ...[
+              const SizedBox(height: 2),
+              SelectableText(
+                detail,
+                style: CladeFonts.mono(context, size: 11, color: warm.muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+      const SizedBox(width: 8),
+      Flexible(child: CladeMonoTag(label: value, highlight: highlight)),
+    ],
+  );
+}
+
+Widget _estimateNote(BuildContext context, String text) => Text(
+  text,
+  style: TextStyle(color: context.warm.muted, fontSize: 12, height: 1.4),
+);
+
 Future<void> showChatContextStatus(
   BuildContext context, AppState state, {
   required VoidCallback onManage,
 }) async {
   final l10n = context.l10n;
   final personaId = state.activePersonaId;
-  final usage = await state.inspectActiveContextUsage();
-  if (!context.mounted || usage == null || personaId != state.activePersonaId) return;
+  final ContextUsageSnapshot? inspected;
+  try {
+    inspected = await state.inspectActiveContextUsage();
+  } catch (_) {
+    if (context.mounted && personaId == state.activePersonaId) {
+      showCladeToast(context, l10n.contextEstimateUnavailable, isError: true);
+    }
+    return;
+  }
+  final usage = inspected;
+  if (!context.mounted || usage == null || personaId != state.activePersonaId) {
+    return;
+  }
   final now = DateTime.now();
   final activeMemCount = state.memories.where((m) => m.isUsableAt(now)).length;
 
@@ -94,23 +154,22 @@ Future<void> showChatContextStatus(
           ? usage.usageRatio.clamp(0.0, 1.0)
           : 0.0;
       final isWarn = usage.isHighUsage;
-      final tokenText = usage.tokenLimit > 0
-          ? '${TokenEstimator.formatCompact(usage.estimatedTokens)} / ${TokenEstimator.formatCompact(usage.inputBudget)} tokens'
-          : '${TokenEstimator.formatCompact(usage.estimatedTokens)} tokens (${t.contextUnlimited})';
+      final tokenText = _promptTokenText(t, usage.estimatedTokens,
+          usage.inputBudget, limited: usage.tokenLimit > 0);
+      final vision = usage.independentVision;
+      final fallback = usage.fallback;
+      final fallbackModel = usage.fallbackModel;
 
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Text(
-                t.contextEstimateLabel,
-                style: TextStyle(color: warm.muted, fontSize: 13),
-              ),
-              const Spacer(),
-              CladeMonoTag(label: tokenText, highlight: isWarn),
-            ],
+          _usageRow(
+            ctx,
+            label: usage.model == null ? t.contextEstimateLabel : t.contextPrimaryEstimate,
+            detail: usage.model,
+            value: tokenText,
+            highlight: isWarn,
           ),
           if (usage.tokenLimit > 0) ...[
             const SizedBox(height: 10),
@@ -168,29 +227,79 @@ Future<void> showChatContextStatus(
               ),
             ),
           ],
+          if (usage.pendingVisionCaption) ...[
+            const SizedBox(height: 8),
+            _estimateNote(ctx, t.contextVisionCaptionPending),
+          ],
+          if (vision != null && vision.imageCount != 0) ...[
+            const SizedBox(height: 12),
+            Divider(height: 1, color: warm.hairlineSoft),
+            const SizedBox(height: 12),
+            _usageRow(
+              ctx,
+              label: t.contextVisionEstimate,
+              detail: [
+                vision.model,
+                if (vision.imageCount case final count?) t.contextVisionImageCount(count),
+              ].join(' · '),
+              value: vision.estimatedTokens == null
+                  ? t.contextEstimateUnavailable
+                  : _promptTokenText(t, vision.estimatedTokens!, vision.inputBudget,
+                      limited: vision.inputBudget > 0),
+            ),
+          ],
+          if (fallbackModel != null) ...[
+            const SizedBox(height: 12),
+            Divider(height: 1, color: warm.hairlineSoft),
+            const SizedBox(height: 12),
+            _usageRow(
+              ctx,
+              label: t.contextFallbackEstimate,
+              detail: fallbackModel,
+              value: fallback == null
+                  ? t.contextEstimateUnavailable
+                  : _promptTokenText(t, fallback.estimatedTokens, fallback.inputBudget,
+                      limited: fallback.tokenLimit > 0),
+              highlight: fallback?.isHighUsage ?? false,
+            ),
+            const SizedBox(height: 6),
+            _estimateNote(ctx, t.contextFallbackConditional),
+          ],
+          const SizedBox(height: 12),
+          _estimateNote(ctx, t.contextEstimateBasis),
         ],
       );
     },
     actionsBuilder: (ctx) => [
-      TextButton(
-        onPressed: () => Navigator.pop(ctx, 'manage'),
-        child: Text(ctx.l10n.manageCompressedHistory),
-      ),
-      FilledButton.icon(
-        onPressed: state.isCompressingContext
-            ? null
-            : () => Navigator.pop(ctx, 'compress'),
-        icon: const Icon(Icons.compress_rounded, size: 16),
-        label: Text(
-          state.isCompressingContext
-              ? ctx.l10n.compressingContext
-              : ctx.l10n.compressNowButton,
+      Flexible(
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'manage'),
+              child: Text(ctx.l10n.manageCompressedHistory),
+            ),
+            FilledButton.icon(
+              onPressed: state.isCompressingContext
+                  ? null
+                  : () => Navigator.pop(ctx, 'compress'),
+              icon: const Icon(Icons.compress_rounded, size: 16),
+              label: Text(
+                state.isCompressingContext
+                    ? ctx.l10n.compressingContext
+                    : ctx.l10n.compressNowButton,
+              ),
+            ),
+          ],
         ),
       ),
     ],
   );
 
-  if (!context.mounted) return;
+  if (!context.mounted || personaId != state.activePersonaId) return;
   if (action == 'compress') {
     await compressChatContext(context);
   } else if (action == 'manage') {

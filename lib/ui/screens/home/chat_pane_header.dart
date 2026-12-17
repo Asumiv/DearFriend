@@ -42,7 +42,8 @@ class ChatPaneHeader extends StatelessWidget {
       (m) => m.isPendingConflict && !m.isArchivedAt(now),
     ).length;
     final contextUsage = state.activeContextUsage;
-    final tokenPrefix = contextUsage?.partialHistory == true ? '≈' : '';
+    final tokenPrefix = contextUsage?.partialHistory == true ||
+        contextUsage?.pendingVisionCaption == true ? '≈' : '';
     final showContextPill =
         contextUsage != null && MediaQuery.sizeOf(context).width >= 480;
     return Container(

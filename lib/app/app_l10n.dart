@@ -980,6 +980,30 @@ class AppL10n {
         'Compression only affects LLM request payloads; local chat history stays intact',
       );
   String get contextEstimateLabel => _pick('当前估算用量', '目前估算用量', 'Estimated prompt usage');
+  String get contextPrimaryEstimate => _pick('主模型用量估算', '主模型用量估算', 'Main model estimate');
+  String get contextVisionEstimate => _pick('独立视觉用量估算', '獨立視覺用量估算', 'Separate vision estimate');
+  String get contextFallbackEstimate => _pick('故障转移用量估算', '故障轉移用量估算', 'Fallback estimate');
+  String get contextEstimateUnavailable => _pick('暂无法估算', '暫無法估算', 'Estimate unavailable');
+  String get contextVisionCaptionPending => _pick(
+        '主模型的估算尚未计入视觉模型生成的图片描述。',
+        '主模型的估算尚未計入視覺模型產生的圖片描述。',
+        'The main estimate does not include image descriptions that have not been generated yet.',
+      );
+  String get contextFallbackConditional => _pick(
+        '仅在主模型输出前发生符合条件的故障时尝试，不计入主模型用量。',
+        '僅在主模型輸出前發生符合條件的故障時嘗試，不計入主模型用量。',
+        'Tried only if the main model fails in an eligible way before replying. Not added to the main estimate.',
+      );
+  String get contextEstimateBasis => _pick(
+        '估算基于已保存的消息，不含未发送的文字和附件。实际用量因模型的计数方式和图片分辨率而异。',
+        '估算基於已儲存的訊息，不含未傳送的文字和附件。實際用量因模型的計數方式和圖片解析度而異。',
+        'Estimates use saved messages only, not unsent text or attachments. Actual usage varies with model tokenization and image resolution.',
+      );
+  String contextVisionImageCount(int count) => _pick(
+        '$count 张图片',
+        '$count 張圖片',
+        count == 1 ? '1 image' : '$count images',
+      );
   String get contextRawTurnsLabel => _pick('近期原文窗口', '近期原文視窗', 'Hot raw turns');
   String get contextCompressedChunksLabel =>
       _pick('已压缩剧情段', '已壓縮劇情段', 'Compressed chunks');

@@ -92,7 +92,23 @@ class LogicalTurn {
   }
 }
 
-/// Real-time diagnostics for the prompt payload that will be sent to the LLM.
+/// Estimated input for a separately authorized recognition request. Uses
+/// the image heuristic, not a claim about the provider's actual token usage.
+class ContextVisionEstimate {
+  const ContextVisionEstimate({
+    required this.model,
+    required this.estimatedTokens,
+    required this.inputBudget,
+    required this.imageCount,
+  });
+
+  final String model;
+  final int? estimatedTokens;
+  final int inputBudget;
+  final int? imageCount;
+}
+
+/// Diagnostic snapshot for chat; optional routes are never summed into it.
 class ContextUsageSnapshot {
   const ContextUsageSnapshot({
     required this.estimatedTokens,
@@ -106,6 +122,11 @@ class ContextUsageSnapshot {
     required this.totalValidMessages,
     required this.compressedMessageCount,
     this.partialHistory = false,
+    this.model,
+    this.pendingVisionCaption = false,
+    this.independentVision,
+    this.fallbackModel,
+    this.fallback,
   }) : inputBudget = inputBudget ?? tokenLimit;
 
   final int estimatedTokens;
@@ -129,6 +150,12 @@ class ContextUsageSnapshot {
   final int compressedMessageCount;
   /// Header-only preview based on the visible recent sample, not full counts.
   final bool partialHistory;
+  final String? model;
+  /// Main estimate excludes a description which isn't available yet.
+  final bool pendingVisionCaption;
+  final ContextVisionEstimate? independentVision;
+  final String? fallbackModel;
+  final ContextUsageSnapshot? fallback;
 
   double get usageRatio =>
       tokenLimit == 0 ? 0.0 : (inputBudget == 0
@@ -413,8 +440,14 @@ class PromptBuilder {
     ResolvedPromptWindow? resolvedWindow,
     ({int totalValidMessages, int uncompressedMessages, int rawTurns})? counts,
     bool partialHistory = false,
+    bool includeImages = false,
+    Map<String, String> visualNotes = const {},
+    String? model,
+    bool pendingVisionCaption = false,
+    ContextVisionEstimate? independentVision,
+    ContextUsageSnapshot? fallback,
   }) {
-    final plan = _planPayload(
+    _PlannedPayload planWith(Map<String, String> notes) => _planPayload(
       persona: persona,
       memories: memories,
       history: history,
@@ -423,10 +456,18 @@ class PromptBuilder {
       contextTokenLimit: contextTokenLimit,
       maxOutputTokens: maxOutputTokens,
       now: now,
-      includeImages: true,
+      includeImages: includeImages,
+      visualNotes: notes,
       resolvedWindow: resolvedWindow,
       maxVisionImages: maxVisionImages,
     );
+
+    var plan = planWith(visualNotes);
+    // An independent description is optional. The live sender retries without
+    // it if its extra text would leave no room for mandatory context.
+    if (visualNotes.isNotEmpty && plan.window > 0 && plan.estimatedTokens > plan.inputBudget) {
+      plan = planWith(const {});
+    }
 
     final rawTurns = counts?.rawTurns ?? plan.allRawTurnsCount;
     final total = counts?.totalValidMessages ?? plan.totalValidMessages;
@@ -438,6 +479,11 @@ class PromptBuilder {
       inputBudget: plan.inputBudget,
       rawTurnCount: rawTurns,
       partialHistory: partialHistory,
+      model: model,
+      pendingVisionCaption: pendingVisionCaption,
+      independentVision: independentVision,
+      fallbackModel: fallback?.model,
+      fallback: fallback,
       includedTurnCount: plan.keptTurns.length,
       droppedTurnCount:
           (rawTurns - plan.keptTurns.length).clamp(0, 1 << 30),
