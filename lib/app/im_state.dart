@@ -1,0 +1,470 @@
+part of 'app_state.dart';
+
+// Compatibility slice: AppState keeps its public API and notification owner.
+extension _ImActions on AppState {
+  Future<void> _saveImChannelImpl(ImChannelBinding binding) async {
+    _imManager.clearChannelError(binding.id);
+    var toSave = binding;
+    final existingIdx = _imChannels.indexWhere((c) => c.id == binding.id);
+    if (existingIdx >= 0) {
+      final existing = _imChannels[existingIdx];
+      if (existing.type == binding.type) {
+        toSave = binding.copyWith(
+          lastSenderId: binding.lastSenderId.trim().isNotEmpty
+              ? binding.lastSenderId
+              : existing.lastSenderId,
+          lastContextToken: binding.lastContextToken.trim().isNotEmpty
+              ? binding.lastContextToken
+              : existing.lastContextToken,
+        );
+      }
+    }
+    await _store.upsertImChannel(toSave);
+    _imChannels = await _store.getImChannels();
+    await _imManager.syncBindings(_imChannels);
+    _safeNotifyListeners();
+  }
+
+  Future<void> _toggleImChannelEnabledImpl(String channelId, bool enabled) async {
+    final idx = _imChannels.indexWhere((c) => c.id == channelId);
+    if (idx < 0) return;
+    _imManager.clearChannelError(channelId);
+    final updated = _imChannels[idx].copyWith(
+      enabled: enabled,
+      updatedAt: DateTime.now(),
+    );
+    await saveImChannel(updated);
+  }
+
+  Future<void> _handleImChannelAutoDisabled(
+    String channelId,
+    String? reason,
+  ) async {
+    if (_disposed) return;
+    final idx = _imChannels.indexWhere((c) => c.id == channelId);
+    if (idx < 0 || !_imChannels[idx].enabled) return;
+    final updated = _imChannels[idx].copyWith(
+      enabled: false,
+      updatedAt: DateTime.now(),
+    );
+    await _store.upsertImChannel(updated);
+    if (_disposed) return;
+    _imChannels = await _store.getImChannels();
+    await _imManager.syncBindings(_imChannels);
+    _safeNotifyListeners();
+  }
+
+  Future<void> _deleteImChannelImpl(String channelId) async {
+    _cancelImDebouncesWhere((entry) => entry.binding.id == channelId);
+    await _store.deleteImChannel(channelId);
+    _imChannels = await _store.getImChannels();
+    await _imManager.syncBindings(_imChannels);
+    _safeNotifyListeners();
+  }
+
+  void _cancelImDebouncesWhere(bool Function(_PendingImDebounce entry) test) {
+    final toRemove = <String>[];
+    for (final entry in _pendingImDebounces.entries) {
+      if (test(entry.value)) {
+        entry.value.timer.cancel();
+        toRemove.add(entry.key);
+      }
+    }
+    for (final key in toRemove) {
+      _pendingImDebounces.remove(key);
+    }
+  }
+
+  Future<void> _enqueueImReply(
+    String personaId,
+    Future<void> Function() task,
+  ) {
+    final prev = _imReplyQueues[personaId] ?? Future<void>.value();
+    late final Future<void> next;
+    next = prev.then((_) async {
+      if (_disposed) return;
+      try {
+        await task();
+      } catch (_) {
+        // Errors are already surfaced safely inside _processIncomingImReply.
+      }
+    }).whenComplete(() {
+      if (identical(_imReplyQueues[personaId], next)) {
+        _imReplyQueues.remove(personaId);
+      }
+    });
+    _imReplyQueues[personaId] = next;
+    return next;
+  }
+
+  Future<ImConnectionTestResult> _testImChannelConnectionImpl(
+    ImChannelBinding binding,
+  ) {
+    return _imManager.testConnection(binding);
+  }
+
+  Future<void> _handleIncomingImMessage(
+    ImChannelBinding binding,
+    ImChannelAdapter adapter,
+    ImInboundMessage message,
+  ) async {
+    if (_disposed) return;
+    final text = message.text.trim();
+    if (text.isEmpty && !message.hasImages) return;
+
+    final persona = await _store.getPersona(message.personaId);
+    if (persona == null || _disposed) return;
+
+    final storedImagePaths = <String>[];
+    if (message.hasImages) {
+      for (final url
+          in message.imageUrls.take(ChatImageStore.maxImagesPerMessage)) {
+        final bytes = await _downloadRemoteImageSafely(url);
+        if (bytes == null || bytes.isEmpty || _disposed) continue;
+        try {
+          final stored = await _imageStore.saveImageBytes(
+            personaId: persona.id,
+            bytes: bytes,
+            originalFileName: Uri.tryParse(url)?.pathSegments.lastOrNull,
+          );
+          storedImagePaths.add(stored);
+        } catch (_) {
+          // Skip unsupported or corrupt external images without failing chat.
+        }
+      }
+    }
+    if (text.isEmpty && storedImagePaths.isEmpty) return;
+
+    // If the user is actively chatting with this exact persona inside the app,
+    // flush any in-progress local reply first so turns remain strictly ordered.
+    if (_generatingPersonaId == persona.id &&
+        (_isGenerating || _isPacingBubbles)) {
+      await _flushAndStopGeneration(savePartial: true, recordTurn: true);
+    }
+
+    final sourceTag = message.channelType.messageSource;
+    final userMsg = ChatMessage(
+      id: _uuid.v4(),
+      personaId: persona.id,
+      role: MessageRole.user,
+      content: text,
+      imagePaths: storedImagePaths,
+      createdAt: message.receivedAt,
+      source: sourceTag,
+    );
+    await _store.insertMessage(userMsg);
+    if (_activePersonaId == persona.id) {
+      _messages = [..._messages, userMsg];
+    }
+
+    final latestPersona = await _store.getPersona(persona.id) ?? persona;
+    final touchedPersona = latestPersona.copyWith(updatedAt: DateTime.now());
+    await _store.upsertPersona(touchedPersona);
+    _personas = await _store.getPersonas();
+    _safeNotifyListeners();
+    if (cloudSyncSchedulerEnabled) {
+      _cloudSync.scheduleAutoSyncAfterTurn();
+    }
+
+    // Persist the latest private chat sender & context token so proactive
+    // outreach can deliver to this IM conversation even after app restarts.
+    if (!message.target.isGroup) {
+      await _recordLatestImTarget(
+        channelId: binding.id,
+        senderId: message.target.senderId,
+        contextToken: message.target.contextToken,
+      );
+    }
+
+    if (_messageDebounceEnabled) {
+      final key =
+          '${binding.id}|${message.target.senderId}|${message.target.groupId ?? ''}';
+      _pendingImDebounces.remove(key)?.timer.cancel();
+      final timer = Timer(
+        _effectiveDebounceDelay,
+        () {
+          final pending = _pendingImDebounces.remove(key);
+          if (pending == null || _disposed) return;
+          unawaited(
+            _enqueueImReply(
+              pending.binding.personaId,
+              () => _processIncomingImReply(
+                binding: pending.binding,
+                adapter: pending.adapter,
+                message: pending.message,
+              ),
+            ),
+          );
+        },
+      );
+      _pendingImDebounces[key] = _PendingImDebounce(
+        binding: binding,
+        adapter: adapter,
+        message: message,
+        timer: timer,
+      );
+      return;
+    }
+
+    await _enqueueImReply(
+      binding.personaId,
+      () => _processIncomingImReply(
+        binding: binding,
+        adapter: adapter,
+        message: message,
+      ),
+    );
+  }
+
+  Future<void> _processIncomingImReply({
+    required ImChannelBinding binding,
+    required ImChannelAdapter adapter,
+    required ImInboundMessage message,
+  }) async {
+    if (_disposed) return;
+    final persona = await _store.getPersona(message.personaId);
+    if (persona == null || _disposed) return;
+    final sourceTag = message.channelType.messageSource;
+    final touchedPersona = persona;
+
+    final provider = resolveProviderFor(touchedPersona);
+    if (provider == null) {
+      final errText = AppL10n.of(_language).noApiRuntimeError;
+      final errMsg = ChatMessage(
+        id: _uuid.v4(),
+        personaId: persona.id,
+        role: MessageRole.assistant,
+        content: errText,
+        createdAt: DateTime.now(),
+        isError: true,
+        source: sourceTag,
+      );
+      await _store.insertMessage(errMsg);
+      if (_activePersonaId == persona.id) {
+        _messages = [..._messages, errMsg];
+      }
+      _safeNotifyListeners();
+      try {
+        await _imManager.sendThrottledSegment(
+          binding: binding,
+          adapter: adapter,
+          target: message.target,
+          text: errText,
+          sequence: 1,
+        );
+      } catch (_) {}
+      return;
+    }
+
+    var selectedMemoryIds = const <String>[];
+    Future<List<Map<String, dynamic>>> buildFreshPayload() async {
+      final freshPersona = await _store.getPersona(persona.id) ?? touchedPersona;
+      final freshMemories = await _store.getMemories(persona.id);
+      final freshHistory = await _store.getMessages(persona.id);
+      final freshSummaries = await _store.getContextSummaries(persona.id);
+      if (_activePersonaId == persona.id) {
+        _memories = freshMemories;
+        _contextSummaries = freshSummaries;
+      }
+      return PromptBuilder.buildRequestMessagesAsync(
+        persona: freshPersona,
+        memories: freshMemories,
+        history: freshHistory,
+        contextLimit: provider.contextMessageLimit,
+        contextSummaries: freshSummaries,
+        contextTokenLimit: provider.contextTokenLimit,
+        maxOutputTokens: provider.maxTokens,
+        imageDataUrlResolver: _imageStore.encodeAsDataUrl,
+        onMemoriesSelected: (ids) => selectedMemoryIds = ids,
+      );
+    }
+
+    final groupId = _uuid.v4();
+    final epoch = _conversationEpochFor(persona.id);
+    bool contextChanged() => _disposed || _conversationEpochFor(persona.id) != epoch;
+    unawaited(adapter.sendTyping(message.target, isTyping: true));
+    try {
+      var payload = await buildFreshPayload();
+      if (contextChanged()) return;
+
+      String fullText;
+      try {
+        fullText = await _chatService.completeChat(
+          provider: provider,
+          messages: payload,
+          onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
+        );
+      } catch (e) {
+        if (_disposed) return;
+        if (ContextCompressor.isContextLengthExceededError(e)) {
+          final outcome = await compressContextForPersona(
+            persona.id,
+            emergency: true,
+            silent: true,
+          );
+          if (_disposed) return;
+          if (outcome.didCompress) {
+            payload = await buildFreshPayload();
+            if (contextChanged()) return;
+            fullText = await _chatService.completeChat(
+              provider: provider,
+              messages: payload,
+              onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
+            );
+          } else {
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
+      }
+
+      if (contextChanged()) return;
+      final freshPersona = await _store.getPersona(persona.id) ?? touchedPersona;
+      if (contextChanged()) return;
+      final segments = ImPacingScheduler.planSegments(
+        fullText,
+        personaHumanizedPacing: freshPersona.humanizedPacing,
+        binding: binding,
+      );
+      if (segments.isEmpty) return;
+
+      for (var i = 0; i < segments.length; i++) {
+        if (contextChanged()) return;
+        final seg = segments[i];
+        if (i > 0) {
+          unawaited(adapter.sendTyping(message.target, isTyping: true));
+        }
+        await _imManager.sendThrottledSegment(
+          binding: binding,
+          adapter: adapter,
+          target: message.target,
+          text: seg.text,
+          sequence: seg.sequence,
+          plannedDelay: seg.delay,
+        );
+
+        final bubble = ChatMessage(
+          id: _uuid.v4(),
+          personaId: persona.id,
+          role: MessageRole.assistant,
+          content: seg.text,
+          createdAt: DateTime.now(),
+          groupId: groupId,
+          source: sourceTag,
+        );
+        await _store.insertMessage(bubble);
+        if (_activePersonaId == persona.id) {
+          _messages = [..._messages, bubble];
+        }
+        _safeNotifyListeners();
+      }
+
+      await _recordTurnAndMaybeExtractMemory(persona.id, provider);
+    } catch (e) {
+      if (_disposed) return;
+      final safeErr = ImSecretSanitizer.redact(
+        e,
+        secrets: [binding.secret, provider.apiKey],
+      );
+      final errorBubble = ChatMessage(
+        id: _uuid.v4(),
+        personaId: persona.id,
+        role: MessageRole.assistant,
+        content: e is ContextBudgetExceeded
+            ? AppL10n.of(_language).contextBudgetExceeded(e.requiredTokens, e.inputBudget)
+            : AppL10n.of(_language).replyFailedPrefix(safeErr),
+        createdAt: DateTime.now(),
+        groupId: groupId,
+        isError: true,
+        source: sourceTag,
+      );
+      await _store.insertMessage(errorBubble);
+      if (_activePersonaId == persona.id) {
+        _messages = [..._messages, errorBubble];
+      }
+      _safeNotifyListeners();
+    } finally {
+      unawaited(adapter.sendTyping(message.target, isTyping: false));
+    }
+  }
+
+  bool _payloadHasImagePart(List<Map<String, dynamic>> payload) {
+    for (final msg in payload) {
+      final content = msg['content'];
+      if (content is List) {
+        for (final part in content) {
+          if (part is Map && part['type'] == 'image_url') return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  Future<Uint8List?> _downloadRemoteImageSafely(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasAuthority) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'https' && scheme != 'http') return null;
+
+    if (remoteImageDownloader != null) {
+      try {
+        final data = await remoteImageDownloader!(url);
+        if (data != null &&
+            data.isNotEmpty &&
+            data.length <= ChatImageStore.maxRawFileBytes) {
+          return data;
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    final client = http.Client();
+    try {
+      final resp = await client.get(uri).timeout(const Duration(seconds: 15));
+      if (resp.statusCode >= 200 &&
+          resp.statusCode < 300 &&
+          resp.bodyBytes.isNotEmpty &&
+          resp.bodyBytes.length <= ChatImageStore.maxRawFileBytes) {
+        return resp.bodyBytes;
+      }
+    } catch (_) {
+      // Ignore failed external media downloads without breaking chat.
+    } finally {
+      client.close();
+    }
+    return null;
+  }
+
+  Future<void> _recordLatestImTarget({
+    required String channelId,
+    required String senderId,
+    String? contextToken,
+  }) async {
+    final cleanSender = senderId.trim();
+    final cleanToken = (contextToken ?? '').trim();
+    if (cleanSender.isEmpty && cleanToken.isEmpty) return;
+
+    final idx = _imChannels.indexWhere((c) => c.id == channelId);
+    if (idx < 0) return;
+    final current = _imChannels[idx];
+    final nextSender =
+        cleanSender.isNotEmpty ? cleanSender : current.lastSenderId;
+    final nextToken =
+        cleanToken.isNotEmpty ? cleanToken : current.lastContextToken;
+    if (nextSender == current.lastSenderId &&
+        nextToken == current.lastContextToken) {
+      return;
+    }
+
+    final updated = current.copyWith(
+      lastSenderId: nextSender,
+      lastContextToken: nextToken,
+    );
+    await _store.upsertImChannel(updated);
+    if (_disposed) return;
+    _imChannels = [
+      for (final c in _imChannels) c.id == channelId ? updated : c,
+    ];
+  }
+}
