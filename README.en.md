@@ -101,7 +101,7 @@ Switch back to the **Chat** tab and type (or attach/paste images) in the compose
 ### 1. Chat: Natural, Two-Way Companion Conversations
 - **Switch reply pacing (Humanized vs. Streaming)**:
   - Click the **Humanized** / **Streaming** pill at the bottom-left of the input box to toggle anytime.
-  - **Humanized**: Splits replies into multiple short bubbles sent sequentially with natural typing pauses. In a hurry? Tap **Show now** next to the typing indicator to reveal all remaining bubbles immediately.
+  - **Humanized**: Each casual reply gets a random target of 1–4 sentences, with typing pauses between bubbles. Long answers, code and lists stay together. Tap **Show now** next to the typing indicator to reveal all remaining bubbles immediately.
   - **Streaming**: Outputs a single live-streamed reply token by token, with instant stop/abort support.
 - **Burst message merging**: Enabled by default under **Settings → Chat & Memory** (1.5s pause window, adjustable from 0.5s to 6.0s). Rapid consecutive short messages appear immediately as separate bubbles and coalesce into a single turn once you pause, with a **Reply now** shortcut if you don't want to wait.
 - **Image sharing & multimodal vision**: Attach up to 4 images per message (JPG / PNG / WebP / GIF) via the composer button, or paste screenshots and copied images directly with `Ctrl+V` / `⌘+V` on Windows and macOS. Images are downscaled and stored locally with responsive bubble grids and a fullscreen zoomable lightbox, while older images automatically degrade to lightweight placeholders to keep token usage lean.

@@ -34,6 +34,8 @@ class _ChatPromptDestination {
     ContextUsageSnapshot? fallback,
   }) => PromptBuilder.inspectContextUsage(
       persona: persona, memories: memories, history: history,
+      // All pacing targets cost one ASCII digit. Don't draw during previews.
+      pacingTarget: persona.humanizedPacing ? PacingEngine.maxBubbles : null,
       contextLimit: messages, contextTokenLimit: window, maxOutputTokens: maxOutput,
       contextSummaries: summaries, now: now, resolvedWindow: resolvedWindow,
       counts: counts, partialHistory: partialHistory, includeImages: rawImages,

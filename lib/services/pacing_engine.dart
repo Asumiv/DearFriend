@@ -19,6 +19,12 @@ class PacingReplyPart {
 /// Splits a model reply into natural short chat bubbles and computes
 /// human-like typing pauses between them.
 class PacingEngine {
+  static const maxBubbles = 4;
+  static final _random = Random();
+
+  /// Draw once per reply so retries and delivery use the same bubble count.
+  static int pickTarget() => 1 + _random.nextInt(maxBubbles);
+
   static final RegExp _explicitSplitPattern = RegExp(r'\s*(?:\|\|\||｜{3})\s*');
   static final _explicitMarker = RegExp(r'\|\|\||｜{3}');
   static final _initialIndent = RegExp(r'^(?: {4}| {0,3}\t)');
@@ -38,7 +44,7 @@ class PacingEngine {
   static List<String> splitReply(String rawReply, {bool enabled = true}) =>
       groupParts(
         splitReplyParts(rawReply, enabled: enabled),
-        maxBubbles: 5,
+        maxBubbles: maxBubbles,
       ).map(joinForHistory).toList(growable: false);
 
   /// The same split rules before any last-bubble overflow join. Keeping the
@@ -94,7 +100,7 @@ class PacingEngine {
           .map((e) => e.trim())
           .where((e) => e.isNotEmpty)
           .toList();
-      if (paragraphs.length >= 2 && paragraphs.length <= 4) {
+      if (paragraphs.length >= 2 && paragraphs.length <= maxBubbles) {
         var previousEnd = 0;
         final parts = <PacingReplyPart>[];
         for (final paragraph in paragraphs) {

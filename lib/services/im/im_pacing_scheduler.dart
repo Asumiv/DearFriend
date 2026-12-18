@@ -42,6 +42,7 @@ class ImPacingScheduler {
     String rawReply, {
     required bool personaHumanizedPacing,
     required ImChannelBinding binding,
+    int? pacingTarget,
     Random? random,
   }) {
     final trimmed = rawReply.trim();
@@ -71,7 +72,7 @@ class ImPacingScheduler {
 
     final capped = PacingEngine.groupParts(
       parts,
-      maxBubbles: maxBubblesFor(binding.type),
+      maxBubbles: min(pacingTarget ?? PacingEngine.maxBubbles, maxBubblesFor(binding.type)),
     );
     final extraSlowdownMs = binding.type == ImChannelType.oneBotV11 ? 750 : 500;
 

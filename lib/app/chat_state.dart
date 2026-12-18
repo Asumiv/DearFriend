@@ -601,6 +601,7 @@ extension _ChatActions on AppState {
     bool mayContinue() => token == _chat.generationToken && !_disposed;
     final request = _ProviderRoutingActions(this)._chatPromptPlan(provider);
     final visionRoute = request.visionRoute;
+    late final pacingTarget = _pickPacingTarget();
     final historyCache = _RequestHistory(_store, persona.id);
     late _ResolvedHistory snapshot;
     int? notesRevision;
@@ -615,6 +616,7 @@ extension _ChatActions on AppState {
       Future<List<Map<String, dynamic>>> build(Map<String, String> notes) =>
           PromptBuilder.buildRequestMessagesAsync(
             persona: snapshot.persona,
+            pacingTarget: snapshot.persona.humanizedPacing ? pacingTarget : null,
             memories: snapshot.memories,
             history: snapshot.messages,
             resolvedWindow: snapshot.window,
@@ -672,7 +674,7 @@ extension _ChatActions on AppState {
 
         emittedAssistantText = fullText.trim().isNotEmpty;
         final parts = AssistantReplyText.prepareParts(fullText);
-        final segments = PacingEngine.groupParts(parts, maxBubbles: 5)
+        final segments = PacingEngine.groupParts(parts, maxBubbles: pacingTarget)
             .map(AssistantReplyText.joinParts)
             .toList(growable: false);
         if (segments.isEmpty) {

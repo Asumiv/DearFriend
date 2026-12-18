@@ -233,9 +233,9 @@ class AppL10n {
   String get pacingHumanized => _pick('拟人分段', '擬人分段', 'Humanized');
   String get pacingStream => _pick('流式单段', '串流單段', 'Streaming');
   String get pacingHumanizedTooltip => _pick(
-        '拟人化分段模式：像真人一样分多条气泡发送（点击切换）',
-        '擬人化分段模式：像真人一樣分多則氣泡發送（點擊切換）',
-        'Humanized pacing: splits replies into natural bubbles (click to toggle)',
+        '拟人分段：日常聊天随机回复 1～4 句（点击切换）',
+        '擬人分段：日常聊天隨機回覆 1～4 句（點擊切換）',
+        'Humanized pacing randomly varies replies from 1 to 4 sentences (click to toggle)',
       );
   String get pacingStreamTooltip => _pick(
         '标准流式模式：单段实时流式输出（点击切换）',
@@ -601,9 +601,9 @@ class AppL10n {
       _pick('节奏与接口路由', '節奏與介面路由', 'Pacing & API Routing');
   String get humanizedPacingTitle => _pick('拟人化分段回复', '擬人化分段回覆', 'Humanized bubble pacing');
   String get humanizedPacingSub => _pick(
-        '开启后像真人发消息一样拆成多条短气泡并模拟打字节奏；关闭则走实时流式单段输出。',
-        '開啟後像真人發訊息一樣拆成多則短氣泡並模擬打字節奏；關閉則走即時串流單段輸出。',
-        'Splits replies into short bubbles with natural typing pauses; turn off for single-block live streaming.',
+        '日常聊天随机回复 1～4 句，逐句发送并模拟打字停顿。关闭后实时流式输出单条消息。',
+        '日常聊天隨機回覆 1～4 句，逐句傳送並模擬打字停頓。關閉後即時串流輸出單則訊息。',
+        'Casual replies randomly vary from 1 to 4 sentences, with typing pauses between bubbles. Turn off to stream a single message.',
       );
   String get boundApiLabel => _pick('绑定的 API 接口', '綁定的 API 介面', 'Bound API provider');
   String get followGlobalDefaultApi =>

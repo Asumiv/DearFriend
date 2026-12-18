@@ -112,6 +112,7 @@ class AppState extends ChangeNotifier {
     this.cloudSyncSchedulerEnabled = false,
     CloudSyncCoordinator? cloudSyncCoordinator,
     this.clock = DateTime.now,
+    this._pickPacingTarget = PacingEngine.pickTarget,
   })  : _memoryExtractor = MemoryExtractor(_chatService),
         _contextCompressor = ContextCompressor(_chatService),
         _imManager = imChannelManager ?? ImChannelManager(),
@@ -184,6 +185,7 @@ class AppState extends ChangeNotifier {
   final Duration proactiveCheckInterval;
   final bool cloudSyncSchedulerEnabled;
   final DateTime Function() clock;
+  final int Function() _pickPacingTarget;
   final _uuid = const Uuid();
   late final CloudSyncCoordinator _cloudSync;
   late final bool _ownsCloudSync;

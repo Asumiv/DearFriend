@@ -665,6 +665,7 @@ void main() {
         final state = AppState(
           store: store,
           chatService: OpenAiChatService(client: mockClient),
+          pickPacingTarget: () => 2,
         );
         await state.initialize();
 

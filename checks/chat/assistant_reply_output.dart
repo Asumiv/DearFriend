@@ -33,22 +33,28 @@ const _provider = ApiProviderConfig(
 );
 
 class _Harness {
-  _Harness(this._client, this._mediaRoot);
+  _Harness(this._client, this._mediaRoot, this._pickPacingTarget);
 
   final http.Client _client;
   final Directory _mediaRoot;
+  final int Function() _pickPacingTarget;
   final db = DatabaseHelper(customPath: inMemoryDatabasePath);
   late final store = LocalStore(db, secretStore: InMemorySecretStore());
   late final state = AppState(
     store: store,
     chatService: OpenAiChatService(client: _client),
     imageStore: ChatImageStore(customRootDir: _mediaRoot),
+    pickPacingTarget: _pickPacingTarget,
   );
 
-  static Future<_Harness> open(http.Client client, {bool pacing = false}) async {
+  static Future<_Harness> open(http.Client client, {
+    bool pacing = false,
+    int Function()? pickPacingTarget,
+  }) async {
     SharedPreferences.setMockInitialValues({});
     final h = _Harness(client,
-        await Directory.systemTemp.createTemp('assistant_reply_fixture_'));
+        await Directory.systemTemp.createTemp('assistant_reply_fixture_'),
+        pickPacingTarget ?? () => 2);
     await h.state.initialize();
     await h.state.setAutoMemorySettings(enabled: false, interval: 10);
     await h.state.setAutoCompressEnabled(false);
@@ -228,6 +234,33 @@ void main() {
     expect(saved.content, partial);
     expect(await h.rawBody(saved), partial);
     expect(h.state.streamingContent, isEmpty);
+  });
+
+  test('each turn uses one pacing target for the prompt and saved bubbles', () async {
+    final requests = <String>[];
+    var draws = 0;
+    final h = await _Harness.open(
+      _completions('甲 ||| 乙 ||| 丙 ||| 丁 ||| 戊', capture: requests.add),
+      pacing: true,
+      pickPacingTarget: () => ++draws,
+    );
+    addTearDown(h.close);
+    for (var count = 1; count <= 4; count++) {
+      final before = h.generated.length;
+      final send = h.state.sendMessage('第 $count 轮');
+      if (count > 1) {
+        await _until(() => h.state.isPacingBubbles, 'paced reply');
+        h.state.skipPacing();
+      }
+      await send.timeout(const Duration(seconds: 3));
+      expect(draws, count);
+      final system = jsonDecode(requests.last)['messages'][0]['content'] as String;
+      expect(system, contains('本轮日常聊天请回复 $count 句'));
+      expect(system, isNot(contains('刚刚看到你的消息啦')));
+      final bubbles = h.generated.skip(before).toList();
+      expect(bubbles, hasLength(count));
+      expect((await Future.wait(bubbles.map(h.rawBody))).join('\n'), '甲\n乙\n丙\n丁\n戊');
+    }
   });
 
   test('paced bubbles normalize prose without swallowing the split marker', () async {

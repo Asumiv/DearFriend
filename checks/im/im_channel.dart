@@ -141,6 +141,19 @@ void main() {
       expect(planned[1].delay.inMilliseconds, greaterThanOrEqualTo(1500));
     });
 
+    test('followPersona respects a lower target without padding short replies', () {
+      final binding = ImChannelBinding(
+        id: 'ch-paced', personaId: 'p-1', type: ImChannelType.qqOfficial,
+        pacingMode: ImPacingMode.followPersona, createdAt: now, updatedAt: now,
+      );
+      Iterable<String> plan(String reply) => ImPacingScheduler.planSegments(
+        reply, personaHumanizedPacing: true, binding: binding, pacingTarget: 2,
+      ).map((segment) => segment.text);
+
+      expect(plan('第一句 ||| 第二句 ||| 第三句'), ['第一句', '第二句\n第三句']);
+      expect(plan('好呀'), ['好呀']);
+    });
+
     test('singleMessage mode merges ||| segments into a single clean message', () {
       final binding = ImChannelBinding(
         id: 'ch-2',
@@ -971,6 +984,7 @@ void main() {
         store: store,
         chatService: OpenAiChatService(client: mockHttp),
         imChannelManager: manager,
+        pickPacingTarget: () => 4,
       );
 
       try {

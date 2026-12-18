@@ -184,6 +184,7 @@ class PromptBuilder {
 
   static String buildSystemPrompt({
     required Persona persona,
+    int? pacingTarget,
     DateTime? now,
   }) {
     final current = now ?? DateTime.now();
@@ -220,14 +221,14 @@ class PromptBuilder {
     if (persona.humanizedPacing) {
       buffer.writeln('\n【拟人化聊天节奏】');
       buffer.writeln(
-        '像真人在手机上发消息一样，如果一次回复包含几句自然停顿的话，请用 `$splitDelimiter` 将它们拆分成 2～4 条简短自然的气泡（简短回应 1 条即可，无需硬拆）。',
+        '像在手机上聊天一样，每句一个气泡，句间用 `$splitDelimiter` 分隔。只有一句时不用分隔符。',
       );
       buffer.writeln(
-        '例如：刚刚看到你的消息啦 $splitDelimiter 今天忙完终于能喘口气了吧 $splitDelimiter 晚饭吃了吗？',
+        '长文、代码或列表请完整放在一条消息里，不受句数限制，也不要用 `$splitDelimiter` 分隔。',
       );
-      buffer.writeln(
-        '注意：如果用户请你写长文、代码或清晰列表，请保持在一条消息中完整输出，不要用 `$splitDelimiter` 打断代码块。',
-      );
+      if (pacingTarget != null) {
+        buffer.writeln('本轮日常聊天请回复 $pacingTarget 句，每句简短自然，不要为了凑数重复或追问。');
+      }
     }
 
     return buffer.toString().trim();
@@ -372,6 +373,7 @@ class PromptBuilder {
   /// base64 encoding).
   static Future<List<Map<String, dynamic>>> buildRequestMessagesAsync({
     required Persona persona,
+    int? pacingTarget,
     required List<MemoryItem> memories,
     required List<ChatMessage> history,
     required int contextLimit,
@@ -387,6 +389,7 @@ class PromptBuilder {
   }) async {
     final plan = _planPayload(
       persona: persona,
+      pacingTarget: pacingTarget,
       memories: memories,
       history: history,
       contextLimit: contextLimit,
@@ -429,6 +432,7 @@ class PromptBuilder {
   /// issuing any network calls (used by chat status badges & auto-compression).
   static ContextUsageSnapshot inspectContextUsage({
     required Persona persona,
+    int? pacingTarget,
     required List<MemoryItem> memories,
     required List<ChatMessage> history,
     required int contextLimit,
@@ -449,6 +453,7 @@ class PromptBuilder {
   }) {
     _PlannedPayload planWith(Map<String, String> notes) => _planPayload(
       persona: persona,
+      pacingTarget: pacingTarget,
       memories: memories,
       history: history,
       contextLimit: contextLimit,
@@ -497,6 +502,7 @@ class PromptBuilder {
 
   static _PlannedPayload _planPayload({
     required Persona persona,
+    int? pacingTarget,
     required List<MemoryItem> memories,
     required List<ChatMessage> history,
     required int contextLimit,
@@ -519,7 +525,11 @@ class PromptBuilder {
       for (final m in history) m.id: m};
     final systemMessage = <String, dynamic>{
       'role': 'system',
-      'content': buildSystemPrompt(persona: safePersona, now: now),
+      'content': buildSystemPrompt(
+        persona: safePersona,
+        now: now,
+        pacingTarget: pacingTarget,
+      ),
     };
 
     var totalValidMessages = 0;

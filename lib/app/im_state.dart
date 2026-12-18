@@ -269,12 +269,15 @@ extension _ImActions on AppState {
     }
 
     var selectedMemoryIds = const <String>[];
+    late final pacingTarget = binding.pacingMode == ImPacingMode.followPersona
+        ? _pickPacingTarget() : null;
     final historyCache = _RequestHistory(_store, persona.id);
     late _ResolvedHistory snapshot;
     Future<List<Map<String, dynamic>>> buildFreshPayload() async {
       snapshot = await historyCache.forProvider(provider);
       return PromptBuilder.buildRequestMessagesAsync(
         persona: snapshot.persona,
+        pacingTarget: snapshot.persona.humanizedPacing ? pacingTarget : null,
         memories: snapshot.memories,
         history: snapshot.messages,
         resolvedWindow: snapshot.window,
@@ -342,6 +345,7 @@ extension _ImActions on AppState {
       final segments = ImPacingScheduler.planSegments(
         fullText,
         personaHumanizedPacing: freshPersona.humanizedPacing,
+        pacingTarget: freshPersona.humanizedPacing ? pacingTarget : null,
         binding: binding,
       );
       if (segments.isEmpty) return;
