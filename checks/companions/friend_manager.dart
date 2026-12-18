@@ -40,7 +40,7 @@ void main() {
     addTearDown(() async { await helper.close(); await databaseFactory.deleteDatabase(path); await dir.delete(); });
     final db = await helper.database;
     final row = (await db.query('personas')).single;
-    expect(row, {'id':'p', 'name':'before', 'roster_meta':null});
+    expect(row, {'id':'p', 'name':'before', 'roster_meta':null, 'qq_legacy_guarded':0});
     expect(await db.getVersion(), greaterThanOrEqualTo(13));
   });
 

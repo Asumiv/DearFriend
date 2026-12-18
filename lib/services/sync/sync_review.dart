@@ -186,6 +186,7 @@ class SyncReview {
     this._wireHash,
     this._localHash,
     this._remoteHash,
+    this._remoteNeedsScopedWire,
     this._identity,
     this._rows,
     this._values,
@@ -195,6 +196,7 @@ class SyncReview {
   final CloudSyncSnapshotPayload _local;
   final CloudSyncManifest? _manifest;
   final String? _etag, _manifestHash, _wireHash, _remoteHash;
+  final bool _remoteNeedsScopedWire;
   final String _localHash, _identity;
   final int? _epoch;
   final Set<String> _overlap;
@@ -390,6 +392,7 @@ class SyncReview {
       wireHash,
       lh,
       rh,
+      cloud.isProtectedQqFormat || cloud.hasProtectedQqData,
       _destination(config),
       rows,
       equal,
@@ -430,6 +433,9 @@ class SyncReview {
       }
       if (record is MemoryItem && older is MemoryItem) record = MemoryItem.mergeVersions(record, older);
       if (record is Persona && older is Persona) {
+        if (older.qqLegacyGuarded) {
+          record = record.copyWith(qqLegacyGuarded: true);
+        }
         final barrier = older.modelContextBarrier;
         if (barrier != null &&
             (record.modelContextBarrier == null || barrier.isAfter(record.modelContextBarrier!))) {
@@ -470,6 +476,10 @@ class SyncReview {
     }
     final values = m.values.map((v) => v._record);
     final resolved = CloudSyncSnapshotPayload(
+      schemaVersion: _manifest?.requiresScopedClient == true ||
+              _remoteNeedsScopedWire || _local.hasProtectedQqData
+          ? CloudSyncSnapshotPayload.scopedSchemaVersion
+          : CloudSyncSnapshotPayload.legacySchemaVersion,
       deviceId: _local.deviceId,
       exportedAt: now,
       personas: values.whereType<Persona>().toList(),

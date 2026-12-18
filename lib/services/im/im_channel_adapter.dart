@@ -81,6 +81,16 @@ class ImInboundMessage {
 
   bool get hasImages => imageUrls.isNotEmpty;
 
+  // Only the normalized, validated direct adapter event certifies that a
+  // historic QQ row didn't come from a group. Older bare tags stay ambiguous.
+  String get historySource => target.groupId == null && target.senderId.trim().isNotEmpty
+      ? switch (channelType) {
+          ImChannelType.qqOfficial => 'qq_official_direct',
+          ImChannelType.oneBotV11 => 'onebot_v11_direct',
+          _ => channelType.messageSource,
+        }
+      : channelType.messageSource;
+
   QqGroupMember? get qqMember => !target.isGroup || channelType.isWechat ? null : (
     channelType: channelType.storageKey, channelId: channelId,
     groupId: target.groupId!, senderId: target.senderId,

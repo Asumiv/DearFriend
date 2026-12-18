@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
 import '../../app/app_state.dart';
@@ -66,15 +65,8 @@ class PersonaAvatar extends StatelessWidget {
   }
 
   File? _resolveAvatarFile(BuildContext context, String imagePath) {
-    if (p.isAbsolute(imagePath)) {
-      return File(imagePath);
-    }
-    try {
-      return Provider.of<AppState>(context, listen: false)
-          .resolveChatImageFile(imagePath);
-    } catch (_) {
-      return File(imagePath);
-    }
+    // Never bypass the profile resolver with an absolute or relative file.
+    return context.read<AppState?>()?.resolveChatImageFile(imagePath);
   }
 
   Widget _buildImageFrame(

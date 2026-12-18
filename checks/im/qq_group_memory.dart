@@ -6,6 +6,7 @@ import 'package:dear_friend/data/models/api_provider.dart';
 import 'package:dear_friend/data/models/backup_bundle.dart';
 import 'package:dear_friend/data/models/chat_message.dart';
 import 'package:dear_friend/data/models/cloud_sync_models.dart';
+import 'package:dear_friend/data/models/context_summary_chunk.dart';
 import 'package:dear_friend/data/models/im_channel_binding.dart';
 import 'package:dear_friend/data/models/memory_item.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
@@ -203,6 +204,52 @@ void main() {
     expect((await store.getMemoryOriginal(fact))!.qqMember, alice);
     expect((await store.getRecentMessageTurns(id, turnLimit: 1, forModel: true, qqMember: alice))
         .single.content, 'answer-1');
+  });
+
+  test('legacy backup stays browseable but never enters new QQ replies or extraction', () async {
+    final at = DateTime(2026, 12, 15, 11);
+    final lesson = state.activePersona!.copyWith(
+      conversationSummary: 'LEGACY_ROLLING_SECRET',
+      rollingSummaryAt: at,
+    );
+    ChatMessage stored(String idSuffix, String text, {String? source}) => ChatMessage(
+      id: 'legacy-$idSuffix', personaId: id, role: MessageRole.user,
+      content: text, createdAt: at, source: source,
+    );
+    final ambiguous = stored('qq', 'LEGACY_QQ_CHAT_SECRET', source: 'qq_official');
+    final ordinary = stored('private', 'SAFE_LOCAL_CONTEXT');
+    final bundle = BackupBundle(
+      schemaVersion: 2, exportedAt: at, personas: [lesson],
+      messages: [ambiguous, ordinary],
+      memories: [MemoryItem(id: 'legacy-fact', personaId: id,
+        content: 'LEGACY_EXTRACTED_SECRET', pinned: true, createdAt: at)],
+      contextSummaries: [ContextSummaryChunk(id: 'legacy-chunk', personaId: id,
+        summary: 'LEGACY_COMPRESSED_SECRET', fromCreatedAt: at,
+        toCreatedAt: at, createdAt: at, messageCount: 2)],
+    );
+    await state.restoreBackup(bundle);
+    expect(state.activePersona!.hasBlockedLegacyQqSummary, isTrue);
+    expect((await store.getChatMessage(id, ambiguous.id))!.content, ambiguous.content);
+    expect((await store.getContextSummaries(id)).single.summary, 'LEGACY_COMPRESSED_SECRET');
+    expect((await store.getMemories(id)).singleWhere((m) => m.id == 'legacy-fact').qqLegacyUnsafe, isTrue);
+
+    // Both adapters' new direct events can still steer their own reply.
+    await send('new-qq', 'SAFE_QQ_DIRECT', group: null);
+    expect(chats.last, contains('SAFE_QQ_DIRECT'));
+    await send('new-onebot', 'SAFE_ONEBOT_DIRECT', group: null, type: ImChannelType.oneBotV11);
+    expect(chats.last, contains('SAFE_ONEBOT_DIRECT'));
+    expect(chats.last, contains('SAFE_QQ_DIRECT'));
+    expect(chats.last, contains('SAFE_LOCAL_CONTEXT'));
+    expect(chats.last, isNot(contains('LEGACY_')));
+    expect(await state.extractMemoriesNow(), 1);
+    expect(extractions.single, contains('SAFE_ONEBOT_DIRECT'));
+    expect(extractions.single, isNot(contains('LEGACY_')));
+
+    // Deleting the unresolved source cannot reactivate its old derivatives.
+    await store.deleteMessage(ambiguous.id);
+    expect((await store.getPersona(id))!.qqLegacyGuarded, isTrue);
+    await send('new-qq', 'NEXT_SAFE_QQ_DIRECT', group: null);
+    expect(chats.last, isNot(contains('LEGACY_')));
   });
 
   test('member citations and conflict approvals cannot cross identities', () async {

@@ -108,6 +108,7 @@ extension _MemoryActions on AppState {
   }
 
   Future<void> _toggleMemoryEnabledImpl(MemoryItem item) async {
+    if (item.qqLegacyUnsafe) return;
     await saveMemory(item.copyWith(enabled: !item.enabled), expected: item);
   }
 
@@ -134,6 +135,7 @@ extension _MemoryActions on AppState {
     final p = activePersona;
     if (p == null) return;
     final latest = await _store.getPersona(p.id) ?? p;
+    if (latest.hasBlockedLegacyQqSummary) return;
     final updated = latest.copyWith(
       conversationSummary: summary.trim(), rollingSummaryAt: DateTime.now(),
       rollingSummaryBarrier: ChatContextPolicy.newestBarrier(

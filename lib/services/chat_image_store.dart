@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import 'chat_media_profile.dart';
+
 /// In-memory staged image attachment picked by the user before sending.
 class PendingChatImage {
   const PendingChatImage({
@@ -22,7 +24,7 @@ class PendingChatImage {
 /// Manages local chat image files under `<appSupportDir>/chat_images/` and
 /// encodes them into OpenAI-compatible `data:image/...;base64,...` URLs.
 class ChatImageStore {
-  ChatImageStore({this.customRootDir});
+  ChatImageStore({this.customRootDir, this.restrictToManagedPaths = false});
 
   static const String folderName = 'chat_images';
   static const String avatarFolderName = 'avatars';
@@ -32,6 +34,7 @@ class ChatImageStore {
   static const int maxTargetDimension = 1600;
 
   final Directory? customRootDir;
+  final bool restrictToManagedPaths;
   final _uuid = const Uuid();
   Directory? _cachedRootDir;
 
@@ -142,16 +145,10 @@ class ChatImageStore {
 
     final root = await ensureRootDir();
     final safePersona = _sanitizeSegment(personaId);
-    final targetDir = Directory(p.join(root.path, folderName, safePersona));
-    if (!await targetDir.exists()) {
-      await targetDir.create(recursive: true);
-    }
-
     final fileName = '${_uuid.v4()}${_extensionForMime(mime)}';
-    final file = File(p.join(targetDir.path, fileName));
-    await file.writeAsBytes(outputBytes, flush: true);
-
-    return '$folderName/$safePersona/$fileName';
+    final relativePath = '$folderName/$safePersona/$fileName';
+    await _writeManagedImage(root, relativePath, outputBytes);
+    return relativePath;
   }
 
   /// Persists a custom persona avatar under `avatars/<uuid>.<ext>` and returns
@@ -183,22 +180,45 @@ class ChatImageStore {
     }
 
     final root = await ensureRootDir();
-    final targetDir = Directory(p.join(root.path, avatarFolderName));
-    if (!await targetDir.exists()) {
-      await targetDir.create(recursive: true);
-    }
-
     final fileName = '${_uuid.v4()}${_extensionForMime(mime)}';
-    final file = File(p.join(targetDir.path, fileName));
-    await file.writeAsBytes(outputBytes, flush: true);
+    final relativePath = '$avatarFolderName/$fileName';
+    await _writeManagedImage(root, relativePath, outputBytes);
+    return relativePath;
+  }
 
-    return '$avatarFolderName/$fileName';
+  Future<void> _writeManagedImage(
+    Directory root,
+    String relativePath,
+    Uint8List bytes,
+  ) async {
+    final file = resolveFileSync(relativePath);
+    if (file == null) {
+      throw FileSystemException('Unsafe managed media destination', root.path);
+    }
+    await file.parent.create(recursive: true);
+    if (restrictToManagedPaths) {
+      if (resolveFileSync(relativePath) == null) {
+        throw FileSystemException('Unsafe managed media destination', root.path);
+      }
+      await file.create(exclusive: true);
+    }
+    await file.writeAsBytes(bytes, flush: true);
   }
 
   /// Resolves a stored relative path (or existing absolute path) safely.
   File? resolveFileSync(String storedPath) {
     final trimmed = storedPath.trim();
     if (trimmed.isEmpty) return null;
+    if (restrictToManagedPaths) {
+      final root = cachedRootDir;
+      final names = managedChatMediaSegments(trimmed);
+      if (root == null || names == null) return null;
+      try {
+        return checkedChatMediaPath(root, names);
+      } on FileSystemException {
+        return null;
+      }
+    }
 
     if (p.isAbsolute(trimmed)) {
       return File(trimmed);
@@ -310,6 +330,9 @@ class ChatImageStore {
       Set<String> keepNormalized,
     ) async {
       final dir = Directory(p.join(root.path, subFolder));
+      if (restrictToManagedPaths && resolveFileSync('$subFolder/_probe.png') == null) {
+        return;
+      }
       if (!await dir.exists()) return;
       await for (final entity in dir.list(recursive: true, followLinks: false)) {
         if (entity is! File) continue;
@@ -342,6 +365,10 @@ class ChatImageStore {
     final root = await ensureRootDir();
     final safePersona = _sanitizeSegment(personaId);
     final dir = Directory(p.join(root.path, folderName, safePersona));
+    if (restrictToManagedPaths &&
+        resolveFileSync('$folderName/$safePersona/_probe.png') == null) {
+      return;
+    }
     if (await dir.exists()) {
       try {
         await dir.delete(recursive: true);

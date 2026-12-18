@@ -4,6 +4,7 @@ import 'chat_message.dart';
 import 'context_summary_chunk.dart';
 import 'memory_item.dart';
 import 'persona.dart';
+import 'qq_wire_records.dart';
 
 /// Supported cloud synchronization backends.
 enum CloudSyncBackend {
@@ -255,7 +256,7 @@ class CloudSyncConfig {
 /// Lightweight metadata file stored at `<root>/manifest.json`.
 class CloudSyncManifest {
   const CloudSyncManifest({
-    this.formatVersion = currentFormatVersion,
+    this.formatVersion = legacyFormatVersion,
     required this.revision,
     required this.updatedAt,
     required this.deviceId,
@@ -271,9 +272,15 @@ class CloudSyncManifest {
     this.committedSnapshots = const [],
   });
 
-  static const int currentFormatVersion = 1;
+  static const int legacyFormatVersion = 1;
+  static const int scopedFormatVersion = 2;
+  // v2.1 cloud history restore never checked numeric formatVersion. Its
+  // manifest parser casts this field to num, before listing or writing
+  // checkpoints. A string marker intentionally rejects both old entry points.
+  static const _scopedFormatMarker = '2-qq-member-scope';
 
   final int formatVersion;
+  bool get requiresScopedClient => formatVersion == scopedFormatVersion;
   final int revision;
   final DateTime updatedAt;
   final String deviceId;
@@ -290,7 +297,7 @@ class CloudSyncManifest {
   Map<String, dynamic> toJson() {
     return {
       'app': 'DearFriend',
-      'formatVersion': formatVersion,
+      'formatVersion': requiresScopedClient ? _scopedFormatMarker : formatVersion,
       'revision': revision,
       'updatedAt': updatedAt.toUtc().toIso8601String(),
       'deviceId': deviceId,
@@ -312,12 +319,17 @@ class CloudSyncManifest {
   String toJsonString() => jsonEncode(toJson());
 
   factory CloudSyncManifest.fromJson(Map<String, dynamic> json) {
+    final format = switch (json['formatVersion']) {
+      null || legacyFormatVersion => legacyFormatVersion,
+      _scopedFormatMarker => scopedFormatVersion,
+      _ => throw const FormatException('Unsupported cloud manifest version'),
+    };
     final counts = json['counts'] is Map
         ? Map<String, dynamic>.from(json['counts'] as Map)
         : const <String, dynamic>{};
     final mediaRaw = (json['mediaFiles'] as List<dynamic>? ?? const []);
     return CloudSyncManifest(
-      formatVersion: (json['formatVersion'] as num?)?.toInt() ?? 1,
+      formatVersion: format,
       revision: (json['revision'] as num?)?.toInt() ?? 0,
       updatedAt: json['updatedAt'] != null
           ? DateTime.tryParse(json['updatedAt'] as String)?.toLocal() ??
@@ -353,7 +365,7 @@ class CloudSyncManifest {
 /// Never contains API provider secrets or IM channel bindings.
 class CloudSyncSnapshotPayload {
   const CloudSyncSnapshotPayload({
-    this.schemaVersion = currentSchemaVersion,
+    this.schemaVersion = legacySchemaVersion,
     required this.exportedAt,
     required this.deviceId,
     required this.personas,
@@ -363,9 +375,14 @@ class CloudSyncSnapshotPayload {
     this.tombstones = const [],
   });
 
-  static const int currentSchemaVersion = 1;
+  static const int legacySchemaVersion = 1;
+  static const int scopedSchemaVersion = 2;
 
   final int schemaVersion;
+  bool get isProtectedQqFormat => schemaVersion == scopedSchemaVersion;
+  bool get hasProtectedQqData => personas.any((p) => p.qqLegacyGuarded) ||
+      messages.any((m) => m.qqMember != null) ||
+      memories.any((m) => m.requiresProtectedQqWire);
   final DateTime exportedAt;
   final String deviceId;
   final List<Persona> personas;
@@ -373,6 +390,21 @@ class CloudSyncSnapshotPayload {
   final List<MemoryItem> memories;
   final List<ContextSummaryChunk> contextSummaries;
   final List<SyncTombstone> tombstones;
+
+  CloudSyncSnapshotPayload copyWith({
+    int? schemaVersion,
+    List<Persona>? personas,
+    List<MemoryItem>? memories,
+  }) => CloudSyncSnapshotPayload(
+    schemaVersion: schemaVersion ?? this.schemaVersion,
+    exportedAt: exportedAt,
+    deviceId: deviceId,
+    personas: personas ?? this.personas,
+    messages: messages,
+    memories: memories ?? this.memories,
+    contextSummaries: contextSummaries,
+    tombstones: tombstones,
+  );
 
   // Unlike portable backups, cloud snapshots may reference content under
   // the application's synced avatar folder. Never import an arbitrary file path.
@@ -387,46 +419,48 @@ class CloudSyncSnapshotPayload {
     return avatar is String && _safeAvatar.hasMatch(avatar) ? p.copyWith(avatarImagePath:avatar) : p;
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool requireScopedClient = false}) {
+    final protected = requireScopedClient || isProtectedQqFormat || hasProtectedQqData;
     return {
       'app': 'DearFriend',
-      'schemaVersion': schemaVersion,
+      'schemaVersion': protected ? scopedSchemaVersion : legacySchemaVersion,
       'exportedAt': exportedAt.toUtc().toIso8601String(),
       'deviceId': deviceId,
       'personas': personas.map(personaWire).toList(),
-      'messages': messages.map((e) => e.toJson()).toList(),
-      'memories': memories.map((e) => e.toJson()).toList(),
+      'messages': QqWireRecords.encode(messages.map((e) => e.toJson()), protected: protected),
+      'memories': QqWireRecords.encode(memories.map((e) => e.toJson()), protected: protected),
       'contextSummaries': contextSummaries.map((e) => e.toJson()).toList(),
       'tombstones': tombstones.map((e) => e.toJson()).toList(),
     };
   }
 
-  String toJsonString() => jsonEncode(toJson());
+  String toJsonString({bool requireScopedClient = false}) =>
+      jsonEncode(toJson(requireScopedClient: requireScopedClient));
 
   factory CloudSyncSnapshotPayload.fromJson(Map<String, dynamic> json) {
-    final personasRaw = (json['personas'] as List<dynamic>? ?? const []);
-    final messagesRaw = (json['messages'] as List<dynamic>? ?? const []);
-    final memoriesRaw = (json['memories'] as List<dynamic>? ?? const []);
+    final version = json['schemaVersion'] ?? legacySchemaVersion;
+    if ((version != legacySchemaVersion && version != scopedSchemaVersion) ||
+        (json['app'] != null && json['app'] != 'DearFriend')) {
+      throw const FormatException('Unsupported cloud snapshot version');
+    }
+    final protected = version == scopedSchemaVersion;
+    final personasRaw = QqWireRecords.decode(json['personas'], field: 'personas');
+    final messagesRaw = QqWireRecords.decode(json['messages'], field: 'messages', protected: protected);
+    final memoriesRaw = QqWireRecords.decode(json['memories'], field: 'memories', protected: protected);
     final summariesRaw =
         (json['contextSummaries'] as List<dynamic>? ?? const []);
     final tombstonesRaw = (json['tombstones'] as List<dynamic>? ?? const []);
 
     return CloudSyncSnapshotPayload(
-      schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? 1,
+      schemaVersion: protected ? scopedSchemaVersion : legacySchemaVersion,
       exportedAt: json['exportedAt'] != null
           ? DateTime.tryParse(json['exportedAt'] as String)?.toLocal() ??
               DateTime.now()
           : DateTime.now(),
       deviceId: json['deviceId'] as String? ?? '',
-      personas: personasRaw
-          .map((e) => _readPersona(Map<String, dynamic>.from(e as Map)))
-          .toList(growable: false),
-      messages: messagesRaw
-          .map((e) => ChatMessage.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList(growable: false),
-      memories: memoriesRaw
-          .map((e) => MemoryItem.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList(growable: false),
+      personas: personasRaw.map(_readPersona).toList(growable: false),
+      messages: messagesRaw.map(ChatMessage.fromJson).toList(growable: false),
+      memories: memoriesRaw.map(MemoryItem.fromJson).toList(growable: false),
       contextSummaries: summariesRaw
           .map(
             (e) => ContextSummaryChunk.fromJson(

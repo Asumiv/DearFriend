@@ -418,6 +418,12 @@ class AppL10n {
     String compact(String id) => id.length <= 12 ? id : '${id.substring(0, 4)}…${id.substring(id.length - 5)}';
     return qqMemberLabel(compact(group), compact(sender));
   }
+  String get legacyQqExcluded => _pick(
+    '旧 QQ 记录无法确认归属，不用于模型',
+    '舊 QQ 記錄無法確認歸屬，不用於模型',
+    'Saved locally. Not used by models because the old QQ scope is unknown.',
+  );
+
   String get memoryAllChats => _pick(
     '全部对话（按成员分别提炼）', '全部對話（按成員分別提煉）', 'All chats (distill each member separately)',
   );

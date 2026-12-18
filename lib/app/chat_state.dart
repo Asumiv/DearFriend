@@ -339,7 +339,10 @@ extension _ChatActions on AppState {
       final epoch = _conversationEpochFor(persona.id);
       final revision = await _store.historyRevisionFor(persona.id);
       final selectedRow = await _store.getChatMessage(persona.id, selected.id);
-      if (selectedRow == null || selectedRow.role != MessageRole.assistant) return false;
+      if (selectedRow == null || selectedRow.role != MessageRole.assistant ||
+          selectedRow.isUnattributedQq) {
+        return false;
+      }
       final lastUser = await _store.getLastUserBefore(persona.id, selectedRow);
       if (lastUser == null) return false;
       final rawPersona = persona.copyWith(conversationSummary: '', clearCompressionWatermark: true);
@@ -388,6 +391,7 @@ extension _ChatActions on AppState {
       id: _uuid.v4(), name: name.trim(), conversationSummary: '',
       createdAt: now, updatedAt: now, turnsSinceMemoryExtract: 0,
       clearCompressionWatermark: true, clearModelContextBarrier: true,
+      qqLegacyGuarded: prefix.any((message) => message.isUnattributedQq),
       clearRollingSummaryAt: true, proactiveEnabled: false,
       clearLastProactiveAt: true, roster: const FriendRoster(),
       clearAvatarImage: !(source.avatarImagePath?.startsWith('assets/') ?? false),

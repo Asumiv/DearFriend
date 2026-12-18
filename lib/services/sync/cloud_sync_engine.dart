@@ -11,6 +11,7 @@ import '../../data/models/cloud_sync_models.dart';
 import '../../data/models/context_summary_chunk.dart';
 import '../../data/models/memory_item.dart';
 import '../../data/models/persona.dart';
+import '../../data/models/qq_legacy_attribution.dart';
 import '../../data/repositories/local_store.dart';
 import '../chat_image_store.dart';
 import 'cloud_sync_transport.dart';
@@ -41,6 +42,7 @@ class CloudSyncEngine {
   static const String snapshotsDirPath = 'snapshots';
   static const _blobDir = 'snapshots/snap_blobs';
   static final _snapshotPath = RegExp(r'^snapshots/(?:snap_blobs/)?[A-Za-z0-9_.-]+\.(dfenc|json\.gz)$');
+  static final _checkpointDigest = RegExp(r'_([0-9a-f]{64})\.(?:dfenc|json\.gz)$', caseSensitive: false);
   static const String mediaRootPrefix = 'media';
 
   static const int defaultMaxHistorySnapshots = 5;
@@ -76,6 +78,57 @@ class CloudSyncEngine {
   static Future<RemoteObject?> _readSnapshot(CloudSyncTransport transport, String path) =>
       _atRequestPhase(SyncRequestPhase.readSnapshot, () => transport.getFile(path));
 
+  static CloudSyncManifest? _decodeManifest(RemoteObject? object) {
+    if (object == null) return null;
+    try {
+      final manifest = CloudSyncManifest.fromJsonString(utf8.decode(object.bytes));
+      if (manifest.revision < 1 || !_snapshotPath.hasMatch(manifest.snapshotPath)) {
+        throw const FormatException('Invalid cloud manifest');
+      }
+      return manifest;
+    } on FormatException {
+      throw const SyncReviewException(SyncIssue.snapshot);
+    } on TypeError {
+      throw const SyncReviewException(SyncIssue.snapshot);
+    }
+  }
+
+  static Future<CloudSyncSnapshotPayload> _decodeSnapshot(
+    RemoteObject object, String? passphrase,
+  ) async {
+    final bytes = await SyncCrypto.decodePayload(
+      wireBytes: object.bytes, passphrase: passphrase,
+    );
+    try {
+      return CloudSyncSnapshotPayload.fromJsonString(utf8.decode(bytes));
+    } on TypeError {
+      throw const FormatException('Invalid cloud snapshot');
+    }
+  }
+
+  static Set<String> _guardedPersonas(CloudSyncSnapshotPayload payload) => {
+    for (final persona in payload.personas)
+      if (persona.qqLegacyGuarded) persona.id,
+  };
+
+  static CloudSyncSnapshotPayload _protectLegacySnapshot(
+    CloudSyncSnapshotPayload payload, Set<String> previouslyGuarded,
+  ) {
+    if (payload.isProtectedQqFormat) return payload;
+    final guarded = protectLegacyQqAttribution(
+      personas: payload.personas,
+      messages: payload.messages,
+      memories: payload.memories,
+      summaries: payload.contextSummaries,
+      previouslyGuarded: previouslyGuarded,
+    );
+    if (identical(guarded.personas, payload.personas) &&
+        identical(guarded.memories, payload.memories)) {
+      return payload;
+    }
+    return payload.copyWith(personas: guarded.personas, memories: guarded.memories);
+  }
+
   static Future<List<RemoteFileEntry>> _listHistoryFolder(
     CloudSyncTransport transport, String path,
   ) =>
@@ -93,23 +146,11 @@ class CloudSyncEngine {
     final lh = await computePayloadHash(local);
     final obj = await _readManifest(transport);
     final manifestHash = obj == null ? null : await SyncCrypto.sha256Hex(obj.bytes);
-    final manifest = obj == null ? null : CloudSyncManifest.fromJsonString(utf8.decode(obj.bytes));
+    final manifest = _decodeManifest(obj);
     final empty = CloudSyncSnapshotPayload(deviceId:'',exportedAt:now,personas:const [],messages:const [],memories:const []);
-    if (manifest != null && (manifest.formatVersion != CloudSyncManifest.currentFormatVersion || manifest.revision < 1 ||
-        !_snapshotPath.hasMatch(manifest.snapshotPath))) {
-      throw const SyncReviewException(SyncIssue.snapshot);
-    }
-    Future<CloudSyncSnapshotPayload> read(RemoteObject data) async {
-      final decoded = jsonDecode(utf8.decode(await SyncCrypto.decodePayload(wireBytes:data.bytes,passphrase:e2eePassphrase)));
-      if (decoded is! Map<String,dynamic> || (decoded['schemaVersion'] ?? 1) != CloudSyncSnapshotPayload.currentSchemaVersion ||
-          (decoded['app'] != null && decoded['app'] != 'DearFriend') ||
-          decoded['personas'] is! List || decoded['messages'] is! List || decoded['memories'] is! List) {
-        throw const SyncReviewException(SyncIssue.snapshot);
-      }
-      return CloudSyncSnapshotPayload.fromJson(decoded);
-    }
     var remote = empty;
-    String? rh, wireHash;
+    final previouslyGuarded = _guardedPersonas(local);
+    String? rh, wireHash, legacyRemoteHash;
     if (manifest != null) {
       final snap = await _readSnapshot(transport, manifest.snapshotPath);
       if (snap == null) throw const SyncReviewException(SyncIssue.snapshot);
@@ -117,7 +158,17 @@ class CloudSyncEngine {
       if (manifest.snapshotSha256.isNotEmpty && wireHash != manifest.snapshotSha256.toLowerCase()) {
         throw const SyncReviewException(SyncIssue.snapshot, 'SHA-256 mismatch');
       }
-      remote = await read(snap);
+      try {
+        remote = await _decodeSnapshot(snap, e2eePassphrase);
+      } on FormatException {
+        throw const SyncReviewException(SyncIssue.snapshot);
+      }
+      if (manifest.requiresScopedClient != remote.isProtectedQqFormat) {
+        throw const SyncReviewException(SyncIssue.snapshot);
+      }
+      final screened = _protectLegacySnapshot(remote, previouslyGuarded);
+      if (!identical(remote, screened)) legacyRemoteHash = await computePayloadHash(remote);
+      remote = screened;
       rh = await computePayloadHash(remote);
     }
     // Use only a verified common ancestor. Revision alone isn't an identity:
@@ -125,16 +176,21 @@ class CloudSyncEngine {
     CloudSyncSnapshotPayload? base;
     final known = config.lastSnapshotHash;
     if (known != null && known == lh) { base = local; }
-    else if (known != null && known == rh) { base = remote; }
+    else if (known != null && (known == rh || known == legacyRemoteHash)) { base = remote; }
     else if (known != null && manifest != null && config.lastSyncedRevision > 0) {
-      for (final entry in await listHistory(transport)) {
+      for (final entry in await _listHistoryAt(transport, manifest)) {
         if (_extractRevisionFromName(entry.name) != config.lastSyncedRevision ||
             !_snapshotPath.hasMatch(entry.relativePath)) { continue; }
         final blob = await _readSnapshot(transport, entry.relativePath);
         if (blob == null) continue;
         try {
-          final candidate = await read(blob);
-          if (await computePayloadHash(candidate) == known) { base = candidate; break; }
+          final candidate = await _decodeSnapshot(blob, e2eePassphrase);
+          final screened = _protectLegacySnapshot(candidate, previouslyGuarded);
+          if (await computePayloadHash(screened) == known ||
+              !identical(candidate, screened) && await computePayloadHash(candidate) == known) {
+            base = screened;
+            break;
+          }
         } on SyncCryptoException { continue; } on FormatException { continue; }
       }
     }
@@ -176,7 +232,11 @@ class CloudSyncEngine {
       guard();
     }
     await validateLocal(await store.exportSyncSnapshot(deviceId:config.deviceId));
-    final push = manifest == null || plan._remoteHash != hash || newMode || forcePush;
+    // A prerelease v1 snapshot can already contain scoped rows. Upgrade the
+    // wire even when the selected records have exactly the same semantics.
+    final upgrade = manifest != null && !manifest.requiresScopedClient &&
+        resolved.isProtectedQqFormat;
+    final push = manifest == null || plan._remoteHash != hash || upgrade || newMode || forcePush;
     if (push && manifest != null && (plan._etag == null || plan._etag.isEmpty || plan._etag.startsWith('W/'))) {
       throw const SyncReviewException(SyncIssue.version);
     }
@@ -316,7 +376,11 @@ class CloudSyncEngine {
       }
     }
 
-    final jsonBytes = utf8.encode(payload.toJsonString());
+    // Once a destination publishes protected data, restoring or deleting its
+    // records must not reopen that destination to v2.1 writers or rollbacks.
+    final scoped = previousManifest?.requiresScopedClient == true ||
+        payload.isProtectedQqFormat || payload.hasProtectedQqData;
+    final jsonBytes = utf8.encode(payload.toJsonString(requireScopedClient: scoped));
     final wireSnapshotBytes = await SyncCrypto.encodePayload(
       utf8Bytes: jsonBytes,
       encrypt: config.e2eeEnabled,
@@ -348,6 +412,8 @@ class CloudSyncEngine {
 
     // 2. Commit manifest.json with optimistic concurrency check (If-Match).
     final manifest = CloudSyncManifest(
+      formatVersion: scoped ? CloudSyncManifest.scopedFormatVersion
+          : CloudSyncManifest.legacyFormatVersion,
       revision: nextRevision,
       updatedAt: now,
       deviceId: config.deviceId,
@@ -388,8 +454,11 @@ class CloudSyncEngine {
       try {
         final head = await _readManifest(transport);
         if (head == null || newEtag == null || head.eTag != newEtag) break;
-        final published = CloudSyncManifest.fromJsonString(utf8.decode(head.bytes));
-        if (published.snapshotPath == path || published.committedSnapshots.contains(path)) continue;
+        final published = _decodeManifest(head);
+        if (published == null || published.snapshotPath == path ||
+            published.committedSnapshots.contains(path)) {
+          continue;
+        }
         await transport.deleteFile(path);
       } catch (_) { break; }
     }
@@ -414,7 +483,12 @@ class CloudSyncEngine {
     CloudSyncTransport transport,
   ) async {
     final head = await _readManifest(transport);
-    final current = head == null ? null : CloudSyncManifest.fromJsonString(utf8.decode(head.bytes));
+    return _listHistoryAt(transport, _decodeManifest(head));
+  }
+
+  Future<List<CloudHistoryEntry>> _listHistoryAt(
+    CloudSyncTransport transport, CloudSyncManifest? current,
+  ) async {
     final accepted = <String>{...?current?.committedSnapshots,if(current!=null) current.snapshotPath};
     final items = [
       // Pre-index clients stored published checkpoints in this directory.
@@ -467,8 +541,21 @@ class CloudSyncEngine {
     required String historyRelativePath,
     String? e2eePassphrase,
   }) async {
-    if (!(await listHistory(transport)).any((v)=>v.relativePath==historyRelativePath)) throw const SyncReviewException(SyncIssue.stale);
-    final localHash = await computePayloadHash(await store.exportSyncSnapshot(deviceId:config.deviceId));
+    final local = await store.exportSyncSnapshot(deviceId: config.deviceId);
+    final localHash = await computePayloadHash(local);
+    // Tie history membership and the conditional PUT to one observed head.
+    // Re-reading the head later would adopt an unseen writer's newer ETag
+    // and turn the rollback into an overwrite of that writer's edits.
+    final remoteManifestObj = await _readManifest(transport);
+    final currentManifest = _decodeManifest(remoteManifestObj);
+    if (!(await _listHistoryAt(transport, currentManifest)).any(
+        (v) => v.relativePath == historyRelativePath)) {
+      throw const SyncReviewException(SyncIssue.stale);
+    }
+    final etag = remoteManifestObj?.eTag;
+    if (remoteManifestObj != null && (etag == null || etag.isEmpty || etag.startsWith('W/'))) {
+      throw const SyncReviewException(SyncIssue.version);
+    }
     Future<void> validate(CloudSyncSnapshotPayload local) async {
       if (await computePayloadHash(local) != localHash) throw const SyncReviewException(SyncIssue.stale);
     }
@@ -477,23 +564,43 @@ class CloudSyncEngine {
       throw const CloudSyncTransportException('所选云端历史快照不存在或已被清理');
     }
 
-    final plainBytes = await SyncCrypto.decodePayload(
-      wireBytes: snapObj.bytes,
-      passphrase: e2eePassphrase,
-    );
-    final restoredPayload = CloudSyncSnapshotPayload.fromJsonString(
-      utf8.decode(plainBytes, allowMalformed: true),
-    );
-
+    final filenameDigest = _checkpointDigest.firstMatch(historyRelativePath)?[1]?.toLowerCase();
+    final manifestDigest = currentManifest?.snapshotPath == historyRelativePath
+        ? currentManifest!.snapshotSha256.toLowerCase() : '';
+    if (filenameDigest != null || manifestDigest.isNotEmpty) {
+      final actual = await SyncCrypto.sha256Hex(snapObj.bytes);
+      if (filenameDigest != null && actual != filenameDigest ||
+          manifestDigest.isNotEmpty && actual != manifestDigest) {
+        throw const SyncReviewException(SyncIssue.snapshot, 'SHA-256 mismatch');
+      }
+    }
+    CloudSyncSnapshotPayload restoredPayload;
+    try {
+      restoredPayload = await _decodeSnapshot(snapObj, e2eePassphrase);
+    } on FormatException {
+      throw const SyncReviewException(SyncIssue.snapshot);
+    }
+    if (currentManifest?.snapshotPath == historyRelativePath &&
+        currentManifest!.requiresScopedClient != restoredPayload.isProtectedQqFormat) {
+      throw const SyncReviewException(SyncIssue.snapshot);
+    }
+    // History restore does not build a review. Apply the same identity and
+    // parent checks before publishing to avoid committing an unreadable head.
+    final records = SyncReview._index(restoredPayload);
+    for (final value in records.values) {
+      final parent = value._parent;
+      if (parent != null &&
+          records[(SyncEntityType.persona, parent)]?.state != SyncValueState.present) {
+        throw const SyncReviewException(SyncIssue.dependencies);
+      }
+    }
+    restoredPayload = _protectLegacySnapshot(restoredPayload, _guardedPersonas(local));
+    if (currentManifest?.requiresScopedClient == true || restoredPayload.hasProtectedQqData) {
+      restoredPayload = restoredPayload.copyWith(schemaVersion: CloudSyncSnapshotPayload.scopedSchemaVersion);
+    }
     final restoredHash = await computePayloadHash(restoredPayload);
     final historyEncrypted = SyncCrypto.isEncryptedEnvelope(snapObj.bytes);
 
-      final remoteManifestObj = await _readManifest(transport);
-      final currentManifest = remoteManifestObj != null
-          ? CloudSyncManifest.fromJsonString(
-              utf8.decode(remoteManifestObj.bytes, allowMalformed: true),
-            )
-          : null;
       final currentRev =
           currentManifest?.revision ?? config.lastSyncedRevision;
       final remoteMediaSet =
@@ -509,7 +616,6 @@ class CloudSyncEngine {
             )
           : 0;
 
-      if (remoteManifestObj != null && (remoteManifestObj.eTag == null || remoteManifestObj.eTag!.startsWith('W/'))) throw const SyncReviewException(SyncIssue.version);
         final outcome = await _pushPayload(
           transport: transport,
           config: config,
@@ -519,7 +625,7 @@ class CloudSyncEngine {
           payloadHash: restoredHash,
           nextRevision: currentRev + 1,
           existingMediaFiles: remoteMediaSet,
-          ifMatchManifestEtag: remoteManifestObj?.eTag,
+          ifMatchManifestEtag: etag,
           e2eePassphrase: e2eePassphrase,
           action: CloudSyncAction.restoredHistory,
           dataChangedLocally: true,
@@ -723,6 +829,9 @@ class CloudSyncEngine {
       final barriers = [lp?.modelContextBarrier, rp?.modelContextBarrier].nonNulls.toList()
         ..sort((a, b) => b.compareTo(a));
       if (barriers.isNotEmpty) winner = winner.copyWith(modelContextBarrier: barriers.first);
+      if (lp?.qqLegacyGuarded == true || rp?.qqLegacyGuarded == true) {
+        winner = winner.copyWith(qqLegacyGuarded: true);
+      }
       if (isDeleted(SyncEntityType.persona, id, winner.updatedAt)) {
         continue;
       }
@@ -867,6 +976,10 @@ class CloudSyncEngine {
       ..sort((a, b) => b.deletedAt.compareTo(a.deletedAt));
 
     return CloudSyncSnapshotPayload(
+      schemaVersion: local.isProtectedQqFormat || remote.isProtectedQqFormat ||
+              local.hasProtectedQqData || remote.hasProtectedQqData
+          ? CloudSyncSnapshotPayload.scopedSchemaVersion
+          : CloudSyncSnapshotPayload.legacySchemaVersion,
       exportedAt: now,
       deviceId: deviceId,
       personas: mergedPersonas,

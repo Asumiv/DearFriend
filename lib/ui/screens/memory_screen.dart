@@ -271,7 +271,7 @@ class _MemoryViewState extends State<MemoryView> {
     final l10n = context.l10n;
     final warm = context.warm;
     final archive = memory.isArchivedAt(now);
-    final active = memory.enabled && !archive;
+    final active = memory.enabled && !archive && !memory.qqLegacyUnsafe;
     final sourceDate = memory.source?.createdAt;
     final used = memory.lastUsedAt;
     final expiry = memory.effectiveExpiry;
@@ -294,13 +294,15 @@ class _MemoryViewState extends State<MemoryView> {
                 ],
               ),
             ),
-            if (!archive) CladeSwitch(
+            if (!archive && !memory.qqLegacyUnsafe) CladeSwitch(
               value: memory.enabled,
               onChanged: (_) => state.toggleMemoryEnabled(memory),
             ),
           ],
         ),
         const SizedBox(height: 8),
+        if (memory.qqLegacyUnsafe)
+          Text(l10n.legacyQqExcluded, style: TextStyle(fontSize: 12, color: warm.muted)),
         if (memory.qqMember case final member?)
           Text(l10n.qqMemberLabel(member.groupId, member.senderId),
               style: TextStyle(fontSize: 12, color: warm.muted)),
@@ -547,11 +549,11 @@ class _MemoryViewState extends State<MemoryView> {
     final selected = members.contains(_selectedMember) ? _selectedMember : null;
     final visible = memories.where((m) => selected == null || m.qqMember == selected);
     final pending = visible.where(
-      (m) => m.isPendingConflict && !m.isArchivedAt(now),
+      (m) => m.isPendingConflict && !m.isArchivedAt(now) && !m.qqLegacyUnsafe,
     ).toList();
     final archived = visible.where((m) => m.isArchivedAt(now)).toList();
     final allMemories = visible.where(
-      (m) => !m.isPendingConflict && !m.isArchivedAt(now),
+      (m) => (!m.isPendingConflict || m.qqLegacyUnsafe) && !m.isArchivedAt(now),
     ).toList()..sort((a, b) {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       final importance = a.importance.index.compareTo(b.importance.index);
@@ -576,7 +578,7 @@ class _MemoryViewState extends State<MemoryView> {
     var enabledCount = 0;
     final categoryCounts = <String, int>{};
     for (final m in allMemories) {
-      if (m.enabled) enabledCount++;
+      if (m.enabled && !m.qqLegacyUnsafe) enabledCount++;
       categoryCounts[m.category] = (categoryCounts[m.category] ?? 0) + 1;
     }
     final filtered = _selectedCategory == _archiveKey ? archived
@@ -790,9 +792,8 @@ class _MemoryViewState extends State<MemoryView> {
                           ),
                           const Spacer(),
                           OutlinedButton(
-                            onPressed: () => _editSummaryDialog(
-                              persona.conversationSummary,
-                            ),
+                            onPressed: persona.hasBlockedLegacyQqSummary
+                                ? null : () => _editSummaryDialog(persona.conversationSummary),
                             style: OutlinedButton.styleFrom(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 11,
@@ -805,6 +806,8 @@ class _MemoryViewState extends State<MemoryView> {
                         ],
                       ),
                       const SizedBox(height: 10),
+                      if (persona.hasBlockedLegacyQqSummary)
+                        Text(l10n.legacyQqExcluded, style: TextStyle(fontSize: 12, color: warm.muted)),
                       Text(
                         persona.conversationSummary.trim().isEmpty
                             ? l10n.emptySummaryHint

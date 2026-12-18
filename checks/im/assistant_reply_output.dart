@@ -211,7 +211,8 @@ void main() {
     final fresh = rows.last;
     expect(fresh.role, MessageRole.assistant);
     expect(fresh.isError, isFalse);
-    expect(fresh.source, ImChannelType.qqOfficial.messageSource);
+    expect(fresh.source, 'qq_official_direct');
+    expect(fresh.isModelContextAllowed, isTrue);
     expect(fresh.content, expected);
     // Message copy actions use this exact visible message content field.
     expect(
@@ -219,6 +220,7 @@ void main() {
       expected,
     );
     expect(rows.singleWhere((m) => m.id == oldId).content, raw);
+    expect(rows.singleWhere((m) => m.id == oldId).isModelContextAllowed, isFalse);
     expect(
       rows.where((m) => m.role == MessageRole.user).single.content,
       incoming,

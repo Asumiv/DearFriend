@@ -5,6 +5,7 @@ import 'chat_message.dart';
 import 'context_summary_chunk.dart';
 import 'memory_item.dart';
 import 'persona.dart';
+import 'qq_wire_records.dart';
 
 class BackupBundle {
   const BackupBundle({
@@ -17,7 +18,10 @@ class BackupBundle {
     this.providers = const [],
   });
 
+  static const int scopedSchemaVersion = 3;
+
   final int schemaVersion;
+  bool get isProtectedQqFormat => schemaVersion == scopedSchemaVersion;
   final DateTime exportedAt;
   final List<Persona> personas;
   final List<ChatMessage> messages;
@@ -26,13 +30,17 @@ class BackupBundle {
   final List<ApiProviderConfig> providers;
 
   Map<String, dynamic> toJson() {
+    final protected = isProtectedQqFormat ||
+        personas.any((p) => p.qqLegacyGuarded) ||
+        messages.any((m) => m.qqMember != null) ||
+        memories.any((m) => m.requiresProtectedQqWire);
     return {
       'app': 'DearFriend',
-      'schemaVersion': schemaVersion,
+      'schemaVersion': protected ? scopedSchemaVersion : schemaVersion,
       'exportedAt': exportedAt.toIso8601String(),
       'personas': personas.map((e) => e.toJson()).toList(),
-      'messages': messages.map((e) => e.toJson()).toList(),
-      'memories': memories.map((e) => e.toJson()).toList(),
+      'messages': QqWireRecords.encode(messages.map((e) => e.toJson()), protected: protected),
+      'memories': QqWireRecords.encode(memories.map((e) => e.toJson()), protected: protected),
       'contextSummaries': contextSummaries.map((e) => e.toJson()).toList(),
       'providers': providers.map((e) => e.toJson()).toList(),
     };
@@ -41,6 +49,11 @@ class BackupBundle {
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 
   factory BackupBundle.fromJson(Map<String, dynamic> json) {
+    final version = json['schemaVersion'] ?? 1;
+    if (version is! int || version < 1 || version > scopedSchemaVersion) {
+      throw const FormatException('不支持此备份版本');
+    }
+    final protected = version == scopedSchemaVersion;
     List<Map<String, dynamic>> readList(String key) {
       final raw = json[key];
       if (raw == null) return const [];
@@ -63,13 +76,15 @@ class BackupBundle {
         : DateTime.now();
 
     return BackupBundle(
-      schemaVersion: (json['schemaVersion'] is num)
-          ? (json['schemaVersion'] as num).toInt()
-          : 1,
+      schemaVersion: version,
       exportedAt: exportedAt,
       personas: readList('personas').map(Persona.fromJson).toList(),
-      messages: readList('messages').map(ChatMessage.fromJson).toList(),
-      memories: readList('memories').map(MemoryItem.fromJson).toList(),
+      messages: (protected
+          ? QqWireRecords.decode(json['messages'], field: 'messages', protected: true)
+          : readList('messages')).map(ChatMessage.fromJson).toList(),
+      memories: (protected
+          ? QqWireRecords.decode(json['memories'], field: 'memories', protected: true)
+          : readList('memories')).map(MemoryItem.fromJson).toList(),
       contextSummaries: readList('contextSummaries')
           .map(ContextSummaryChunk.fromJson)
           .toList(),

@@ -55,6 +55,7 @@ class MemoryItem {
     this.pinned = false,
     this.source,
     this.qqMember,
+    this.qqLegacyUnsafe = false,
     this.lastUsedAt,
     this.expiresAt,
     this.archivedAt,
@@ -78,6 +79,8 @@ class MemoryItem {
   final bool pinned;
   final MemorySource? source;
   final QqGroupMember? qqMember;
+  final bool qqLegacyUnsafe;
+  bool get requiresProtectedQqWire => qqMember != null || qqLegacyUnsafe;
   final DateTime? lastUsedAt;
   final DateTime? expiresAt;
   final DateTime? archivedAt;
@@ -104,7 +107,7 @@ class MemoryItem {
       archivedAt != null || isExpiredAt(now);
 
   bool isUsableAt(DateTime now) =>
-      enabled && !isPendingConflict && !isArchivedAt(now) &&
+      enabled && !qqLegacyUnsafe && !isPendingConflict && !isArchivedAt(now) &&
       content.trim().isNotEmpty;
 
   static const List<String> categories = ['偏好', '经历', '关系', '约定', '其他'];
@@ -120,6 +123,7 @@ class MemoryItem {
     MemoryImportance? importance,
     bool? pinned,
     MemorySource? source,
+    bool? qqLegacyUnsafe,
     DateTime? lastUsedAt,
     DateTime? expiresAt,
     DateTime? archivedAt,
@@ -143,6 +147,7 @@ class MemoryItem {
         pinned: pinned ?? this.pinned,
         source: source ?? this.source,
         qqMember: qqMember,
+        qqLegacyUnsafe: this.qqLegacyUnsafe || qqLegacyUnsafe == true,
         lastUsedAt: clearLastUsed ? null : lastUsedAt ?? this.lastUsedAt,
         expiresAt: clearExpiry ? null : expiresAt ?? this.expiresAt,
         archivedAt: clearArchive ? null : archivedAt ?? this.archivedAt,
@@ -156,7 +161,7 @@ class MemoryItem {
   /// Last use is separate telemetry. It does not decide who wins a real edit.
   static MemoryItem mergeVersions(MemoryItem winner, MemoryItem other) {
     if (winner.personaId == other.personaId && winner.qqMember == null && other.qqMember != null) {
-      return other;
+      return other.copyWith(qqLegacyUnsafe: winner.qqLegacyUnsafe);
     }
     var merged = winner;
     if (!winner.hasMetadata && other.hasMetadata) {
@@ -171,6 +176,9 @@ class MemoryItem {
         contentEdited: other.contentEdited || winner.content != other.content,
         hasMetadata: true,
       );
+    }
+    if (other.personaId == merged.personaId && other.qqLegacyUnsafe) {
+      merged = merged.copyWith(qqLegacyUnsafe: true);
     }
     final otherUsed = other.lastUsedAt;
     return otherUsed != null &&
@@ -191,6 +199,7 @@ class MemoryItem {
         'pinned': pinned ? 1 : 0,
         'source_message_id': source?.messageId,
         'qq_member': qqMember?.key,
+        'qq_legacy_unsafe': qqLegacyUnsafe ? 1 : 0,
         'source_created_at': source?.createdAt.millisecondsSinceEpoch,
         'source_text': source?.text,
         'source_role': source?.role.name,
@@ -218,6 +227,7 @@ class MemoryItem {
       importance: MemoryImportance.fromWire(map['importance']),
       pinned: map['pinned'] == 1,
       qqMember: QqMemberKey.decode(map['qq_member']),
+      qqLegacyUnsafe: map['qq_legacy_unsafe'] == 1,
       source: sourceId != null && sourceDate != null && sourceText != null
           ? MemorySource(sourceId, sourceDate, sourceText, role:
               map['source_role'] == 'assistant' ? MessageRole.assistant : MessageRole.user)
@@ -234,15 +244,13 @@ class MemoryItem {
 
   Map<String, dynamic> toJson() {
     final suppressed = isPendingConflict || isArchivedAt(DateTime.now());
-    return {
+    final wire = <String, dynamic>{
         'id': id,
         'personaId': personaId,
         'content': content,
         'category': category,
         // Older clients must never use a proposed replacement / archive.
-        'enabled': qqMember == null && enabled && !suppressed,
-        if (qqMember != null) 'qqMember': qqMember!.key,
-        if (qqMember != null) 'qqEnabled': enabled,
+        'enabled': enabled && !suppressed,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': effectiveUpdatedAt.toIso8601String(),
         if (hasMetadata) 'importance': importance.name,
@@ -254,34 +262,68 @@ class MemoryItem {
         if (conflictWithId != null) 'conflictWithId': conflictWithId,
         if (resolvedFromId != null) 'resolvedFromId': resolvedFromId,
         if (contentEdited) 'contentEdited': true,
-        if (qqMember == null && enabled && suppressed) 'enabledWhenActive': true,
+        if (enabled && suppressed) 'enabledWhenActive': true,
       };
+    if (!requiresProtectedQqWire) return wire;
+    // Disable AND redact the legacy view. Otherwise an older app could show
+    // the fact/citation and enable it as an ordinary private memory.
+    return {
+      'id': id,
+      'personaId': personaId,
+      'content': '',
+      'enabled': false,
+      'createdAt': wire['createdAt'],
+      'updatedAt': wire['updatedAt'],
+      if (qqMember != null) 'qqMember': qqMember!.key,
+      if (qqLegacyUnsafe) 'legacyQqUnsafe': true,
+      'qqBody': wire
+        ..remove('id')
+        ..remove('personaId')
+        ..remove('createdAt')
+        ..remove('updatedAt'),
+    };
   }
 
   factory MemoryItem.fromJson(Map<String, dynamic> json) {
+    final member = QqMemberKey.decode(json['qqMember']);
+    final qqBody = json['qqBody'];
+    final legacyUnsafe = json['legacyQqUnsafe'] == true;
+    if ((json.containsKey('qqBody') || legacyUnsafe) &&
+        (member == null && !legacyUnsafe || qqBody is! Map ||
+            qqBody['content'] is! String || qqBody['enabled'] is! bool)) {
+      throw const FormatException('Invalid QQ memory body');
+    }
+    // Pre-release snapshots wrote scoped facts in the flat representation.
+    // Read these for upgrade but never emit them again.
+    if (member != null && qqBody == null &&
+        (json['qqEnabled'] is! bool || json['content'] is! String)) {
+      throw const FormatException('Invalid QQ memory body');
+    }
+    final body = qqBody as Map? ?? json;
     final created = _jsonDate(json['createdAt']) ?? DateTime.now();
     return MemoryItem(
       id: json['id'] as String,
       personaId: json['personaId'] as String,
-      content: json['content'] as String? ?? '',
-      category: json['category'] as String? ?? '其他',
-      qqMember: QqMemberKey.decode(json['qqMember']),
-      enabled: json['qqMember'] != null ? json['qqEnabled'] == true
-          : json['enabledWhenActive'] == true || (json['enabled'] as bool? ?? true),
+      content: body['content'] as String? ?? '',
+      category: body['category'] as String? ?? '其他',
+      qqMember: member,
+      qqLegacyUnsafe: legacyUnsafe,
+      enabled: member != null && qqBody == null ? json['qqEnabled'] == true
+          : body['enabledWhenActive'] == true || (body['enabled'] as bool? ?? true),
       createdAt: created,
       updatedAt: _jsonDate(json['updatedAt']) ?? created,
-      importance: MemoryImportance.fromWire(json['importance']),
-      pinned: json['pinned'] == true,
-      source: MemorySource.fromJson(json['source']),
-      lastUsedAt: _jsonDate(json['lastUsedAt']),
-      expiresAt: _jsonDate(json['expiresAt']),
-      archivedAt: _jsonDate(json['archivedAt']),
-      conflictWithId: json['conflictWithId'] is String
-          ? json['conflictWithId'] as String : null,
-      resolvedFromId: json['resolvedFromId'] is String
-          ? json['resolvedFromId'] as String : null,
-      contentEdited: json['contentEdited'] == true,
-      hasMetadata: json['importance'] != null,
+      importance: MemoryImportance.fromWire(body['importance']),
+      pinned: body['pinned'] == true,
+      source: MemorySource.fromJson(body['source']),
+      lastUsedAt: _jsonDate(body['lastUsedAt']),
+      expiresAt: _jsonDate(body['expiresAt']),
+      archivedAt: _jsonDate(body['archivedAt']),
+      conflictWithId: body['conflictWithId'] is String
+          ? body['conflictWithId'] as String : null,
+      resolvedFromId: body['resolvedFromId'] is String
+          ? body['resolvedFromId'] as String : null,
+      contentEdited: body['contentEdited'] == true,
+      hasMetadata: body['importance'] != null,
     );
   }
 }

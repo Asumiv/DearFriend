@@ -19,6 +19,7 @@ import '../models/memory_item.dart';
 import '../../services/llm_response_utils.dart';
 import '../../services/memory_retrieval.dart';
 import '../models/persona.dart';
+import '../models/qq_legacy_attribution.dart';
 import 'secret_store.dart';
 import 'chat_draft_store.dart';
 
@@ -360,18 +361,27 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
   /// `messages` and `memories`.
   Future<void> upsertPersona(Persona persona) async {
     final db = await _db;
-    // Background chat/IM/memory saves can hold an older Persona; never undo filing edits.
-    final map = persona.toDbMap()..remove('roster_meta');
-    final updated = await db.update(
-      'personas',
-      map,
-      where: 'id = ?',
-      whereArgs: [persona.id],
-    );
-    if (updated == 0) {
-      await db.insert('personas', persona.toDbMap());
-    }
-    await _clearTombstone(db, SyncEntityType.persona, persona.id);
+    await db.transaction((tx) async {
+      // A background chat/IM save may still hold the pre-import Persona.
+      // Never roll a protected barrier or old derived data back atomically.
+      final map = persona.toDbMap()..remove('roster_meta');
+      final guards = await tx.query('personas', columns: ['model_context_barrier'],
+          where: 'id=? AND qq_legacy_guarded=1', whereArgs: [persona.id], limit: 1);
+      final guardBarrier = guards.firstOrNull?['model_context_barrier'] as int?;
+      if (guardBarrier != null &&
+          guardBarrier > (persona.modelContextBarrier?.millisecondsSinceEpoch ?? 0)) {
+        map['model_context_barrier'] = guardBarrier;
+        for (final name in [
+          'conversation_summary', 'rolling_summary_at', 'rolling_summary_barrier',
+          'compressed_until_message_id', 'compressed_until_time',
+        ]) {
+          map.remove(name);
+        }
+      }
+      final updated = await tx.update('personas', map, where: 'id = ?', whereArgs: [persona.id]);
+      if (updated == 0) await tx.insert('personas', persona.toDbMap());
+      await _clearTombstone(tx, SyncEntityType.persona, persona.id);
+    });
     _notifyMutated();
   }
 
@@ -971,7 +981,8 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       'SELECT m.* FROM memories m '
       'LEFT JOIN messages source ON source.id = m.source_message_id '
       'AND source.persona_id = m.persona_id '
-      'WHERE m.persona_id = ? AND COALESCE(source.context_excluded, 0) = 0 '
+      'WHERE m.persona_id = ? AND m.qq_legacy_unsafe=0 AND COALESCE(source.context_excluded, 0) = 0 '
+      "AND NOT (source.qq_member IS NULL AND COALESCE(TRIM(source.source), '') IN ('qq_official','onebot_v11')) "
       'AND m.${_qqFilter(qqMember)} AND (source.id IS NULL OR source.qq_member IS m.qq_member) '
       'AND (? = 0 OR (m.source_message_id IS NULL AND m.importance IS NOT NULL) '
       'OR (source.id IS NOT NULL AND (m.source_text IS NULL '
@@ -994,20 +1005,17 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
 
   Future<void> upsertMemory(MemoryItem memory) async {
     final db = await _db;
-    final effective = memory.updatedAt == null
-        ? memory.copyWith(updatedAt: DateTime.now())
-        : memory;
-    final map = effective.toDbMap();
-    final updated = await db.update(
-      'memories',
-      map,
-      where: 'id = ?',
-      whereArgs: [memory.id],
-    );
-    if (updated == 0) {
-      await db.insert('memories', map);
-    }
-    await _clearTombstone(db, SyncEntityType.memory, memory.id);
+    await db.transaction((tx) async {
+      final effective = memory.updatedAt == null
+          ? memory.copyWith(updatedAt: DateTime.now()) : memory;
+      final previous = await tx.query('memories', columns: ['id'],
+          where: 'id=? AND persona_id=? AND qq_legacy_unsafe=1',
+          whereArgs: [memory.id, memory.personaId], limit: 1);
+      final map = effective.copyWith(qqLegacyUnsafe: previous.isNotEmpty).toDbMap();
+      final updated = await tx.update('memories', map, where: 'id = ?', whereArgs: [memory.id]);
+      if (updated == 0) await tx.insert('memories', map);
+      await _clearTombstone(tx, SyncEntityType.memory, memory.id);
+    });
     _notifyMutated();
   }
 
@@ -1116,7 +1124,7 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
           continue;
         }
         final known = byMember[item.qqMember] ??= (await txn.query(
-          'memories', where: 'persona_id = ? AND ${_qqFilter(item.qqMember)}',
+          'memories', where: 'persona_id = ? AND qq_legacy_unsafe=0 AND ${_qqFilter(item.qqMember)}',
           whereArgs: [personaId, ?item.qqMember?.key],
         )).map(MemoryItem.fromDbMap).toList();
         if (LlmResponseUtils.isDuplicateMemory(item.content, item.source, known, at)) {
@@ -1153,7 +1161,7 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
     var retargeted = false;
     final changed = await db.transaction((txn) async {
       final pending = await _memoryById(txn, proposed.id);
-      if (pending == null || !pending.isPendingConflict ||
+      if (pending == null || !pending.isPendingConflict || pending.qqLegacyUnsafe ||
           pending.personaId != proposed.personaId ||
           pending.conflictWithId != proposed.conflictWithId ||
           !pending.effectiveUpdatedAt.isAtSameMomentAs(proposed.effectiveUpdatedAt)) {
@@ -1365,6 +1373,14 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
   // ---------------------------------------------------------------------------
   // Cloud Sync Tombstones & Atomic Snapshot Application
   // ---------------------------------------------------------------------------
+  void _preserveLegacyQqGuard(Map<String, dynamic> map, Persona persona, Map<String, int?> guards) {
+    if (!guards.containsKey(persona.id)) return;
+    map['qq_legacy_guarded'] = 1;
+    final last = guards[persona.id];
+    if (last != null && last > (persona.modelContextBarrier?.millisecondsSinceEpoch ?? 0)) {
+      map['model_context_barrier'] = last;
+    }
+  }
   Future<List<SyncTombstone>> getTombstones() async {
     final db = await _db;
     final rows = await db.query('sync_tombstones', orderBy: 'deleted_at DESC');
@@ -1408,7 +1424,18 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       if (verifyBeforeApply != null) {
         await verifyBeforeApply(await _readSnapshot(txn,payload.deviceId,DateTime.now()));
       }
-      final existingPersonas = await txn.query('personas', columns: ['id']);
+      final existingPersonas = await txn.query('personas',
+          columns: ['id', 'qq_legacy_guarded', 'model_context_barrier']);
+      final retainedGuards = {
+        for (final row in existingPersonas)
+          if (row['qq_legacy_guarded'] == 1)
+            row['id'] as String: row['model_context_barrier'] as int?,
+      };
+      final protected = protectLegacyQqAttribution(
+        personas: payload.personas, messages: payload.messages, memories: payload.memories,
+        summaries: payload.contextSummaries, legacyFormat: false,
+        previouslyGuarded: payload.isProtectedQqFormat ? const {} : retainedGuards.keys.toSet(),
+      );
       final removedPersonaIds = existingPersonas
           .map((r) => r['id'] as String)
           .where((id) => !incomingPersonaIds.contains(id))
@@ -1446,8 +1473,9 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
 
       // 2. Upsert surviving/new personas via UPDATE-then-INSERT so SQLite
       //    never triggers ON DELETE CASCADE on `im_channels`.
-      for (final persona in payload.personas) {
+      for (final persona in protected.personas) {
         final map = persona.toDbMap();
+        _preserveLegacyQqGuard(map, persona, retainedGuards);
         final updated = await txn.update(
           'personas',
           map,
@@ -1498,7 +1526,7 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       }
 
       batch.delete('memories');
-      for (final mem in payload.memories) {
+      for (final mem in protected.memories) {
         if (!validPersonaIds.contains(mem.personaId)) continue;
         batch.insert(
           'memories',
@@ -1596,6 +1624,16 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
     var importedSummaries = 0;
 
     await db.transaction((txn) async {
+      final localGuards = await txn.query('personas',
+          columns: ['id', 'model_context_barrier'], where: 'qq_legacy_guarded=1');
+      final retainedGuards = {
+        for (final row in localGuards) row['id'] as String: row['model_context_barrier'] as int?,
+      };
+      final protected = protectLegacyQqAttribution(
+        personas: bundle.personas, messages: bundle.messages, memories: bundle.memories,
+        summaries: bundle.contextSummaries, legacyFormat: false,
+        previouslyGuarded: bundle.isProtectedQqFormat ? const {} : retainedGuards.keys.toSet(),
+      );
       if (mode == ImportMode.replace) {
         await txn.delete('im_channels');
         await txn.delete('context_summaries');
@@ -1623,13 +1661,14 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
         }
       }
 
-      for (final persona in bundle.personas) {
+      for (final persona in protected.personas) {
         final previous = mode == ImportMode.merge ? await txn.query(
           'personas', columns: ['model_context_barrier','roster_meta'], where: 'id = ?',
           whereArgs: [persona.id], limit: 1,
         ) : const <Map<String, Object?>>[];
         final keepBarrier = previous.firstOrNull?['model_context_barrier'] as int?;
         final map = persona.toDbMap();
+        _preserveLegacyQqGuard(map, persona, retainedGuards);
         if (FriendRoster.fromStorage(previous.firstOrNull?['roster_meta']).revision > persona.roster.revision) {
           map.remove('roster_meta');
         }
@@ -1674,7 +1713,7 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
         importedMessages++;
       }
 
-      for (final mem in bundle.memories) {
+      for (final mem in protected.memories) {
         if (!validPersonaIds.contains(mem.personaId)) continue;
         final previous = mode == ImportMode.merge ? await _memoryById(txn, mem.id) : null;
         if (previous != null && previous.personaId != mem.personaId) continue;

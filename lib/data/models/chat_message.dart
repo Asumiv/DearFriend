@@ -8,7 +8,8 @@ extension QqMemberKey on QqGroupMember {
 
   static QqGroupMember? decode(Object? raw) {
     if (raw == null) return null;
-    if (jsonDecode(raw as String) case
+    if (raw is! String) throw const FormatException('Invalid QQ group member');
+    if (jsonDecode(raw) case
         [String type, String channel, String group, String sender]
         when [type, channel, group, sender].every((v) => v.trim().isNotEmpty)) {
       return (channelType: type, channelId: channel, groupId: group, senderId: sender);
@@ -89,8 +90,15 @@ class ChatMessage {
   bool get hasRenderableBody => content.trim().isNotEmpty || hasImages;
 
   bool get isValidHistoryMessage => !isError && hasRenderableBody;
+  /// Before QQ member identity was recorded, these tags represented both
+  /// private and group messages. Keep them browseable, never model context.
+  static bool isLegacyQqSource(String? source) =>
+      source?.trim() == 'qq_official' || source?.trim() == 'onebot_v11';
+
+  bool get isUnattributedQq => qqMember == null && isLegacyQqSource(source);
+
   bool get isModelContextAllowed =>
-      isValidHistoryMessage && !excludedFromContext && !isLocalCare;
+      isValidHistoryMessage && !excludedFromContext && !isLocalCare && !isUnattributedQq;
 
   ChatMessage copyWith({
     String? id,
@@ -272,7 +280,13 @@ class ChatMessage {
     final rawSource = (json['source'] as String?)?.trim();
     final meta = json['chatMeta'] is Map ? json['chatMeta'] as Map : const {};
     final member = QqMemberKey.decode(json['qqMember']);
-    final local = member != null ? json['qqBody'] as Map
+    final qqBody = json['qqBody'];
+    if (member == null && json.containsKey('qqBody') ||
+        member != null && (qqBody is! Map || qqBody['content'] is! String ||
+            qqBody['isError'] is! bool || qqBody['excluded'] is! bool)) {
+      throw const FormatException('Invalid QQ chat body');
+    }
+    final local = member != null ? qqBody as Map
         : meta['localBody'] is Map ? meta['localBody'] as Map : null;
     final createdAt = json['createdAt'] != null
         ? DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now()

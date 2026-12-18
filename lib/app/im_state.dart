@@ -146,7 +146,7 @@ extension _ImActions on AppState {
       await _flushAndStopGeneration(savePartial: true, recordTurn: true);
     }
 
-    final sourceTag = message.channelType.messageSource;
+    final sourceTag = message.historySource;
     final userMsg = ChatMessage(
       id: _uuid.v4(),
       personaId: persona.id,
@@ -241,7 +241,7 @@ extension _ImActions on AppState {
     if (_disposed) return;
     final persona = await _store.getPersona(message.personaId);
     if (persona == null || _disposed) return;
-    final sourceTag = message.channelType.messageSource;
+    final sourceTag = message.historySource;
     final touchedPersona = persona;
 
     final provider = resolveProviderFor(touchedPersona);

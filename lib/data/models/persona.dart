@@ -18,6 +18,7 @@ class Persona {
     this.providerId,
     this.conversationSummary = '',
     this.modelContextBarrier,
+    this.qqLegacyGuarded = false,
     this.rollingSummaryAt,
     this.rollingSummaryBarrier,
     this.turnsSinceMemoryExtract = 0,
@@ -55,12 +56,16 @@ class Persona {
   final String? providerId;
   final String conversationSummary;
   final DateTime? modelContextBarrier;
+  final bool qqLegacyGuarded;
   final DateTime? rollingSummaryAt;
   final DateTime? rollingSummaryBarrier;
 
   bool mayUseRollingSummary(DateTime? barrier) => barrier == null ||
       (rollingSummaryBarrier?.millisecondsSinceEpoch == barrier.millisecondsSinceEpoch &&
           !(rollingSummaryAt?.isBefore(barrier) ?? true));
+  bool get hasBlockedLegacyQqSummary => qqLegacyGuarded &&
+      conversationSummary.trim().isNotEmpty &&
+      !mayUseRollingSummary(modelContextBarrier);
   final int turnsSinceMemoryExtract;
 
   /// Watermark: ID of the last message already folded into `context_summaries`.
@@ -98,6 +103,7 @@ class Persona {
     bool clearProviderId = false,
     String? conversationSummary,
     DateTime? modelContextBarrier,
+    bool? qqLegacyGuarded,
     DateTime? rollingSummaryAt,
     DateTime? rollingSummaryBarrier,
     bool clearModelContextBarrier = false,
@@ -130,6 +136,7 @@ class Persona {
       humanizedPacing: humanizedPacing ?? this.humanizedPacing,
       providerId: clearProviderId ? null : (providerId ?? this.providerId),
       conversationSummary: conversationSummary ?? this.conversationSummary,
+      qqLegacyGuarded: qqLegacyGuarded ?? this.qqLegacyGuarded,
       modelContextBarrier: clearModelContextBarrier ? null : modelContextBarrier ?? this.modelContextBarrier,
       rollingSummaryAt: clearRollingSummaryAt ? null : rollingSummaryAt ?? this.rollingSummaryAt,
       rollingSummaryBarrier: clearRollingSummaryAt ? null : rollingSummaryBarrier ?? this.rollingSummaryBarrier,
@@ -167,6 +174,7 @@ class Persona {
       'humanized_pacing': humanizedPacing ? 1 : 0,
       'provider_id': providerId,
       'conversation_summary': conversationSummary,
+      if (qqLegacyGuarded) 'qq_legacy_guarded': 1,
       'model_context_barrier': modelContextBarrier?.millisecondsSinceEpoch,
       'rolling_summary_at': rollingSummaryAt?.millisecondsSinceEpoch,
       'rolling_summary_barrier': rollingSummaryBarrier?.millisecondsSinceEpoch,
@@ -198,6 +206,7 @@ class Persona {
       providerId: map['provider_id'] as String?,
       conversationSummary: map['conversation_summary'] as String? ?? '',
       modelContextBarrier: _fromMillis(map['model_context_barrier']),
+      qqLegacyGuarded: map['qq_legacy_guarded'] == 1,
       rollingSummaryAt: _fromMillis(map['rolling_summary_at']),
       rollingSummaryBarrier: _fromMillis(map['rolling_summary_barrier']),
       turnsSinceMemoryExtract:
@@ -238,6 +247,7 @@ class Persona {
       'humanizedPacing': humanizedPacing,
       'providerId': providerId,
       'conversationSummary': mayUseRollingSummary(modelContextBarrier) ? conversationSummary : '',
+      if (qqLegacyGuarded) 'qqLegacyGuarded': true,
       if (modelContextBarrier != null) 'modelContextBarrier': modelContextBarrier!.toUtc().toIso8601String(),
       if (rollingSummaryAt != null) 'rollingSummaryAt': rollingSummaryAt!.toUtc().toIso8601String(),
       if (rollingSummaryBarrier != null)
@@ -279,6 +289,7 @@ class Persona {
       conversationSummary: (json['localConversationSummary'] as String?) ??
           (json['conversationSummary'] as String? ?? ''),
       modelContextBarrier: _fromIso(json['modelContextBarrier']),
+      qqLegacyGuarded: json['qqLegacyGuarded'] == true,
       rollingSummaryAt: _fromIso(json['rollingSummaryAt']),
       rollingSummaryBarrier: _fromIso(json['rollingSummaryBarrier']),
       turnsSinceMemoryExtract:

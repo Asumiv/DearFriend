@@ -1,18 +1,34 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../services/chat_media_profile.dart';
+import 'database_profile.dart';
+
 class DatabaseHelper {
-  DatabaseHelper({this.customPath});
+  DatabaseHelper({this.customPath, this.profileDirectory, this.legacyMediaRoot})
+      : assert(customPath == null || profileDirectory == null);
 
   /// Allows passing `inMemoryDatabasePath` in unit tests.
   final String? customPath;
 
-  static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 17;
+  /// Allows verifying the production profile policy in a temporary directory.
+  final String? profileDirectory;
+
+  /// Test override: mobile databases and application-support media can live in
+  /// separate folders. Production resolves this from the platform.
+  final Directory? legacyMediaRoot;
+
+  Future<Directory> protectedMediaRoot() async => isolatedChatMediaRoot(
+    legacyMediaRoot ??
+        (profileDirectory == null
+            ? await getApplicationSupportDirectory()
+            : Directory(profileDirectory!)),
+  );
+
+  static const _dbVersion = 18;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -51,13 +67,16 @@ class DatabaseHelper {
 
   Future<Database> _openDatabase() async {
     ensurePlatformInitialized();
-    final dbPath = await _resolveDbPath();
+    return _openAtPath(await _resolveDbPath());
+  }
+
+  Future<Database> _openAtPath(String dbPath, {bool useWal = true}) {
     return openDatabase(
       dbPath,
       version: _dbVersion,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
-        if (dbPath != inMemoryDatabasePath) {
+        if (useWal && dbPath != inMemoryDatabasePath) {
           try {
             await db.rawQuery('PRAGMA journal_mode = WAL');
             await db.execute('PRAGMA synchronous = NORMAL');
@@ -73,13 +92,28 @@ class DatabaseHelper {
 
   Future<String> _resolveDbPath() async {
     if (customPath != null) return customPath!;
+    Future<String> prepare(String directory, Directory? mediaRoot) => resolveDatabaseProfile(
+      directory,
+      legacyMediaRoot: mediaRoot,
+      finishSnapshot: (stage) async {
+        final db = await _openAtPath(stage, useWal: false);
+        try {
+          final check = await db.rawQuery('PRAGMA quick_check');
+          if (check.length != 1 || check.single.values.single != 'ok' ||
+              (await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
+            throw FileSystemException('Protected database failed schema validation', stage);
+          }
+        } finally {
+          await db.close();
+        }
+      },
+    );
+    if (profileDirectory != null) return prepare(profileDirectory!, legacyMediaRoot);
+    final support = legacyMediaRoot ?? await getApplicationSupportDirectory();
     if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
-      final dir = await getApplicationSupportDirectory();
-      await dir.create(recursive: true);
-      return p.join(dir.path, _dbName);
+      return prepare(support.path, support);
     }
-    final dbDir = await getDatabasesPath();
-    return p.join(dbDir, _dbName);
+    return prepare(await getDatabasesPath(), support);
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -159,10 +193,11 @@ class DatabaseHelper {
     await _createImChannelsTable(db);
     await _createSyncTombstonesTable(db);
     await _createDraftTables(db);
+    await _addQqMemberColumns(db);
     await _createHistoryAccess(db);
     await _createChatReadState(db);
     await _createChatAlbumIndex(db);
-    await _addQqMemberColumns(db);
+    await _addLegacyQqProtection(db);
   }
 
   Future<void> _addQqMemberColumns(Database db) async {
@@ -183,6 +218,38 @@ class DatabaseHelper {
               'ON messages(persona_id,qq_member) WHERE qq_turn_pending=1');
         }
       }
+    }
+  }
+
+  /// Marks ambiguous legacy derivations without deleting their visible content.
+  Future<void> _addLegacyQqProtection(Database db) async {
+    Future<Set<Object?>> names(String table) async =>
+        (await db.rawQuery('PRAGMA table_info($table)')).map((r) => r['name']).toSet();
+    final personas = await names('personas');
+    final messages = await names('messages');
+    final memories = await names('memories');
+    final summaries = await names('context_summaries');
+    if (personas.isNotEmpty) {
+      await _addColumnIfMissing(db, 'personas', 'qq_legacy_guarded', 'INTEGER NOT NULL DEFAULT 0');
+    }
+    if (memories.isNotEmpty) {
+      await _addColumnIfMissing(db, 'memories', 'qq_legacy_unsafe', 'INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!personas.contains('id') || !messages.containsAll({'persona_id', 'source', 'qq_member'})) return;
+    final canAdjustBarrier = personas.containsAll({'model_context_barrier', 'rolling_summary_barrier'});
+    final chunkBarrier = summaries.containsAll({'persona_id', 'model_context_barrier'})
+        ? 'COALESCE((SELECT MAX(model_context_barrier) FROM context_summaries WHERE persona_id=personas.id),0)'
+        : '0';
+    final barrierAssignment = canAdjustBarrier
+        ? ', model_context_barrier=MAX(COALESCE(model_context_barrier,0),'
+            'COALESCE(rolling_summary_barrier,0),$chunkBarrier)+1'
+        : '';
+    await db.execute('UPDATE personas SET qq_legacy_guarded=1$barrierAssignment '
+        'WHERE qq_legacy_guarded=0 AND id IN '
+        '(SELECT persona_id FROM messages WHERE $unattributedQqSql)');
+    if (memories.containsAll({'persona_id', 'qq_member'})) {
+      await db.execute('UPDATE memories SET qq_legacy_unsafe=1 WHERE qq_member IS NULL '
+          'AND persona_id IN (SELECT id FROM personas WHERE qq_legacy_guarded=1)');
     }
   }
 
@@ -368,10 +435,16 @@ class DatabaseHelper {
     if (oldVersion < 13 && (await db.rawQuery('PRAGMA table_info(personas)')).isNotEmpty) {
       await _addColumnIfMissing(db, 'personas', 'roster_meta', 'TEXT');
     }
-    if (oldVersion < 14) await _createHistoryAccess(db);
+    if (oldVersion < 18) {
+      await _addQqMemberColumns(db);
+      // Its predicate now excludes pre-attribution QQ rather than reading
+      // through large ineligible histories from the general time index.
+      await db.execute('DROP INDEX IF EXISTS idx_messages_model_time');
+      await _createHistoryAccess(db);
+      await _addLegacyQqProtection(db);
+    }
     if (oldVersion < 15) await _createChatReadState(db, baselineExisting: true);
     if (oldVersion < 16) await _createChatAlbumIndex(db);
-    if (oldVersion < 17) await _addQqMemberColumns(db);
     if (oldVersion < 8) {
       await db.execute('''
         CREATE INDEX IF NOT EXISTS idx_messages_persona_group
@@ -405,8 +478,11 @@ class DatabaseHelper {
   static const _emptyBody = "TRIM(content,$_whiteSpace)='' AND image_paths IN ('','[]')";
   static const visionStopSql = "is_error=0 AND (role!='user' OR context_excluded!=0 "
       "OR COALESCE(TRIM(source,$_whiteSpace),'')!='' OR ($_emptyBody))";
+  static const unattributedQqSql = "qq_member IS NULL AND "
+      "COALESCE(TRIM(source,$_whiteSpace),'') IN ('qq_official','onebot_v11')";
   static const modelEligibleSql = "is_error=0 AND context_excluded=0 "
-      "AND COALESCE(TRIM(source,$_whiteSpace),'')!='local_care' AND NOT ($_emptyBody)";
+      "AND COALESCE(TRIM(source,$_whiteSpace),'')!='local_care' AND NOT ($_emptyBody) "
+      "AND NOT ($unattributedQqSql)";
 
   // Read progress is device-local. This ledger records newly received
   // assistant or external messages, not every row in a restored history.
@@ -501,7 +577,7 @@ class DatabaseHelper {
           await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_marked_time '
               'ON messages(persona_id,created_at) WHERE pinned=1 OR favorite=1');
         }
-        if (names.containsAll({'image_paths', 'content', 'role', 'is_error'})) {
+        if (names.containsAll({'image_paths', 'content', 'role', 'is_error', 'qq_member'})) {
           await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_model_time ON messages(persona_id,created_at) WHERE $modelEligibleSql');
           await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_vision_stop ON messages(persona_id,created_at) WHERE $visionStopSql');
           await db.execute("CREATE INDEX IF NOT EXISTS idx_messages_image_time ON messages(persona_id,created_at) "
