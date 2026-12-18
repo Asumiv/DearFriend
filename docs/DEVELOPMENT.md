@@ -20,7 +20,7 @@ flutter --version
 
 > ⚠️ **SDK 不要放在含中文或空格的路径下。**
 > Flutter 的 shader 编译器（`impellerc`）按 ANSI 处理路径，中文会被解成乱码，
-> 导致 `flutter test` / `build` 报 `impellerc failure` 和
+> 导致 `dart tool/run_checks.dart` / `build` 报 `impellerc failure` 和
 > `Included file not found: flutter/runtime_effect.glsl`。
 >
 > 项目本身的路径含中文没有问题，只有 SDK 的安装位置敏感。
@@ -73,16 +73,19 @@ flutter pub get
 
 ```bash
 flutter analyze                     # 静态检查，应为 0 issue
-flutter test                        # 单元测试
+dart tool/run_checks.dart           # 全量测试
 flutter run -d windows              # 调试运行（支持热重载）
 flutter build windows --debug       # 只编译不运行
 ```
+
+测试按功能放在 `checks/` 下。运行脚本会递归收集所有 Dart 文件，每个文件都要有
+`main()` 入口。只跑单个文件可用 `flutter test checks/chat/chat_drafts.dart`。
 
 调试版产物在 `build/windows/x64/runner/Debug/DearFriend.exe`。
 
 ### 测试被代理干扰？
 
-如果 shell 里设了 `HTTP_PROXY`，`flutter test` 会报
+如果 shell 里设了 `HTTP_PROXY`，`dart tool/run_checks.dart` 会报
 `SocketException ... 127.0.0.1:<port>`——它自己的 test listener 走本地 WebSocket，
 被代理截走了。临时关闭代理，或设置：
 
@@ -161,7 +164,7 @@ lib/
 
 ```bash
 flutter analyze     # 必须 0 issue
-flutter test        # 必须全过
+dart tool/run_checks.dart        # 必须全过
 ```
 
 ## 已知限制
@@ -175,7 +178,7 @@ flutter test        # 必须全过
 - 上下文预算支持 `0`（不限）和 `1–2,000,000`。有限预算会给输出预留至多约三分之一，界面显示的是扣除预留后的输入预算；它仍是估算值。历史从最旧的轮次开始裁剪，必要上下文（系统提示与当前用户轮次）放不下时不会请求模型，请提高 API 设置里的预算后重试。
 - 记忆提炼只载入最近 24 个有效说话轮次。分页按 `created_at, rowid` 查找，跳过错误和空消息，合并跨页的连续同角色气泡，图片仍保留文字占位；普通聊天和备份读取不变。
 - API 优先使用 HTTPS。明文 HTTP 只允许本机回环地址，或经过明确确认的局域网 IP（RFC 1918 / IPv6 ULA）。信任仅对该设备、接口配置和确切地址有效，不随备份或同步导出。公网地址及非本机域名的 HTTP 会被阻止。拉取模型、测试连接和聊天共用此规则；模型请求不跟随 HTTP 重定向，请填写最终地址。
-- `Flutter checks` 在 Pull Request 和向 `main` 推送时运行 `flutter analyze`、`flutter test`。打包工作流仍手动触发；更新第三方 Action 时先核对上游版本对应的提交 SHA。
+- `Flutter checks` 在 Pull Request 和向 `main` 推送时运行 `flutter analyze`、`dart tool/run_checks.dart`。打包工作流仍手动触发；更新第三方 Action 时先核对上游版本对应的提交 SHA。
 
 本次参考测量（Windows、Flutter 3.50.3、测试模式、内存 SQLite）：同一位朋友有 10,000 条合成气泡，每 3 条切换角色，含图片、错误、空文本及相同时间戳。预热后交替读取 11 次取中位数，全量读取返回 10,000 条，耗时 16.02 ms；分页读取 24 个完整轮次返回 66 条有效气泡，耗时 1.04 ms。此结果仅测本地查询及模型对象构造，不代表冷启动、真实设备磁盘或大模型请求速度。
 

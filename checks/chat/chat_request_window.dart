@@ -8,7 +8,7 @@ import 'package:dear_friend/data/repositories/secret_store.dart';
 import 'package:dear_friend/services/chat_image_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'provider_routing_runtime_test.dart' show Harness, answer, primary, vision, image;
+import '../providers/provider_routing_runtime.dart' show Harness, answer, primary, vision, image;
 
 class _CountingStore extends LocalStore {
   _CountingStore(super.db) : super(secretStore: InMemorySecretStore());

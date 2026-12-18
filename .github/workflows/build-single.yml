@@ -19,7 +19,7 @@ on:
         required: false
         default: ''
       run_tests:
-        description: '打包前是否运行 flutter analyze 和 flutter test'
+        description: '打包前是否运行 flutter analyze 和 dart tool/run_checks.dart'
         type: boolean
         required: false
         default: true
@@ -84,9 +84,9 @@ jobs:
       - name: Run flutter analyze
         if: ${{ inputs.run_tests }}
         run: flutter analyze
-      - name: Run flutter test
+      - name: Run checks
         if: ${{ inputs.run_tests }}
-        run: flutter test
+        run: dart tool/run_checks.dart
       - name: Build Windows Release
         shell: pwsh
         env:
@@ -248,9 +248,9 @@ jobs:
       - name: Run flutter analyze
         if: ${{ inputs.run_tests }}
         run: flutter analyze
-      - name: Run flutter test
+      - name: Run checks
         if: ${{ inputs.run_tests }}
-        run: flutter test
+        run: dart tool/run_checks.dart
       - name: Build Android arm64-v8a APK
         env:
           ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}

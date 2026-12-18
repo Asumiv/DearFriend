@@ -24,4 +24,4 @@ jobs:
         with:
           flutter-version: '3.50.3'
       - run: flutter analyze
-      - run: flutter test
+      - run: dart tool/run_checks.dart

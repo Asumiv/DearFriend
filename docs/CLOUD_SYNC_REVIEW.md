@@ -13,4 +13,4 @@
 
 没有新增数据库表。清单沿用原版本，增加老客户端可以忽略的 `committedSnapshots` 字段，列出已发布的不可变快照。新快照写入 `snapshots/snap_blobs/`，只有清单的条件提交成功才进入版本历史；旧目录中的历史版本仍可读。旧客户端能沿原有清单格式下载当前快照，但其历史列表不会枚举新子目录。写已有清单需要强 ETag；首次创建使用防覆盖条件。服务器必须正确实现写入前置条件，不能以无条件重试代替。
 
-测试：`flutter test test/cloud_sync_test.dart`。使用本地临时 SQLite 文件分隔设备，用内存云端和模拟凭据覆盖并发冲突、加密、取消、历史与设置页确认。实际部署 WebDAV / OneDrive 时仍建议使用专门的测试目录验证 ETag、权限和配额。
+测试：`flutter test checks/sync/cloud_sync.dart`。使用本地临时 SQLite 文件分隔设备，用内存云端和模拟凭据覆盖并发冲突、加密、取消、历史与设置页确认。实际部署 WebDAV / OneDrive 时仍建议使用专门的测试目录验证 ETag、权限和配额。

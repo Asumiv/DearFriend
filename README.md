@@ -204,7 +204,7 @@ DearFriend 采用自带接口（BYOK）模式，软件本身不绑定任何官�
 ```bash
 flutter pub get
 flutter analyze
-flutter test
+dart tool/run_checks.dart
 ```
 
 ### 运行 / 打包 Windows 桌面端

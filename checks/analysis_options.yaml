@@ -1,0 +1,6 @@
+include: ../analysis_options.yaml
+
+analyzer:
+  errors:
+    # These suites use test-only APIs outside Dart's conventional test directory.
+    invalid_use_of_visible_for_testing_member: ignore

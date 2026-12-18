@@ -7,4 +7,4 @@
 - **模型信息**来自已保存的模型列表元数据、模型名称推断或旧版保存的手动设置。已有的手动设置仍然优先。没有手动设置时，接口报告的上下文窗口与原有预算取较小值。
 - **本机统计**区分模型请求、模型列表与连接测试，连接测试若实际调用模型也计入 Token。服务商没有提供相应 Token 数时，才使用本地估算。没有设置该模型费率时不生成费用；输入与输出按各自每百万 Token 的本机费率估算，按货币分别汇总，不做汇率换算，不是账单。失败、中止或契约不完整的回复可能没有足够的服务端计费数据。备用端点有可能产生额外的请求费用。
 
-开发验证：flutter test test/provider_routing_runtime_test.dart test/provider_routing_ui_test.dart test/provider_transport_test.dart。
+开发验证：flutter test checks/providers/provider_routing_runtime.dart checks/providers/provider_routing_ui.dart checks/providers/provider_transport.dart。

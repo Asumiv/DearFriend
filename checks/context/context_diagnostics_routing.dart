@@ -10,7 +10,7 @@ import 'package:dear_friend/services/token_estimator.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
-import 'provider_routing_runtime_test.dart'
+import '../providers/provider_routing_runtime.dart'
     show Harness, answer, backup, failed, image, primary, vision;
 
 Map<String, dynamic> _body(http.Request request) =>

@@ -9,7 +9,7 @@ import 'package:dear_friend/data/repositories/secret_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-import 'provider_routing_runtime_test.dart' show Harness, answer;
+import '../providers/provider_routing_runtime.dart' show Harness, answer;
 
 ChatMessage _message(
   String id,

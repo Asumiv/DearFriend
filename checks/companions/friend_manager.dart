@@ -18,7 +18,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-import 'care_followups_test.dart' show Harness;
+import 'care_followups.dart' show Harness;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

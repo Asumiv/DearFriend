@@ -8,6 +8,6 @@
 - 已同意的事件优先于普通问候；没有回复时不重复追问。程序须运行才能检查。错过一天的事项不再补发；调度器会清理已过期的事件数据。
 - 本地识别限中英文少量明确场景（面试、考试、演讲、就诊、会议），并非通用日历解析器。模糊、不确定或被取消的表述可能不会生成建议。
 - SQLite v11 新表 `care_events` 与 `care_preferences` 不参与备份或云同步，避免跨设备重复发送。一条本地事务核验同意状态、来源与冷却后同时持久化消息及发送标记。应用重启不会重发。
-- 回归：`flutter test test/care_followups_test.dart test/companion_features_test.dart`。均使用测试数据库和模拟客户端，无需真实账号。
+- 回归：`flutter test checks/companions/care_followups.dart checks/companions/companion_features.dart`。均使用测试数据库和模拟客户端，无需真实账号。
 
 已送达的自动关怀会显示在本地聊天记录，但不进入以后任何模型上下文。云端快照或合并备份会保留本机已确认的安排，仅在来源消息的身份、原文、时间和可用状态都没有变化时如此；编辑、排除或删除来源会撤销其安排。

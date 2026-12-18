@@ -1076,32 +1076,38 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 300));
 
+        Future<void> pressBack() async {
+          // Simulate the platform back button through the widget binding.
+          // ignore: invalid_use_of_protected_member
+          await tester.binding.handlePopRoute();
+        }
+
         // 1. Open drawer, press back -> closes drawer without exiting or showing exit toast
         await tester.tap(find.byIcon(Icons.menu_rounded));
         await tester.pumpAndSettle();
         expect(find.byType(Drawer), findsOneWidget);
 
-        await tester.binding.handlePopRoute();
+        await pressBack();
         await tester.pumpAndSettle();
         expect(find.byType(Drawer), findsNothing);
         expect(exitCalls, 0);
         expect(find.text('再按一次返回退出应用'), findsNothing);
 
         // 2. First back press on root -> shows toast, does not exit
-        await tester.binding.handlePopRoute();
+        await pressBack();
         await tester.pump();
         expect(exitCalls, 0);
         expect(find.text('再按一次返回退出应用'), findsOneWidget);
 
         // 3. Back press after >2s window -> still shows toast, does not exit
         fakeNow = fakeNow.add(const Duration(milliseconds: 2500));
-        await tester.binding.handlePopRoute();
+        await pressBack();
         await tester.pump();
         expect(exitCalls, 0);
 
         // 4. Second back press within 2s window -> exits app
         fakeNow = fakeNow.add(const Duration(milliseconds: 800));
-        await tester.binding.handlePopRoute();
+        await pressBack();
         await tester.pump();
         expect(exitCalls, 1);
 

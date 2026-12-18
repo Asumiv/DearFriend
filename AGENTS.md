@@ -30,7 +30,7 @@ Android 构建需要额外装 Android SDK，但日常开发只做 Windows 桌面
 
 ### Flutter SDK 不能放在含非 ASCII 字符的路径下
 
-这是**最容易踩且最容易被忽略**的坑。SDK 放在中文路径时，`flutter test` / `build` 会失败：
+这是**最容易踩且最容易被忽略**的坑。SDK 放在中文路径时，`dart tool/run_checks.dart` / `build` 会失败：
 
 ```
 impellerc failure: Compilation failed for target: RuntimeStageVulkan
@@ -48,13 +48,13 @@ impellerc failure: Compilation failed for target: RuntimeStageVulkan
 ```bash
 flutter pub get
 flutter analyze         # 提交前必跑，当前基线是 0 issue
-flutter test            # 提交前必跑，全过才算干净
+dart tool/run_checks.dart            # 提交前必跑，全过才算干净
 flutter build windows --debug
 ```
 
 产物在 `build/windows/x64/runner/Debug/DearFriend.exe`。
 
-如果 shell 里设了 `HTTP_PROXY`，`flutter test` 的本地 WebSocket 会被代理截走，
+如果 shell 里设了 `HTTP_PROXY`，`dart tool/run_checks.dart` 的本地 WebSocket 会被代理截走，
 报 `SocketException ... 127.0.0.1:<port>`。跑测试前设 `NO_PROXY=127.0.0.1,localhost,::1`。
 
 ## 3. 代码约定

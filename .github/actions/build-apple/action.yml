@@ -90,7 +90,7 @@ runs:
     - name: Test
       if: inputs.run-tests == 'true'
       shell: bash
-      run: flutter test --no-pub
+      run: dart tool/run_checks.dart --no-pub
 
     # Opt-in: only Xcode's native content-addressed compiler store; not DerivedData.
     - name: Fingerprint Intel toolchain

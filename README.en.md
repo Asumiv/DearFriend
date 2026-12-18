@@ -204,7 +204,7 @@ No. Clearing chat history removes the current messages, compressed context chunk
 ```bash
 flutter pub get
 flutter analyze
-flutter test
+dart tool/run_checks.dart
 ```
 
 ### Run / Build for Windows Desktop
