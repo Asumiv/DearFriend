@@ -76,6 +76,12 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         result(nil)
       case "readClipboardImages":
         result(self.readClipboardImages())
+      case "writeClipboardImage":
+        if let data = call.arguments as? FlutterStandardTypedData {
+          result(self.writeClipboardImage(data.data))
+        } else {
+          result(false)
+        }
       case "showNotification":
         if let args = call.arguments as? [String: Any],
            let title = args["title"] as? String,
@@ -196,6 +202,23 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       )
       center.add(request, withCompletionHandler: nil)
     }
+  }
+
+
+  private func writeClipboardImage(_ data: Data) -> Bool {
+    guard !data.isEmpty, data.count <= 64 * 1024 * 1024,
+          let bitmap = NSBitmapImageRep(data: data),
+          bitmap.pixelsWide <= 4096, bitmap.pixelsHigh <= 4096 else {
+      return false
+    }
+    let item = NSPasteboardItem()
+    guard item.setData(data, forType: .png) else { return false }
+    if let tiff = bitmap.representation(using: .tiff, properties: [:]) {
+      _ = item.setData(tiff, forType: .tiff)
+    }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    return pasteboard.writeObjects([item])
   }
 
   private func readClipboardImages() -> [[String: Any]] {

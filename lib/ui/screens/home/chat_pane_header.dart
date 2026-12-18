@@ -32,18 +32,58 @@ class ChatPaneHeader extends StatelessWidget {
   final VoidCallback onEdit;
   final ValueChanged<String> onMenuAction;
 
+  PopupMenuItem<String> _chatMenuItem(
+    BuildContext context,
+    String id,
+    IconData icon,
+    String label, {
+    bool drillIn = false,
+    bool danger = false,
+  }) {
+    final warm = context.warm;
+    return PopupMenuItem<String>(
+      key: ValueKey('chat-action-$id'),
+      value: id,
+      height: isWide ? 42 : 48,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        children: [
+          Icon(icon, size: 17, color: danger ? warm.danger : warm.muted),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: danger ? TextStyle(color: warm.danger) : null,
+            ),
+          ),
+          if (drillIn) ...[
+            const SizedBox(width: 8),
+            Icon(Icons.chevron_right_rounded, color: warm.muted, size: 16),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
     final l10n = context.l10n;
     final now = DateTime.now();
-    final activeMemCount = state.memories.where((m) => m.isUsableAt(now)).length;
-    final pendingMemCount = state.memories.where(
-      (m) => m.isPendingConflict && !m.isArchivedAt(now),
-    ).length;
+    final activeMemCount = state.memories
+        .where((m) => m.isUsableAt(now))
+        .length;
+    final pendingMemCount = state.memories
+        .where((m) => m.isPendingConflict && !m.isArchivedAt(now))
+        .length;
     final contextUsage = state.activeContextUsage;
-    final tokenPrefix = contextUsage?.partialHistory == true ||
-        contextUsage?.pendingVisionCaption == true ? '≈' : '';
+    final tokenPrefix =
+        contextUsage?.partialHistory == true ||
+            contextUsage?.pendingVisionCaption == true
+        ? '≈'
+        : '';
     final showContextPill =
         contextUsage != null && MediaQuery.sizeOf(context).width >= 480;
     return Container(
@@ -78,28 +118,25 @@ class ChatPaneHeader extends StatelessWidget {
                   persona.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: CladeFonts.serif(
-                    context,
-                    size: 18,
-                    height: 1.15,
-                  ),
+                  style: CladeFonts.serif(context, size: 18, height: 1.15),
                 ),
                 const SizedBox(height: 1),
                 Text(
                   state.isGenerating
                       ? l10n.typingNow
                       : (state.isSendingProactiveFor(persona.id)
-                          ? l10n.proactiveSendingStatus
-                          : (state.isWaitingDebounce
-                              ? l10n.waitingUserContinueStatus
-                              : (state.activeProvider?.model ??
-                                  l10n.unconfiguredApiLong))),
+                            ? l10n.proactiveSendingStatus
+                            : (state.isWaitingDebounce
+                                  ? l10n.waitingUserContinueStatus
+                                  : (state.activeProvider?.model ??
+                                        l10n.unconfiguredApiLong))),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: CladeFonts.mono(
                     context,
                     size: 11,
-                    color: (state.isGenerating ||
+                    color:
+                        (state.isGenerating ||
                             state.isWaitingDebounce ||
                             state.isSendingProactiveFor(persona.id))
                         ? warm.primary
@@ -115,9 +152,10 @@ class ChatPaneHeader extends StatelessWidget {
               label: state.isCompressingContext
                   ? l10n.compressingContext
                   : (contextUsage.tokenLimit > 0
-                      ? '$tokenPrefix${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}/${TokenEstimator.formatCompact(contextUsage.inputBudget)}'
-                      : '$tokenPrefix${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}'),
-              accent: contextUsage.isHighUsage ||
+                        ? '$tokenPrefix${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}/${TokenEstimator.formatCompact(contextUsage.inputBudget)}'
+                        : '$tokenPrefix${TokenEstimator.formatCompact(contextUsage.estimatedTokens)}'),
+              accent:
+                  contextUsage.isHighUsage ||
                   state.isCompressingContext ||
                   contextUsage.summaryChunkCount > 0,
               onTap: onContext,
@@ -126,7 +164,8 @@ class ChatPaneHeader extends StatelessWidget {
           ],
           CladePillBadge(
             icon: Icons.bookmark_border_rounded,
-            label: pendingMemCount > 0 ? l10n.memoryReviewBadge(pendingMemCount)
+            label: pendingMemCount > 0
+                ? l10n.memoryReviewBadge(pendingMemCount)
                 : l10n.memoryBadgeCount(activeMemCount),
             accent: pendingMemCount > 0 || activeMemCount > 0,
             onTap: onMemory,
@@ -139,80 +178,71 @@ class ChatPaneHeader extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           PopupMenuButton<String>(
+            key: const ValueKey('chat-action-menu'),
             tooltip: l10n.moreActions,
             offset: const Offset(0, 38),
             onSelected: onMenuAction,
             itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'proactive',
-                child: Row(
-                  children: [
-                    const Icon(Icons.auto_awesome_outlined, size: 17),
-                    const SizedBox(width: 10),
-                    Text(l10n.triggerProactiveMenuAction),
-                  ],
-                ),
+              // Browse or take a copy of this conversation.
+              _chatMenuItem(
+                context,
+                'album',
+                Icons.photo_library_outlined,
+                l10n.chatAlbumTitle,
               ),
-              PopupMenuItem(
-                value: 'compress',
-                child: Row(
-                  children: [
-                    const Icon(Icons.compress_rounded, size: 17),
-                    const SizedBox(width: 10),
-                    Text(l10n.compressContextAction),
-                  ],
-                ),
+              _chatMenuItem(
+                context,
+                'favorites',
+                Icons.star_outline_rounded,
+                l10n.chatFavorites,
               ),
-              PopupMenuItem(
-                value: 'edit',
-                child: Row(
-                  children: [
-                    const Icon(Icons.person_outline_rounded, size: 17),
-                    const SizedBox(width: 10),
-                    Text(l10n.editPersona),
-                  ],
-                ),
+              _chatMenuItem(
+                context,
+                'export',
+                Icons.file_download_outlined,
+                l10n.chatExport,
+                drillIn: true,
               ),
-              PopupMenuItem(
-                value: 'memory',
-                child: Row(
-                  children: [
-                    const Icon(Icons.bookmark_border_rounded, size: 17),
-                    const SizedBox(width: 10),
-                    Text(l10n.manageLongTermMemory),
-                  ],
-                ),
+              const PopupMenuDivider(height: 9),
+              // Actions that use the conversation's AI and memory.
+              _chatMenuItem(
+                context,
+                'proactive',
+                Icons.auto_awesome_outlined,
+                l10n.triggerProactiveMenuAction,
               ),
-              PopupMenuItem(
-                value: 'settings',
-                child: Row(
-                  children: [
-                    const Icon(Icons.tune_rounded, size: 17),
-                    const SizedBox(width: 10),
-                    Text(l10n.apiAndGlobalSettings),
-                  ],
-                ),
+              _chatMenuItem(
+                context,
+                'compress',
+                Icons.compress_rounded,
+                l10n.compressContextAction,
               ),
-              PopupMenuItem(value: 'favorites', child: Text(l10n.chatFavorites)),
-              PopupMenuItem(value: 'exportText', child: Text(l10n.chatExportText)),
-              PopupMenuItem(value: 'exportImage', child: Text(l10n.chatExportImage)),
+              _chatMenuItem(
+                context,
+                'memory',
+                Icons.bookmark_border_rounded,
+                l10n.manageLongTermMemory,
+              ),
+              const PopupMenuDivider(height: 9),
+              _chatMenuItem(
+                context,
+                'edit',
+                Icons.person_outline_rounded,
+                l10n.editPersona,
+              ),
+              _chatMenuItem(
+                context,
+                'settings',
+                Icons.tune_rounded,
+                l10n.apiAndGlobalSettings,
+              ),
               const PopupMenuDivider(),
-              PopupMenuItem(
-                value: 'clear',
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.cleaning_services_outlined,
-                      size: 17,
-                      color: warm.danger,
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      l10n.clearChatHistory,
-                      style: TextStyle(color: warm.danger),
-                    ),
-                  ],
-                ),
+              _chatMenuItem(
+                context,
+                'clear',
+                Icons.cleaning_services_outlined,
+                l10n.clearChatHistory,
+                danger: true,
               ),
             ],
             child: Container(

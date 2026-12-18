@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 15;
+  static const _dbVersion = 16;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -161,6 +161,7 @@ class DatabaseHelper {
     await _createDraftTables(db);
     await _createHistoryAccess(db);
     await _createChatReadState(db);
+    await _createChatAlbumIndex(db);
   }
 
   static const _memoryV9Columns = <String, String>{
@@ -347,6 +348,7 @@ class DatabaseHelper {
     }
     if (oldVersion < 14) await _createHistoryAccess(db);
     if (oldVersion < 15) await _createChatReadState(db, baselineExisting: true);
+    if (oldVersion < 16) await _createChatAlbumIndex(db);
     if (oldVersion < 8) {
       await db.execute('''
         CREATE INDEX IF NOT EXISTS idx_messages_persona_group
@@ -354,6 +356,23 @@ class DatabaseHelper {
         WHERE group_id IS NOT NULL
       ''');
     }
+  }
+
+  // The local album includes context-excluded and alternative rows that
+  // can be shown at their exact message ID. Error placeholders are not photos.
+  static const chatAlbumCandidateSql =
+      "is_error=0 AND image_paths NOT IN ('','[]')";
+  static const chatAlbumIndex = 'idx_messages_chat_album_time';
+
+  Future<void> _createChatAlbumIndex(Database db) async {
+    final columns = (await db.rawQuery('PRAGMA table_info(messages)'))
+        .map((row) => row['name']).toSet();
+    // Some synthetic upgrade fixtures implement only part of the old schema.
+    if (!columns.containsAll({'id', 'persona_id', 'created_at', 'is_error', 'image_paths'})) {
+      return;
+    }
+    await db.execute('CREATE INDEX IF NOT EXISTS $chatAlbumIndex '
+        'ON messages(persona_id,created_at) WHERE $chatAlbumCandidateSql');
   }
 
   // Vision may only look backwards through a contiguous burst of local,

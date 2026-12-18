@@ -5,6 +5,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <optional>
 #include <string>
@@ -171,6 +172,133 @@ bool ConvertImageFileToPng(const std::wstring& path,
   }
   Gdiplus::GdiplusShutdown(gdiplus_token);
   return ok;
+}
+
+
+HGLOBAL MakeClipboardBuffer(const void* bytes, size_t size) {
+  HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, size);
+  if (!handle) return nullptr;
+  if (void* destination = GlobalLock(handle)) {
+    std::memcpy(destination, bytes, size);
+    GlobalUnlock(handle);
+    return handle;
+  }
+  GlobalFree(handle);
+  return nullptr;
+}
+
+HGLOBAL MakeClipboardDibV5(Gdiplus::Bitmap* bitmap) {
+  if (!bitmap || bitmap->GetLastStatus() != Gdiplus::Ok) return nullptr;
+  const UINT width = bitmap->GetWidth();
+  const UINT height = bitmap->GetHeight();
+  if (width == 0 || height == 0 || width > 4096 || height > 4096) {
+    return nullptr;
+  }
+
+  const size_t row_size = static_cast<size_t>(width) * 4;
+  const size_t pixel_size = row_size * height;
+  HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT,
+                               sizeof(BITMAPV5HEADER) + pixel_size);
+  if (!handle) return nullptr;
+  auto* memory = static_cast<uint8_t*>(GlobalLock(handle));
+  if (!memory) {
+    GlobalFree(handle);
+    return nullptr;
+  }
+
+  auto* header = reinterpret_cast<BITMAPV5HEADER*>(memory);
+  header->bV5Size = sizeof(BITMAPV5HEADER);
+  header->bV5Width = static_cast<LONG>(width);
+  header->bV5Height = -static_cast<LONG>(height);
+  header->bV5Planes = 1;
+  header->bV5BitCount = 32;
+  header->bV5Compression = BI_BITFIELDS;
+  header->bV5SizeImage = static_cast<DWORD>(pixel_size);
+  header->bV5RedMask = 0x00ff0000;
+  header->bV5GreenMask = 0x0000ff00;
+  header->bV5BlueMask = 0x000000ff;
+  header->bV5AlphaMask = 0xff000000;
+  header->bV5CSType = LCS_sRGB;
+  header->bV5Intent = LCS_GM_IMAGES;
+
+  Gdiplus::Rect rect(0, 0, static_cast<INT>(width), static_cast<INT>(height));
+  Gdiplus::BitmapData locked{};
+  bool ok = bitmap->LockBits(&rect, Gdiplus::ImageLockModeRead,
+                              PixelFormat32bppARGB, &locked) == Gdiplus::Ok;
+  if (ok) {
+    auto* pixels = memory + sizeof(BITMAPV5HEADER);
+    const auto* start = static_cast<const uint8_t*>(locked.Scan0);
+    for (UINT y = 0; y < height; y++) {
+      std::memcpy(pixels + y * row_size,
+                  start + static_cast<INT>(y) * locked.Stride, row_size);
+    }
+    bitmap->UnlockBits(&locked);
+  }
+  GlobalUnlock(handle);
+  if (!ok) {
+    GlobalFree(handle);
+    return nullptr;
+  }
+  return handle;
+}
+
+HGLOBAL MakeDibFromPng(const std::vector<uint8_t>& png) {
+  Gdiplus::GdiplusStartupInput input;
+  ULONG_PTR token = 0;
+  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) {
+    return nullptr;
+  }
+  HGLOBAL dib = nullptr;
+  if (HGLOBAL bytes = MakeClipboardBuffer(png.data(), png.size())) {
+    IStream* stream = nullptr;
+    if (SUCCEEDED(CreateStreamOnHGlobal(bytes, TRUE, &stream)) && stream) {
+      {
+        std::unique_ptr<Gdiplus::Bitmap> bitmap(
+            Gdiplus::Bitmap::FromStream(stream));
+        dib = MakeClipboardDibV5(bitmap.get());
+      }
+      stream->Release();
+    } else {
+      GlobalFree(bytes);
+    }
+  }
+  Gdiplus::GdiplusShutdown(token);
+  return dib;
+}
+
+bool WriteClipboardImageNative(HWND hwnd, const std::vector<uint8_t>& png) {
+  constexpr uint8_t kPngSignature[] = {0x89, 0x50, 0x4e, 0x47,
+                                      0x0d, 0x0a, 0x1a, 0x0a};
+  if (png.size() <= sizeof(kPngSignature) || png.size() > 64 * 1024 * 1024 ||
+      std::memcmp(png.data(), kPngSignature, sizeof(kPngSignature)) != 0) {
+    return false;
+  }
+
+  // DIBv5 works with native consumers that don't support the registered PNG
+  // format. Prepare both before opening/emptying the user's clipboard.
+  HGLOBAL dib = MakeDibFromPng(png);
+  if (!dib) return false;
+  const UINT png_format = RegisterClipboardFormatW(L"PNG");
+  HGLOBAL encoded = png_format != 0
+                        ? MakeClipboardBuffer(png.data(), png.size())
+                        : nullptr;
+  bool written = false;
+  if (OpenClipboard(hwnd)) {
+    if (EmptyClipboard()) {
+      if (SetClipboardData(CF_DIBV5, dib)) {
+        dib = nullptr;  // The OS now owns this memory handle.
+        written = true;
+      }
+      if (encoded && SetClipboardData(png_format, encoded)) {
+        encoded = nullptr;
+        written = true;
+      }
+    }
+    CloseClipboard();
+  }
+  if (dib) GlobalFree(dib);
+  if (encoded) GlobalFree(encoded);
+  return written;
 }
 
 flutter::EncodableList ReadClipboardImagesNative(HWND hwnd) {
@@ -467,6 +595,13 @@ void FlutterWindow::SetupWindowChannel() {
         } else if (method == "readClipboardImages") {
           result->Success(
               flutter::EncodableValue(ReadClipboardImagesNative(hwnd)));
+        } else if (method == "writeClipboardImage") {
+          const auto* bytes = call.arguments()
+                                  ? std::get_if<std::vector<uint8_t>>(
+                                        call.arguments())
+                                  : nullptr;
+          result->Success(flutter::EncodableValue(
+              bytes && WriteClipboardImageNative(hwnd, *bytes)));
         } else if (method == "showNotification") {
           if (const auto* args =
                   std::get_if<flutter::EncodableMap>(call.arguments())) {

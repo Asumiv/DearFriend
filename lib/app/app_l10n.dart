@@ -12,6 +12,7 @@ import '../services/sync/cloud_sync_transport.dart';
 
 part 'care_l10n.dart';
 part 'chat_time_l10n.dart';
+part 'chat_album_l10n.dart';
 part 'provider_routing_l10n.dart';
 part 'friend_manager_l10n.dart';
 part 'sync_review_l10n.dart';
@@ -307,6 +308,7 @@ class AppL10n {
   String chatSelected(int count) => _pick('已选 $count 条', '已選 $count 則', '$count selected');
   String get chatSelectAll => _pick('全选', '全選', 'Select all');
   String get chatExportUser => _pick('我', '我', 'Me');
+  String get chatExport => _pick('导出聊天', '匯出聊天', 'Export chat');
   String get chatExportText => _pick('导出为文本', '匯出為文字', 'Export as text');
   String get chatExportImage => _pick('导出聊天长图', '匯出聊天長圖', 'Export long image');
   String get chatExportTooLong => _pick(

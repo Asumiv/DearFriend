@@ -141,6 +141,27 @@ extension LocalStorageL10n on AppL10n {
   String get localStorageConfirmClear =>
       _localStorageText('清理缓存', '清除快取', 'Clear cache');
 
+  String get chatAlbumStorageInspectTitle => _localStorageText(
+    '检查未引用的聊天图片',
+    '檢查未被引用的聊天圖片',
+    'Review unreferenced chat images',
+  );
+  String get chatAlbumStorageInspectScope => _localStorageText(
+    '检查覆盖本机所有朋友。当前记录未引用的图片仍可能被草稿、历史版本、备份或同步使用，因此不会删除任何磁盘文件。',
+    '檢查涵蓋本機所有朋友。目前記錄未引用的圖片仍可能被草稿、歷史版本、備份或同步使用，因此不會刪除任何磁碟檔案。',
+    'This check covers all friends on this device. Images not referenced in the current database may still be needed by drafts, history, backups, or sync. No disk files will be deleted.',
+  );
+  String chatAlbumStorageSample(int count) => _localStorageText(
+    '以下为发现的 $count 张当前未找到引用的图片样例。',
+    '以下為發現的 $count 張目前未找到引用的圖片範例。',
+    'Showing $count chat images without a current database reference.',
+  );
+  String get chatAlbumStorageNoSample => _localStorageText(
+    '扫描样例里没有未引用的聊天图片。',
+    '掃描範例裡沒有未被引用的聊天圖片。',
+    'No unreferenced chat images in the scan sample.',
+  );
+
   String get localStorageBackupExclusions => _localStorageText(
     'JSON 不包含图片或头像文件，也不包含未发送的草稿。',
     'JSON 不包含圖片或頭像檔案，也不包含未傳送的草稿。',

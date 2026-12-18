@@ -11,6 +11,9 @@ import '../../../app/theme.dart';
 import '../../../data/models/chat_message.dart';
 import '../../../data/models/persona.dart';
 import '../../../services/chat_export_service.dart';
+import '../../../services/chat_album_files.dart';
+import '../../widgets/chat_album_view.dart';
+import '../../widgets/chat_album_storage_dialog.dart';
 import '../../widgets/chat_composer.dart';
 import '../../widgets/clade_ui.dart';
 import '../../widgets/message_bubble.dart';
@@ -41,6 +44,7 @@ class ConversationPane extends StatefulWidget {
     required this.onOpenMemory,
     required this.onOpenSettings,
     required this.onOpenChat,
+    required this.onOpenAlbumMessage,
   });
 
   final AppState state;
@@ -59,6 +63,7 @@ class ConversationPane extends StatefulWidget {
   final VoidCallback onOpenMemory;
   final VoidCallback onOpenSettings;
   final ValueChanged<String?> onOpenChat;
+  final Future<bool> Function(String personaId, String messageId) onOpenAlbumMessage;
 
   @override
   State<ConversationPane> createState() => _ConversationPaneState();
@@ -128,6 +133,31 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
   }
 
+  Future<void> _showChatAlbum(AppState state, Persona persona) async {
+    final files = ChatAlbumFiles(state.imageStore);
+    var albumOpen = true;
+    try {
+      await showChatAlbum(
+        context,
+        ChatAlbumView(
+          personaName: persona.name,
+          loadPage: (after) => state.loadChatAlbumPage(persona.id, after),
+          resolve: files.resolve,
+          saveOriginal: files.saveOriginal,
+          copyImage: files.canCopyImage ? files.copyImage : null,
+          exportOriginals: files.canExportOriginals ? files.exportOriginals : null,
+          loadStorageBytes: () => state.measureChatAlbumStorage(
+            persona.id, files.resolve, stillOpen: () => mounted && albumOpen,
+          ),
+          inspectUnreferenced: () => showChatAlbumStorageInspection(context, state),
+          jumpToMessage: (id) => widget.onOpenAlbumMessage(persona.id, id),
+        ),
+      );
+    } finally {
+      albumOpen = false;
+    }
+  }
+
   Future<void> _showChatFavorites(AppState state, Persona persona) async {
     final l10n = context.l10n;
     final List<ChatMessage> rows;
@@ -172,6 +202,51 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
   }
 
+  Future<void> _showChatExportFormats(AppState state, Persona persona) async {
+    final format = await showCladeModal<bool>(
+      context: context,
+      title: context.l10n.chatExport,
+      maxWidth: 430,
+      bodyBuilder: (ctx) {
+        final l10n = ctx.l10n;
+        final warm = ctx.warm;
+        Widget choice({
+          required String id,
+          required String label,
+          required IconData icon,
+          required bool image,
+        }) => Material(
+          // CladeSetCard paints its own surface; give the tile an ink layer
+          // above that background so keyboard focus remains visible.
+          type: MaterialType.transparency,
+          child: ListTile(
+            key: ValueKey('chat-export-choice-$id'),
+            dense: true,
+            autofocus: !image,
+            minLeadingWidth: 22,
+            leading: Icon(icon, color: warm.primary, size: 18),
+            title: Text(label),
+            titleTextStyle: TextStyle(
+              color: warm.ink, fontSize: 14, fontWeight: FontWeight.w500,
+            ),
+            onTap: () => Navigator.pop(ctx, image),
+          ),
+        );
+
+        return CladeSetCard(
+          children: [
+            choice(id: 'text', label: l10n.chatExportText,
+              icon: Icons.description_outlined, image: false),
+            choice(id: 'image', label: l10n.chatExportImage,
+              icon: Icons.image_outlined, image: true),
+          ],
+        );
+      },
+    );
+    if (!mounted || format == null || state.activePersonaId != persona.id) return;
+    await _exportChat(state, persona, image: format);
+  }
+
   String _exportChatText(List<ChatMessage> messages, Persona persona, AppL10n l10n) =>
       ChatExportService.asText(
         messages: messages, personaName: persona.name,
@@ -194,7 +269,7 @@ class _ConversationPaneState extends State<ConversationPane> {
         userName: persona.userNickname.trim().isEmpty ? l10n.chatExportUser : persona.userNickname,
         attachmentLabel: l10n.chatImageAttachment, resolveImage: state.resolveChatImageFile,
       ) : Uint8List.fromList(utf8.encode(_exportChatText(messages, persona, l10n)));
-      if (!mounted) return;
+      if (!mounted || state.activePersonaId != persona.id) return;
       final ext = image ? 'png' : 'txt';
       final saved = await FilePicker.saveFile(
         dialogTitle: image ? l10n.chatExportImage : l10n.chatExportText,
@@ -340,12 +415,12 @@ class _ConversationPaneState extends State<ConversationPane> {
         widget.onOpenMemory();
       case 'settings':
         widget.onOpenSettings();
+      case 'album':
+        unawaited(_showChatAlbum(state, persona));
       case 'favorites':
         unawaited(_showChatFavorites(state, persona));
-      case 'exportImage':
-        unawaited(_exportChat(state, persona, image: true));
-      case 'exportText':
-        unawaited(_exportChat(state, persona, image: false));
+      case 'export':
+        unawaited(_showChatExportFormats(state, persona));
       case 'clear':
         confirmClearChat(context, persona);
     }

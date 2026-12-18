@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../db/database_helper.dart';
 import '../models/api_provider.dart';
 import '../models/backup_bundle.dart';
+import '../models/chat_album.dart';
 import '../models/chat_message.dart';
 import '../models/care_event.dart';
 import '../../services/care_planner.dart';
@@ -23,6 +24,7 @@ import 'chat_draft_store.dart';
 
 part 'care_store.dart';
 part 'message_history_store.dart';
+part 'chat_album_store.dart';
 part 'chat_read_store.dart';
 part 'storage_usage_store.dart';
 
@@ -47,7 +49,7 @@ class ImportResult {
   final int contextSummariesCount;
 }
 
-class LocalStore with _MessageHistoryQueries, _StorageUsageQueries {
+class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQueries {
   LocalStore(this._dbHelper, {SecretStore? secretStore})
       : _secretStore = secretStore ?? SecureSecretStore();
 

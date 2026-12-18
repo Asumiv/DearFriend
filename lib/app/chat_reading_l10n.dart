@@ -1,12 +1,6 @@
 import 'app_l10n.dart';
 
 extension ChatReadingL10n on AppL10n {
-  String get chatUnreadBoundary => switch (language) {
-    AppLanguage.zhHans => '新消息',
-    AppLanguage.zhHant => '新訊息',
-    AppLanguage.en => 'New messages',
-  };
-
   String chatUnreadJump(int count) => switch (language) {
     AppLanguage.zhHans => '$count 条新消息',
     AppLanguage.zhHant => '$count 則新訊息',

@@ -245,10 +245,17 @@ class _HomeScreenState extends State<HomeScreen> {
     state.setThemeMode(isDark ? ThemeMode.light : ThemeMode.dark);
   }
 
-  Future<void> _openHistoryHit(AppState state, HistoryHit hit) =>
-      _openHistoryItem(state, hit.personaId, hit.id, memory: hit.kind == HistoryKind.memories);
+  Future<void> _openHistoryHit(AppState state, HistoryHit hit) async {
+    await _openHistoryItem(
+      state, hit.personaId, hit.id, memory: hit.kind == HistoryKind.memories,
+    );
+  }
 
-  Future<void> _openHistoryItem(AppState state, String owner, String id, {bool memory = false}) async {
+  Future<bool> _openHistoryItem(
+    AppState state, String owner, String id, {
+    bool memory = false,
+    bool reportMissing = true,
+  }) async {
     final l10n = context.l10n;
     final navigation = ++_historyNavigation;
     final original = state.activePersonaId;
@@ -264,30 +271,32 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       if (state.personas.any((p) => p.id == owner)) {
         await state.selectPersona(owner);
-        if (!current()) return;
+        if (!current()) return false;
         if (memory) {
           final item = state.memories.where((m) => m.id == id).firstOrNull;
           if (item != null) {
             _selectTab(WorkspaceTab.memory);
             if (mounted) await MemoryView.openEditor(context, existing: item);
-            return;
+            return true;
           }
         } else if (await state.openChatMessage(owner, id, mayPublish: current)) {
-          if (!current()) return;
+          if (!current()) return false;
           opened = true;
           _restorePosition = null;
           _showChatAfterNavigation(navigation);
-          return;
+          return true;
         }
       }
-      if (mounted && _currentNavigation(navigation)) {
+      if (reportMissing && mounted && _currentNavigation(navigation)) {
         showCladeToast(context, l10n.searchUnavailable, isError: true);
       }
+      return false;
     } catch (_) {
       // A sync or deletion can invalidate a result while the panel is open.
-      if (mounted && _currentNavigation(navigation)) {
+      if (reportMissing && mounted && _currentNavigation(navigation)) {
         showCladeToast(context, l10n.searchUnavailable, isError: true);
       }
+      return false;
     } finally {
       if (_currentNavigation(navigation) && _navigatingChat == navigation) {
         setState(() {
@@ -576,6 +585,8 @@ class _HomeScreenState extends State<HomeScreen> {
             onEdit: (p) => _openPersonaEditor(existing: p),
             onOpenMemory: () => _selectTab(WorkspaceTab.memory),
             onOpenSettings: () => _selectTab(WorkspaceTab.settings),
+            onOpenAlbumMessage: (owner, id) =>
+                _openHistoryItem(state, owner, id, reportMissing: false),
             onOpenChat: (id) {
               final owner = state.activePersonaId;
               if (id == null || owner == null) {

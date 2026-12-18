@@ -194,17 +194,45 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 60)),
       );
       expect(state.unreadChatCount(beta.id), 1);
-      expect(
-        find.byKey(const ValueKey('chat-unread-beta-139')),
-        findsOneWidget,
-      );
+      expect(state.firstUnreadChatId(beta.id), 'beta-139');
+      expect(find.text('New messages'), findsNothing);
+      expect(find.byKey(const ValueKey('chat-unread-beta-139')), findsNothing);
+      expect(bubble('beta-139'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('chat-jump-latest')));
       await waitFor(tester, () => state.unreadChatCount(beta.id) == 0);
       expect(state.chatAnchorId, isNull);
+      expect(find.byKey(const ValueKey('chat-unread-beta-139')), findsNothing);
+      expect(bubble('beta-139'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'old reading position keeps its floating unread action without a timeline marker',
+    (tester) async {
+      await mount(tester);
+      await tester.runAsync(() async {
+        await state.selectPersona(beta.id);
+        expect(await state.restoreChatReading(beta.id, 'beta-12'), isTrue);
+      });
+      final jump = find.byKey(const ValueKey('chat-jump-latest'));
+      await waitFor(tester, () => jump.evaluate().isNotEmpty);
+      expect(state.chatAnchorId, 'beta-12');
+      expect(state.unreadChatCount(beta.id), 1);
       expect(
-        find.byKey(const ValueKey('chat-unread-beta-139')),
+        find.descendant(
+          of: jump,
+          matching: find.text(AppL10n.en.chatUnreadJump(1)),
+        ),
         findsOneWidget,
       );
+      expect(find.byKey(const ValueKey('chat-unread-beta-139')), findsNothing);
+      await tester.tap(jump);
+      await waitFor(tester, () => state.unreadChatCount(beta.id) == 0);
+      expect(state.chatAnchorId, isNull);
+      expect(bubble('beta-139'), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-unread-beta-139')), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },

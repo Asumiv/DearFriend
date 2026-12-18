@@ -75,7 +75,6 @@ class _ChatMessageListState extends State<ChatMessageList>
   final _focusController = ScrollController(keepScrollOffset: false);
   final _viewportKey = GlobalKey();
   final _rows = <(String, String), BuildContext>{};
-  final _boundaries = <String, String>{};
   bool _viewportReportPending = false;
   bool _windowFocused = true;
   int? _viewId;
@@ -119,7 +118,6 @@ class _ChatMessageListState extends State<ChatMessageList>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _syncSnapshots();
-    _syncUnreadBoundary();
     _placeRestoredRow();
     widget.state.streamingContentNotifier.addListener(
       _onStreamingContentChanged,
@@ -158,18 +156,6 @@ class _ChatMessageListState extends State<ChatMessageList>
       _preserveCurrentGeometry();
     }
     _scheduleViewportReport();
-  }
-
-  void _syncUnreadBoundary() {
-    final owner = widget.persona.id;
-    final state = widget.state;
-    final count = state.unreadChatCount(owner);
-    final first = state.firstUnreadChatId(owner);
-    // Do not remove a displayed separator simply because the latest bubble
-    // became visible. A new batch, or deletion of its first row, can move it.
-    if (count > 0 && first != null && _boundaries[owner] != first) {
-      _boundaries[owner] = first;
-    }
   }
 
   void _registerRow((String, String) key, BuildContext context) {
@@ -385,9 +371,6 @@ class _ChatMessageListState extends State<ChatMessageList>
     final pageStartChanged = _firstVisibleWindowId != visible.firstOrNull?.id ||
         _visibleWindowLength != visible.length;
     final timeModeChanged = state.messageTimeMode != _lastTimeMode;
-    final lastBoundary = _boundaries[widget.persona.id];
-    _syncUnreadBoundary();
-    final boundaryChanged = lastBoundary != _boundaries[widget.persona.id];
     if (personaChanged || anchorChanged || signalChanged) {
       _geometryRevision++;
       _restoring = false;
@@ -395,8 +378,7 @@ class _ChatMessageListState extends State<ChatMessageList>
     } else if (newMessageArrived ||
         generationChanged ||
         pageStartChanged ||
-        timeModeChanged ||
-        boundaryChanged) {
+        timeModeChanged) {
       _preserveCurrentGeometry();
     }
 
@@ -501,7 +483,6 @@ class _ChatMessageListState extends State<ChatMessageList>
           prev == null ||
           newDay ||
           msg.createdAt.difference(prev.createdAt).inMinutes >= 5;
-      final newMessages = msg.id == _boundaries[persona.id];
 
       final showAssistantHeader =
           msg.role == MessageRole.assistant &&
@@ -525,12 +506,6 @@ class _ChatMessageListState extends State<ChatMessageList>
             ),
           if (time == MessageTimeMode.interval && newInterval)
             TimeDivider(timestamp: msg.createdAt),
-          if (newMessages)
-            _TimelineDivider(
-              key: ValueKey('chat-unread-${msg.id}'),
-              label: context.l10n.chatUnreadBoundary,
-              accent: true,
-            ),
           _MeasuredBubble(
             rowId: (persona.id, msg.id),
             register: _registerRow,
@@ -695,15 +670,13 @@ class _ChatMessageListState extends State<ChatMessageList>
 }
 
 class _TimelineDivider extends StatelessWidget {
-  const _TimelineDivider({super.key, required this.label, this.accent = false});
+  const _TimelineDivider({super.key, required this.label});
 
   final String label;
-  final bool accent;
 
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
-    final color = accent ? warm.primary : warm.mutedSoft;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
@@ -716,7 +689,7 @@ class _TimelineDivider extends StatelessWidget {
               child: Text(
                 label,
                 textAlign: TextAlign.center,
-                style: CladeFonts.mono(context, size: 11, color: color),
+                style: CladeFonts.mono(context, size: 11, color: warm.mutedSoft),
               ),
             ),
           ),

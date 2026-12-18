@@ -17,6 +17,7 @@ import '../data/models/provider_capabilities.dart';
 import '../data/models/provider_routing.dart';
 import '../data/models/backup_bundle.dart';
 import '../data/models/chat_message.dart';
+import '../data/models/chat_album.dart';
 import '../data/models/care_event.dart';
 import '../data/models/cloud_sync_models.dart';
 import '../data/models/context_summary_chunk.dart';
@@ -31,6 +32,7 @@ import '../data/repositories/chat_draft_store.dart';
 import '../services/app_update_service.dart';
 import '../services/chat_context_policy.dart';
 import '../services/chat_image_store.dart';
+import '../services/chat_album_storage.dart';
 import '../services/context_compressor.dart';
 import '../services/desktop_window_service.dart';
 import '../services/im/im_channel_adapter.dart';
@@ -393,6 +395,22 @@ class AppState extends ChangeNotifier {
   String? get cloudSyncLastError => _cloudSync.lastError;
   CloudSyncOutcome? get cloudSyncLastOutcome => _cloudSync.lastOutcome;
   String get effectiveOneDriveClientId => _cloudSync.effectiveOneDriveClientId;
+
+  Future<ChatAlbumPage> loadChatAlbumPage(
+    String personaId,
+    ChatAlbumCursor? after,
+  ) => _store.getChatAlbumPage(personaId, after: after);
+
+  Future<int?> measureChatAlbumStorage(
+    String personaId,
+    Future<File?> Function(String) resolve, {
+    required bool Function() stillOpen,
+  }) => ChatAlbumStorage.measure(
+    load: (after) => loadChatAlbumPage(personaId, after),
+    readRevision: () => _store.historyRevisionFor(personaId),
+    resolve: resolve,
+    stillOpen: () => !_disposed && stillOpen(),
+  );
 
   Future<LocalStorageReport> inspectLocalStorage() async {
     final inventory = await _store.inspectStorageDatabase();
