@@ -42,6 +42,7 @@ class _FakeImAdapter implements ImChannelAdapter {
 
   final List<({ImReplyTarget target, String text, int sequence})> sent = [];
   final List<bool> typingEvents = [];
+  final replyFinished = Completer<void>();
   bool connectCalled = false;
   bool disposed = false;
 
@@ -89,6 +90,7 @@ class _FakeImAdapter implements ImChannelAdapter {
   @override
   Future<void> sendTyping(ImReplyTarget target, {required bool isTyping}) async {
     typingEvents.add(isTyping);
+    if (!isTyping && !replyFinished.isCompleted) replyFinished.complete();
   }
 
   @override
@@ -1021,8 +1023,8 @@ void main() {
           ),
         );
 
-        // Let the async serial queue finish processing.
-        await Future<void>.delayed(const Duration(milliseconds: 120));
+        // The final typing-off signal follows the async save and turn update.
+        await fakeAdapter.replyFinished.future.timeout(const Duration(seconds: 5));
 
         // QQ Official passive cap = 4 bubbles, tail merged with newline.
         expect(fakeAdapter.sent.length, 4);
