@@ -24,12 +24,12 @@ void main() {
     expect(normalizeImSoftLineBreaks('a\n\u3000\nb\nc'), 'a\n\u3000\nb c');
   });
 
-  test('preserves two-space, backslash and HTML hard breaks exactly', () {
+  test('folds backslash breaks but preserves two-space and HTML breaks', () {
     const raw =
         'one  \r\ntwo\\\nthree<BR class="note>here" />\nfour\n'
         'five\t  \r\nsix\nseven<br>\r\neight\nnine';
     const expected =
-        'one  \r\ntwo\\\nthree<BR class="note>here" />\nfour five\t  \r\n'
+        'one  \r\ntwo three<BR class="note>here" />\nfour five\t  \r\n'
         'six seven<br>\r\neight nine';
     expect(normalizeImSoftLineBreaks(raw), expected);
     expect(

@@ -423,7 +423,7 @@ void main() {
         personaId: 'persona-2',
         bindings: [qqBinding],
         segments: storedBubbles,
-        singleMessageText: AssistantReplyText.joinParts(proactiveParts),
+        singleMessageText: AssistantReplyText.joinParts(proactiveParts, preserveParagraphs: true),
       );
       expect(formatted.deliveredCount, 1);
       expect(storedBubbles, ['first line', 'second line']);

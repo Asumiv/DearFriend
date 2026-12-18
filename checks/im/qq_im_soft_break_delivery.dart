@@ -119,23 +119,23 @@ void main() {
     }
   });
 
-  test('OneBot QQ folds prose without collapsing deliberate single and overflow bubble boundaries', () {
+  test('OneBot QQ uses spaces inside single and overflow bubbles', () {
     const raw = 'A\nB ||| C ||| D ||| E\nF ||| G ||| H\nI';
     final single = _planned(raw, _binding(ImChannelType.oneBotV11)).single;
-    expect(single.text, 'A B\nC\nD\nE F\nG\nH I');
+    expect(single.text, 'A B C D E F G H I');
 
     final split = _planned(
       raw,
       _binding(ImChannelType.oneBotV11, mode: ImPacingMode.followPersona),
     );
     expect(split.map((item) => item.sequence), [1, 2, 3, 4]);
-    expect(split.map((item) => item.text), ['A B', 'C', 'D', 'E F\nG\nH I']);
+    expect(split.map((item) => item.text), ['A B', 'C', 'D', 'E F G H I']);
   });
 
   test('WeChat-generated replies use the same prose normalization and pacing boundaries', () {
     const raw = 'First\nSecond ||| Third\nFourth';
     final single = _planned(raw, _binding(ImChannelType.wechatClawBot)).single;
-    expect(single.text, 'First Second\nThird Fourth');
+    expect(single.text, 'First Second Third Fourth');
     final split = _planned(
       raw,
       _binding(ImChannelType.wechatClawBot, mode: ImPacingMode.followPersona),

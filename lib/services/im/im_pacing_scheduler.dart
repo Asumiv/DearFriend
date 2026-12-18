@@ -63,7 +63,7 @@ class ImPacingScheduler {
       final firstDelayMs = min(900, max(350, minIntervalMs ~/ 2));
       return [
         ImScheduledSegment(
-          text: AssistantReplyText.joinParts(parts),
+          text: AssistantReplyText.joinParts(parts, preserveParagraphs: true),
           delay: Duration(milliseconds: firstDelayMs),
           sequence: 1,
         ),

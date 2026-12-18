@@ -292,7 +292,7 @@ extension _ProactiveActions on AppState {
           personaId: personaId,
           bindings: _imChannels,
           segments: segments,
-          singleMessageText: AssistantReplyText.joinParts(parts),
+          singleMessageText: AssistantReplyText.joinParts(parts, preserveParagraphs: true),
           maySend: () async => !_disposed && (await _store.getPersona(personaId))?.roster.quiet == false,
         );
       }
