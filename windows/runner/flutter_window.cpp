@@ -19,6 +19,7 @@ using std::min;
 #include <gdiplus.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "preview_archive.h"
 #include "resource.h"
 
 namespace {
@@ -516,6 +517,28 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::SetupWindowChannel() {
+  preview_archive_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "dearfriend/preview_recovery",
+          &flutter::StandardMethodCodec::GetInstance());
+  preview_archive_channel_->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() != "archive") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* path = call.arguments()
+            ? std::get_if<std::string>(call.arguments()) : nullptr;
+        if (!path || path->empty()) {
+          result->Error("invalid_argument");
+          return;
+        }
+        const char* error = preview_archive::Archive(Utf8ToWide(*path));
+        if (error) result->Error(error);
+        else result->Success();
+      });
+
   window_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), "dear_friend/window",
@@ -813,6 +836,7 @@ void FlutterWindow::OnDestroy() {
   }
   tray_icon_ = nullptr;
   owns_tray_icon_ = false;
+  preview_archive_channel_ = nullptr;
   window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

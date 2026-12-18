@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' as native_sqlite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../services/chat_media_profile.dart';
@@ -10,10 +11,16 @@ class UnsafeLegacyProfileException implements Exception {
   const UnsafeLegacyProfileException(
     this.path, {
     this.recoveryConflict = false,
+    this.protectedProfileExists = false,
+    this.archivePending = false,
   });
 
   final String path;
   final bool recoveryConflict;
+  final bool protectedProfileExists;
+  final bool archivePending;
+
+  bool get canArchive => !recoveryConflict && !protectedProfileExists;
 
   String get recoveryPath => _previewRecoveryPath(path);
 
@@ -29,6 +36,7 @@ const _previewRecoveryDirectory = 'dear_friend_preview_recovery';
 
 String _previewRecoveryPath(String legacyPath) =>
     p.join(p.dirname(legacyPath), _previewRecoveryDirectory, _legacyDatabase);
+const _archiveIntent = '.df-archive-v1';
 const _copySchema = 'df_profile_copy';
 const _latestLegacySchema = 17;
 final _resolving = <String, Future<String>>{};
@@ -79,13 +87,26 @@ Future<String> _prepareProfile(
     }
     final ready = await File(target).exists();
     final legacyExists = await File(legacyPath).exists();
+    final recoveryPath = _previewRecoveryPath(legacyPath);
+    await _requireRecoveryDirectory(recoveryPath);
+    final marker = p.join(p.dirname(recoveryPath), _archiveIntent);
+    await _requirePlainFile(marker);
+    if (await File(marker).exists()) {
+      // A native file-group transaction was interrupted. Never import half
+      // the group or create an empty profile while a resume is pending.
+      throw UnsafeLegacyProfileException(
+        legacyPath,
+        archivePending: true,
+        protectedProfileExists: ready,
+      );
+    }
 
     // A completed isolated profile is never replaced/re-imported. Check the
     // old path for known active preview data even when our profile exists.
     if (ready) {
       if (!legacyExists) return target;
       if (await FileSystemEntity.identical(legacyPath, target)) {
-        throw UnsafeLegacyProfileException(legacyPath);
+        throw UnsafeLegacyProfileException(legacyPath, protectedProfileExists: true);
       }
       final legacy = await openDatabase(
         legacyPath,
@@ -95,27 +116,13 @@ Future<String> _prepareProfile(
       try {
         await _rejectUnsafeLegacy(legacy, legacyPath);
         return target;
+      } on UnsafeLegacyProfileException {
+        throw UnsafeLegacyProfileException(legacyPath, protectedProfileExists: true);
       } finally {
         await legacy.close();
       }
     }
 
-    final recoveryPath = _previewRecoveryPath(legacyPath);
-    final recoveryDirectoryType = await FileSystemEntity.type(
-      p.dirname(recoveryPath),
-      followLinks: false,
-    );
-    if (recoveryDirectoryType != FileSystemEntityType.notFound &&
-        (recoveryDirectoryType != FileSystemEntityType.directory ||
-            !p.equals(
-              await Directory(p.dirname(recoveryPath)).resolveSymbolicLinks(),
-              p.dirname(recoveryPath),
-            ))) {
-      throw FileSystemException(
-        'The preview recovery folder cannot be a link',
-        recoveryPath,
-      );
-    }
     await _requireDatabaseFiles(recoveryPath);
     final recovering = await File(recoveryPath).exists();
     if (legacyExists && recovering) {
@@ -142,17 +149,21 @@ Future<String> _prepareProfile(
       if (legacyExists || recovering) {
         final sourcePath = recovering ? recoveryPath : legacyPath;
         // No application or schema writes go to the legacy file.
-        final source = await openDatabase(sourcePath, singleInstance: false);
-        try {
-          await _copyLegacyProfile(
-            source,
-            sourcePath: sourcePath,
-            stage: stage,
-            recoveringPreview: recovering,
-            legacyMediaRoot: legacyMediaRoot,
-          );
-        } finally {
-          await source.close();
+        if (recovering && Platform.isWindows) {
+          await _snapshotWindowsArchive(sourcePath, stage, legacyMediaRoot);
+        } else {
+          final source = await openDatabase(sourcePath, singleInstance: false);
+          try {
+            await _copyLegacyProfile(
+              source,
+              sourcePath: sourcePath,
+              stage: stage,
+              recoveringPreview: recovering,
+              legacyMediaRoot: legacyMediaRoot,
+            );
+          } finally {
+            await source.close();
+          }
         }
       }
       // Apply current migration callbacks before publication. No other
@@ -174,6 +185,97 @@ Future<String> _prepareProfile(
     return target;
   } finally {
     await lock.close();
+  }
+}
+
+/// Called only after explicit consent. A fresh independent inspection under
+/// the same lock as startup prevents a stale error from selecting a database.
+/// The platform backend must enforce exclusive, recoverable, no-replace moves.
+Future<void> archiveUnsafePreviewProfile(
+  String directory,
+  UnsafeLegacyProfileException observed, {
+  required Future<void> Function(String canonicalDirectory) archiveFiles,
+}) async {
+  final root = await Directory(directory).resolveSymbolicLinks();
+  final source = p.join(root, _legacyDatabase);
+  final target = p.join(root, _isolatedDatabase);
+  final recovery = _previewRecoveryPath(source);
+  final marker = p.join(p.dirname(recovery), _archiveIntent);
+  if (!observed.canArchive || !p.equals(source, observed.path)) {
+    throw StateError('The profile is not eligible for automatic recovery');
+  }
+  final lockPath = '$target.lock';
+  await _requirePlainFile(lockPath);
+  final lock = await File(lockPath).open(mode: FileMode.append);
+  try {
+    await lock.lock(FileLock.exclusive);
+    await _requirePlainFile(lockPath);
+    await _requireRecoveryDirectory(recovery);
+    await _requirePlainFile(marker);
+    for (final path in [source, target, recovery]) {
+      await _requireDatabaseFiles(path);
+    }
+    if (await File(target).exists() || await _hasSidecar(target) ||
+        await File('$target-journal').exists()) {
+      throw UnsafeLegacyProfileException(source, protectedProfileExists: true);
+    }
+    if (!await File(marker).exists()) {
+      if (await File(recovery).exists() || await _hasSidecar(recovery) ||
+          await File('$recovery-journal').exists()) {
+        throw UnsafeLegacyProfileException(source, recoveryConflict: true);
+      }
+      if (!await File(source).exists() || await File('$source-journal').exists()) {
+        throw StateError('The original database group changed or needs recovery');
+      }
+      final db = await openDatabase(source, readOnly: true, singleInstance: false);
+      var scoped = false;
+      try {
+        final version = await db.getVersion();
+        if (version != 16 && version != _latestLegacySchema) {
+          throw StateError('This database is not a recognized preview version');
+        }
+        final check = await db.rawQuery('PRAGMA quick_check');
+        if (check.length != 1 || check.single.values.single != 'ok') {
+          throw StateError('The original database failed validation');
+        }
+        try {
+          await _rejectUnsafeLegacy(db, source);
+        } on UnsafeLegacyProfileException {
+          scoped = true;
+        }
+      } finally {
+        await db.close();
+      }
+      if (!scoped) throw StateError('The original database no longer needs archiving');
+    }
+    // An existing intent is untrusted: only the OS backend can verify file
+    // identities and safely resume. Never open a partly moved group in SQLite.
+    await archiveFiles(root);
+    if (await File(marker).exists() || !await File(recovery).exists() ||
+        await File(source).exists() || await _hasSidecar(source) ||
+        await File('$source-journal').exists()) {
+      throw StateError('Preview database archiving did not complete');
+    }
+  } finally {
+    await lock.close();
+  }
+}
+
+Future<void> _requireRecoveryDirectory(String recoveryPath) async {
+  final recoveryDirectoryType = await FileSystemEntity.type(
+    p.dirname(recoveryPath),
+    followLinks: false,
+  );
+  if (recoveryDirectoryType != FileSystemEntityType.notFound &&
+      (recoveryDirectoryType != FileSystemEntityType.directory ||
+          !p.equals(
+            await Directory(p.dirname(recoveryPath)).resolveSymbolicLinks(),
+            p.dirname(recoveryPath),
+          ))) {
+    throw FileSystemException(
+      'The preview recovery folder cannot be a link',
+      recoveryPath,
+    );
   }
 }
 
@@ -211,6 +313,51 @@ Future<void> _rejectUnsafeLegacy(DatabaseExecutor db, String path) async {
     )).isNotEmpty) {
       throw UnsafeLegacyProfileException(path);
     }
+  }
+}
+
+/// A writable connection to the only recovery archive could checkpoint its
+/// WAL and unlink sidecars when closed. SQLite backup reads a consistent
+/// committed snapshot, preserving even implicit rowids, without writing the
+/// source main/WAL files. Only the unpublished staging file is writable.
+Future<void> _snapshotWindowsArchive(
+  String sourcePath,
+  String stage,
+  Directory? legacyMediaRoot,
+) async {
+  final original = native_sqlite.sqlite3.open(sourcePath, mode: native_sqlite.OpenMode.readOnly);
+  try {
+    final copy = native_sqlite.sqlite3.open(stage);
+    try {
+      await original.backup(copy, nPage: 256).drain<void>();
+    } finally {
+      copy.close();
+    }
+  } finally {
+    original.close();
+  }
+  final snapshot = await openDatabase(stage, singleInstance: false);
+  try {
+    await snapshot.rawQuery('PRAGMA journal_mode = DELETE');
+    final integrity = await snapshot.rawQuery('PRAGMA quick_check');
+    if (integrity.length != 1 || integrity.single.values.single != 'ok' ||
+        (await snapshot.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
+      throw FileSystemException('Preview snapshot failed validation', stage);
+    }
+    final version = await snapshot.getVersion();
+    final tables = await snapshot.rawQuery(
+      "SELECT sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL",
+    );
+    if (version < 0 || version > _latestLegacySchema ||
+        (version == 0 && tables.isNotEmpty) ||
+        tables.any((r) => _unsupportedTable.hasMatch(r['sql'] as String))) {
+      throw FileSystemException('Unrecognized preview database schema', stage);
+    }
+    if (legacyMediaRoot != null) {
+      await copyLegacyChatMedia(snapshot: snapshot, legacySupportRoot: legacyMediaRoot, schema:'main');
+    }
+  } finally {
+    await snapshot.close();
   }
 }
 
