@@ -1,5 +1,27 @@
 # 更新日志 / Changelog
 
+## 2.1.0
+
+### 中文更新日志
+
+- **长聊天更好翻阅。** 进入对话先显示最近 80 条，上滑每次再读 50 条。搜索命中可直接跳到附近；返回搜索前的位置，或切换朋友后继续阅读，不用从头找。新增日期分隔、时间显示设置、长消息折叠和代码块单独复制。
+- **每位朋友都有聊天相册。** 按月浏览历史图片，查看时可跳回原消息或保存原图。桌面支持批量导出，Windows 和 macOS 还可复制图片到剪贴板。
+- **在设置里看本地空间。** 查看各分类和单个朋友的空间用量，可清理应用的临时缓存或导出备份。未引用图片只提供检查，不会自动删除。
+- **上下文与模型路由更准确。** 聊天请求按压缩水位读取有效历史，不再反复读取整段对话；用量估算跟随实际接口和模型，并将独立图片识别的估算与主请求分开。默认聊天接口也会跟随所选接口卡片。
+- **同步与消息修复。** 修复部分 OneDrive 同步在创建目录时报 HTTP 400 的问题。新生成的普通文字回复会用空格连接软换行，保留段落、列表、代码和原有的分气泡；修复 QQ 私聊主动问候的分气泡。
+
+升级前建议先导出本地备份。首次启动会自动升级本地数据库。草稿和待跟进事项仍只保存在当前设备，不随备份或云同步迁移。
+
+### English Release Notes
+
+- **Read long conversations more easily.** Open the latest 80 messages and load 50 more at a time as you scroll up. Search opens near the matching message; return to your previous reading position after search or when switching friends. Chats now have date separators, timestamp settings, collapsible long messages, and a separate copy button for code blocks.
+- **A chat album for each friend.** Browse images by month, jump back to the source message, and save originals. Batch export is available on desktop, and image copying is supported on Windows and macOS.
+- **See what's using local storage.** Check usage by category and by friend, clear temporary app cache, or export a backup. The album can flag unreferenced images for inspection; it doesn't delete them automatically.
+- **More accurate context and model routing.** Requests read relevant history after compression instead of repeatedly loading the full conversation. Usage estimates follow the actual endpoint and model, with separate estimates for independent image recognition. The default chat endpoint follows the selected provider card.
+- **Sync and messaging fixes.** Fixed an HTTP 400 error when creating some OneDrive sync folders. New plain-text replies replace soft line breaks with spaces while preserving paragraphs, lists, code, and separate bubbles. Proactive QQ direct messages now keep their bubble breaks.
+
+We recommend exporting a local backup before upgrading. The local database upgrades automatically on first launch. Drafts and pending follow-ups still stay on this device and are excluded from backups and cloud sync.
+
 ## 2.0.0
 
 ### 中文更新日志
