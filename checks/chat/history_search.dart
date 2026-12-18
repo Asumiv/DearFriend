@@ -158,6 +158,9 @@ void main() {
     await tester.tap(find.text(l.navMemory));
     await tester.pump();
     await tester.pump(CladeMotion.page);
+    // Drain the directory read before disposing the page and its test database.
+    await tester.runAsync(() => state.qqMemberDirectory(state.activePersonaId!));
+    await tester.pump();
     expect(find.text(l.chunksCountTag(0)), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

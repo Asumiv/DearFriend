@@ -15,6 +15,8 @@ import '../widgets/clade_detail_page.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/persona_avatar.dart';
 
+part 'memory_member_picker.dart';
+
 /// Standalone route wrapper around [MemoryView].
 class MemoryScreen extends StatelessWidget {
   const MemoryScreen({super.key});
@@ -85,7 +87,7 @@ class MemoryView extends StatefulWidget {
       context: context,
       title: existing == null ? l10n.addMemoryTitle : l10n.editMemoryTitle,
       subtitle: member == null ? l10n.memoryModalSub(persona.name)
-          : l10n.qqMemberLabel(member.groupId, member.senderId),
+          : _memberTitle(state, l10n, member),
       maxWidth: 480,
       bodyBuilder: (ctx) => _MemoryEditorModalBody(
         initialContent: currentContent,
@@ -154,6 +156,7 @@ class _MemoryViewState extends State<MemoryView> {
   final _scrollController = ScrollController();
   String _selectedCategory = _allKey;
   QqGroupMember? _selectedMember;
+  _Group? _selectedGroup;
 
   @override
   void dispose() {
@@ -224,7 +227,7 @@ class _MemoryViewState extends State<MemoryView> {
       context: context,
       title: l10n.memoryReviewConflict,
       subtitle: proposed.qqMember == null ? l10n.memoryConflictHint
-          : l10n.qqMemberLabel(proposed.qqMember!.groupId, proposed.qqMember!.senderId),
+          : _memberTitle(state, l10n, proposed.qqMember!),
       maxWidth: 500,
       bodyBuilder: (ctx) => ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 280),
@@ -304,7 +307,7 @@ class _MemoryViewState extends State<MemoryView> {
         if (memory.qqLegacyUnsafe)
           Text(l10n.legacyQqExcluded, style: TextStyle(fontSize: 12, color: warm.muted)),
         if (memory.qqMember case final member?)
-          Text(l10n.qqMemberLabel(member.groupId, member.senderId),
+          Text(_memberTitle(state, l10n, member),
               style: TextStyle(fontSize: 12, color: warm.muted)),
         Text(memory.content, style: TextStyle(
           color: active ? warm.bodyStrong : warm.mutedSoft,
@@ -335,7 +338,8 @@ class _MemoryViewState extends State<MemoryView> {
         Wrap(
           spacing: 6, runSpacing: 3,
           children: [
-            TextButton(onPressed: () => _showMemorySource(memory), child: Text(l10n.memoryViewOriginal)),
+            if (memory.source != null)
+              TextButton(onPressed: () => _showMemorySource(memory), child: Text(l10n.memoryViewOriginal)),
             CladeCircleButton(
               icon: Icons.edit_outlined, tooltip: l10n.edit, size: 28, iconSize: 14,
               onTap: () => MemoryView.openEditor(context, existing: memory),
@@ -475,63 +479,91 @@ class _MemoryViewState extends State<MemoryView> {
     }
   }
 
-  Widget _memberFilter(BuildContext context, List<QqGroupMember> members, QqGroupMember? selected) {
-    final warm = context.warm;
-    final l10n = context.l10n;
-    String label(QqGroupMember? member) => member == null ? l10n.memoryAllChats
-        : l10n.qqMemberShortLabel(member.groupId, member.senderId);
-    String tooltip(QqGroupMember? member) => member == null ? l10n.memoryAllChats
-        : l10n.qqMemberLabel(member.groupId, member.senderId);
-    final radius = BorderRadius.circular(CladeRadius.control);
+  List<QqMemberStats> _directory = const [];
+  (String?, int)? _directoryKey;
+  bool _directoryFailed = false;
 
-    return Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: Material(
-        color: warm.inputBg,
-        shape: RoundedRectangleBorder(borderRadius: radius, side: BorderSide(color: warm.hairline)),
-        child: PopupMenuButton<({QqGroupMember? member})>(
-          key: const ValueKey('memory-member-filter'),
-          tooltip: tooltip(selected),
-          borderRadius: radius,
-          position: PopupMenuPosition.under,
-          offset: const Offset(0, 4),
-          onSelected: (choice) => setState(() {
-            _selectedMember = choice.member;
-            _selectedCategory = _allKey;
-          }),
-          itemBuilder: (_) => [
-            for (final member in <QqGroupMember?>[null, ...members])
-              PopupMenuItem(
-                value: (member: member),
-                height: 42,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Row(children: [
-                  Expanded(child: Tooltip(
-                    message: tooltip(member),
-                    child: Text(label(member), maxLines: 2, overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: member == selected ? warm.primary : warm.ink, fontSize: 13)),
-                  )),
-                  const SizedBox(width: 10),
-                  if (member == selected) Icon(Icons.check_rounded, size: 16, color: warm.primary)
-                  else const SizedBox(width: 16),
-                ]),
-              ),
-          ],
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(selected == null ? Icons.forum_outlined : Icons.person_outline_rounded,
-                  size: 16, color: selected == null ? warm.muted : warm.primary),
-              const SizedBox(width: 7),
-              Flexible(child: Text(label(selected), maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13, color: warm.ink, fontWeight: FontWeight.w500))),
-              const SizedBox(width: 6),
-              Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: warm.muted),
-            ]),
-          ),
-        ),
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = Provider.of<AppState>(context);
+    final key = (state.activePersonaId, state.qqDirectoryRevision);
+    if (_directoryKey == key) return;
+    if (_directoryKey?.$1 != key.$1) {
+      _selectedMember = null;
+      _selectedGroup = null;
+      _directory = const [];
+    }
+    _directoryKey = key;
+    _directoryFailed = false;
+    if (key.$1 != null) _loadDirectory(state);
+  }
+
+  Future<void> _loadDirectory(AppState state) async {
+    final key = _directoryKey!;
+    try {
+      final rows = await state.qqMemberDirectory(key.$1!);
+      if (!mounted || _directoryKey != key) return;
+      setState(() {
+        _directory = rows;
+        _directoryFailed = false;
+        if (!rows.any((s) => _groupOf(s.member) == _selectedGroup)) _selectedGroup = null;
+        if (_selectedMember != null && !rows.any((s) => s.member == _selectedMember)) {
+          _selectedMember = null;
+          _selectedCategory = _allKey;
+        }
+      });
+    } catch (_) {
+      if (mounted && _directoryKey == key) setState(() => _directoryFailed = true);
+    }
+  }
+
+  Future<void> _pickMember(AppState state) async {
+    final owner = state.activePersonaId;
+    final choice = await showCladeModal<({QqGroupMember? member, _Group? group})>(
+      context: context, title: context.l10n.qqDirectory,
+      bodyBuilder: (_) => _MemberPicker(
+        rows: _directory, selected: _selectedMember, state: state,
+        initialGroup: _selectedGroup,
       ),
     );
+    if (!mounted || choice == null || state.activePersonaId != owner) return;
+    if (choice.member != null && !_directory.any((s) => s.member == choice.member)) return;
+    setState(() {
+      _selectedMember = choice.member;
+      _selectedGroup = choice.group;
+      _selectedCategory = _allKey;
+    });
+  }
+
+  Future<void> _clearMember(AppState state, QqGroupMember member) async {
+    final owner = state.activePersonaId!;
+    final ids = state.memories.where((m) => m.personaId == owner && m.qqMember == member)
+        .map((m) => m.id).toSet();
+    if (ids.isEmpty) return;
+    final l10n = context.l10n;
+    final confirmed = await showCladeModal<bool>(
+      context: context, title: l10n.qqClear,
+      bodyBuilder: (ctx) => Text(
+        '${_memberTitle(state, l10n, member, full: true)}\n\n${l10n.qqConfirmClear(ids.length)}',
+        style: TextStyle(color: ctx.warm.body, height: 1.5),
+      ),
+      actionsBuilder: (ctx) => [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(l10n.cancel)),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: ctx.warm.danger),
+          onPressed: () => Navigator.pop(ctx, true), child: Text(l10n.delete),
+        ),
+      ],
+    );
+    if (!mounted || confirmed != true || state.activePersonaId != owner) return;
+    var cleared = false;
+    try {
+      cleared = await state.clearQqMemberMemories(owner, member, ids);
+    } catch (_) {
+      // Keep database diagnostics out of the toast.
+    }
+    if (mounted) showCladeToast(context, cleared ? l10n.qqCleared : l10n.qqClearFailed);
   }
 
   @override
@@ -542,11 +574,8 @@ class _MemoryViewState extends State<MemoryView> {
     final persona = state.activePersona;
     final now = DateTime.now();
     final memories = state.memories;
-    final members = <QqGroupMember>{
-      for (final m in state.messages.reversed) ?m.qqMember,
-      for (final m in memories) ?m.qqMember,
-    }.toList();
-    final selected = members.contains(_selectedMember) ? _selectedMember : null;
+    final members = _directory;
+    final selected = _selectedMember;
     final visible = memories.where((m) => selected == null || m.qqMember == selected);
     final pending = visible.where(
       (m) => m.isPendingConflict && !m.isArchivedAt(now) && !m.qqLegacyUnsafe,
@@ -604,11 +633,9 @@ class _MemoryViewState extends State<MemoryView> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                 // Editorial header bar
-                Wrap(
+                Column(
                   spacing: 12,
-                  runSpacing: 12,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -618,14 +645,14 @@ class _MemoryViewState extends State<MemoryView> {
                           children: [
                             PersonaAvatar(persona: persona, size: 32),
                             const SizedBox(width: 10),
-                            Text(
+                            Flexible(child: Text(
                               l10n.memoryScreenTitle(persona.name),
                               style: CladeFonts.serif(
                                 context,
                                 size: 28,
                                 letterSpacing: -0.3,
                               ),
-                            ),
+                            )),
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -665,8 +692,14 @@ class _MemoryViewState extends State<MemoryView> {
                         FilledButton.icon(
                           onPressed: () => MemoryView.openEditor(context, qqMember: selected),
                           icon: const Icon(Icons.add_rounded, size: 17),
-                          label: Text(members.isNotEmpty && selected == null
-                              ? '${l10n.addManually} · ${l10n.memoryPrivate}' : l10n.addManually),
+                          label: members.isEmpty ? Text(l10n.addManually) : IndexedStack(
+                            alignment: Alignment.center,
+                            index: selected == null ? 0 : 1,
+                            children: [
+                              Text('${l10n.addManually} · ${l10n.memoryPrivate}'),
+                              Text(l10n.addManually),
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -690,6 +723,7 @@ class _MemoryViewState extends State<MemoryView> {
                                 setState(() {
                                   _selectedCategory = _allKey;
                                   _selectedMember = null;
+                                  _selectedGroup = null;
                                 });
                                 state.selectPersona(p.id);
                               },
@@ -753,8 +787,29 @@ class _MemoryViewState extends State<MemoryView> {
 
                 const SizedBox(height: 22),
 
+                if (_directoryFailed)
+                  TextButton(onPressed: () => _loadDirectory(state), child: Text(l10n.qqReload)),
                 if (members.isNotEmpty) ...[
-                  _memberFilter(context, members, selected),
+                  Row(children: [
+                    Flexible(child: InkWell(
+                      key: const ValueKey('memory-member-filter'),
+                      borderRadius: BorderRadius.circular(CladeRadius.control),
+                      onTap: () => _pickMember(state),
+                      child: _MemoryFilterLabel(
+                        selected == null ? Icons.forum_outlined : Icons.person_outline_rounded,
+                        selected == null ? l10n.memoryAllChats : _memberTitle(state, l10n, selected),
+                        active: selected != null,
+                      ),
+                    )),
+                    if (selected != null && visible.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      CladeCircleButton(
+                        icon: Icons.delete_outline_rounded, tooltip: l10n.qqClear,
+                        danger: true, size: 30, iconSize: 15,
+                        onTap: state.isExtractingMemory ? null : () => _clearMember(state, selected),
+                      ),
+                    ],
+                  ]),
                   const SizedBox(height: 18),
                 ],
                 if (selected == null) ...[
@@ -836,7 +891,7 @@ class _MemoryViewState extends State<MemoryView> {
                       CladeSetRow(
                         title: memory.content,
                         subtitle: memory.qqMember == null ? null
-                            : l10n.qqMemberLabel(memory.qqMember!.groupId, memory.qqMember!.senderId),
+                            : _memberTitle(state, l10n, memory.qqMember!),
                         titleMaxLines: 2,
                         trailing: TextButton(
                           onPressed: () => _reviewConflict(memory),

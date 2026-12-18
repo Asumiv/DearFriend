@@ -2,6 +2,7 @@ import 'package:dear_friend/app/app_l10n.dart';
 import 'package:dear_friend/app/app_state.dart';
 import 'package:dear_friend/app/theme.dart';
 import 'package:dear_friend/data/db/database_helper.dart';
+import 'package:dear_friend/data/models/chat_message.dart';
 import 'package:dear_friend/data/models/memory_item.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
 import 'package:dear_friend/data/repositories/secret_store.dart';
@@ -26,6 +27,11 @@ void main() {
       final store = LocalStore(db, secretStore: InMemorySecretStore());
       state = AppState(store: store, chatService: OpenAiChatService());
       await state.initialize();
+      await store.insertMessage(ChatMessage(
+        id: 'other-group', personaId: state.activePersonaId!, role: MessageRole.user,
+        qqMember: (channelType: 'onebot_v11', channelId: 'bot', groupId: '999', senderId: '456'),
+        content: 'hello', createdAt: DateTime.now(),
+      ));
       await state.saveMemory(MemoryItem(id: 'private', personaId: state.activePersonaId!,
           content: 'private note', createdAt: DateTime.now()));
       await state.saveMemory(MemoryItem(id: 'archived', personaId: state.activePersonaId!,
@@ -46,23 +52,58 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
     }
+    // Wait for the member directory's SQLite read before opening the picker.
+    await tester.runAsync(() => state.qqMemberDirectory(state.activePersonaId!));
     await advance();
     expect(find.text('private note'), findsOneWidget);
+    expect(find.text(AppL10n.zhHans.memoryViewOriginal), findsNothing);
     final filter = find.byKey(const ValueKey('memory-member-filter'));
+    final filterY = tester.getTopLeft(filter).dy;
     expect(tester.getSize(filter).width, lessThan(400));
     await tester.tap(find.text(AppL10n.zhHans.memoryAllChats));
     await advance();
     expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    expect(find.textContaining(AppL10n.zhHans.qqStats(0, 1)), findsOneWidget);
+    tester.view.physicalSize = const Size(360, 780);
+    await advance();
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(1100, 1400);
+    await advance();
+    final otherMember = find.text(AppL10n.zhHans.qqMemberLabel('999', '456'));
+    expect(otherMember, findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('qq-group-filter')));
+    await advance();
+    await tester.tap(find.textContaining('123 · OneBot').last);
+    await advance();
+    expect(otherMember, findsNothing);
+    final search = find.byKey(const ValueKey('qq-member-search'));
+    final searchOrigin = tester.getTopLeft(search);
+    expect(find.textContaining(' · bot'), findsNothing);
+    await tester.enterText(search, '789');
+    await advance();
+    expect(find.text(AppL10n.zhHans.qqNoMatches), findsOneWidget);
+    expect(tester.getTopLeft(search), searchOrigin);
+    await tester.enterText(search, '456');
+    await advance();
     await tester.tap(find.text(AppL10n.zhHans.qqMemberLabel('123', '456')).last);
     await advance();
     expect(find.text('private note'), findsNothing);
+    expect(tester.getTopLeft(filter).dy, filterY);
     await tester.tap(find.text(AppL10n.zhHans.addFirstMemory));
     await advance();
     expect(find.text(AppL10n.zhHans.qqMemberLabel('123', '456')), findsNWidgets(2));
     await tester.tap(find.text(AppL10n.zhHans.cancel));
     await advance();
+    await tester.tap(find.byTooltip(AppL10n.zhHans.qqClear));
+    await advance();
+    expect(find.textContaining(AppL10n.zhHans.qqConfirmClear(1)), findsOneWidget);
+    await tester.tap(find.text(AppL10n.zhHans.cancel));
+    await advance();
+    expect(state.memories.any((m) => m.id == 'archived'), isTrue);
     await tester.tap(find.text(AppL10n.zhHans.qqMemberLabel('123', '456')));
     await advance();
+    expect(otherMember, findsNothing);
+    expect(find.textContaining('123 · OneBot'), findsOneWidget);
     await tester.tap(find.text(AppL10n.zhHans.memoryAllChats).last);
     await advance();
     expect(find.text('private note'), findsOneWidget);

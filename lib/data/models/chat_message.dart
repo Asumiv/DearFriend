@@ -3,6 +3,13 @@ import 'dart:convert';
 /// Opaque QQ IDs are local routing metadata. Never splice them into model text.
 typedef QqGroupMember = ({String channelType, String channelId, String groupId, String senderId});
 
+typedef QqMemberStats = ({
+  QqGroupMember member,
+  int messages,
+  int memories,
+  DateTime? lastInteraction,
+});
+
 extension QqMemberKey on QqGroupMember {
   String get key => jsonEncode([channelType, channelId, groupId, senderId]);
 

@@ -711,6 +711,27 @@ class AppState extends ChangeNotifier {
 
   Future<void> deleteMemory(String id) => _MemoryActions(this)._deleteMemoryImpl(id);
 
+  int get qqDirectoryRevision => _store.directoryRevision;
+  Future<List<QqMemberStats>> qqMemberDirectory(String personaId) =>
+      _store.qqMemberDirectory(personaId);
+
+  Future<bool> clearQqMemberMemories(
+    String personaId, QqGroupMember member, Set<String> expectedIds,
+  ) async {
+    final work = (personaId, member);
+    if (_disposed || activePersonaId != personaId || !_memoryWork.extracting.add(work)) {
+      return false;
+    }
+    try {
+      final cleared = await _store.clearQqMemberMemories(personaId, member, expectedIds);
+      await _MemoryActions(this)._refreshMemories(personaId);
+      return cleared;
+    } finally {
+      _memoryWork.extracting.remove(work);
+      _safeNotifyListeners();
+    }
+  }
+
   Future<void> updateConversationSummary(String summary) =>
       _MemoryActions(this)._updateConversationSummaryImpl(summary);
 

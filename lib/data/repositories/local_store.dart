@@ -67,7 +67,11 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
 
   SecretStore get secretStore => _secretStore;
 
+  int _directoryRevision = 0;
+  int get directoryRevision => _directoryRevision;
+
   void _notifyMutated() {
+    _directoryRevision++;
     onDataMutated?.call();
   }
 
@@ -618,6 +622,27 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       orderBy: 'created_at ASC, rowid ASC',
     );
     return rows.map(ChatMessage.fromDbMap).toList();
+  }
+
+  // Aggregate each table separately so messages and memories never multiply.
+  Future<List<QqMemberStats>> qqMemberDirectory(String personaId) async {
+    final rows = await (await _db).rawQuery('''
+      SELECT qq_member, SUM(msg) AS msgs, SUM(mem) AS mems, MAX(last_at) AS latest
+      FROM (
+        SELECT qq_member, COUNT(*) AS msg, 0 AS mem, MAX(created_at) AS last_at
+        FROM messages WHERE persona_id=? AND qq_member IS NOT NULL GROUP BY qq_member
+        UNION ALL
+        SELECT qq_member, 0, COUNT(*), NULL
+        FROM memories WHERE persona_id=? AND qq_member IS NOT NULL GROUP BY qq_member
+      ) GROUP BY qq_member ORDER BY latest DESC, qq_member
+    ''', [personaId, personaId]);
+    return rows.map((r) => (
+      member: QqMemberKey.decode(r['qq_member'])!,
+      messages: r['msgs'] as int,
+      memories: r['mems'] as int,
+      lastInteraction: r['latest'] == null ? null
+          : DateTime.fromMillisecondsSinceEpoch(r['latest'] as int),
+    )).toList(growable: false);
   }
 
   Future<Set<QqGroupMember>> recentQqMembers(String personaId, int limit) async {
@@ -1245,6 +1270,31 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
     if (count > 0) _notifyMutated();
   }
 
+  Future<bool> clearQqMemberMemories(
+    String personaId, QqGroupMember member, Set<String> expectedIds,
+  ) async {
+    if (expectedIds.isEmpty) return false;
+    const where = 'persona_id=? AND qq_member=?';
+    final args = [personaId, member.key];
+    final changed = await (await _db).transaction((txn) async {
+      final rows = await txn.query('memories', columns: ['id'], where: where, whereArgs: args);
+      if (rows.length != expectedIds.length || rows.any((r) => !expectedIds.contains(r['id']))) {
+        return false;
+      }
+      await txn.delete('memories', where: where, whereArgs: args);
+      final now = DateTime.now();
+      for (final id in expectedIds) {
+        await _recordTombstone(txn, SyncEntityType.memory, id, at: now);
+      }
+      // Old outstanding turns must not immediately trigger re-extraction.
+      await txn.update('messages', {'qq_turn_pending': 0},
+          where: '$where AND qq_turn_pending=1', whereArgs: args);
+      return true;
+    });
+    if (changed) _notifyMutated();
+    return changed;
+  }
+
   Future<void> deleteMemory(String id) async {
     final db = await _db;
     final now = DateTime.now();
@@ -1572,6 +1622,7 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       await batch.commit(noResult: true);
       await _restoreUnreadAfterSync(txn);
     });
+    _directoryRevision++;
     onChatUnreadChanged?.call(null);
 
     for (final channelId in channelIdsToClean) {

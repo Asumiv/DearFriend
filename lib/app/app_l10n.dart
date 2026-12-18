@@ -411,6 +411,27 @@ class AppL10n {
       );
   String get extracting => _pick('整理中…', '整理中…', 'Distilling…');
   String get extractRecent => _pick('提炼最近对话', '提煉最近對話', 'Distill recent chat');
+  String get qqDirectory => _pick('群聊成员', '群聊成員', 'Group members');
+  String get qqSearch => _pick('搜索成员、群号或绑定名称', '搜尋成員、群號或綁定名稱', 'Search member, group or binding');
+  String get qqAllGroups => _pick('全部群聊', '全部群聊', 'All groups');
+  String get qqNoMatches => _pick('没有匹配的成员', '沒有符合的成員', 'No matching members');
+  String get qqRecentFirst => _pick('最近互动优先', '最近互動優先', 'Most recent first');
+  String qqStats(int messages, int memories) => _pick(
+    '$messages 条消息 · $memories 条记忆', '$messages 則訊息 · $memories 條記憶',
+    'Messages $messages · Memories $memories',
+  );
+  String qqLastInteraction(String? time) => time == null
+      ? _pick('暂无聊天记录', '暫無聊天記錄', 'No chat history')
+      : _pick('最后互动 $time', '最後互動 $time', 'Last interaction $time');
+  String get qqClear => _pick('清除成员记忆', '清除成員記憶', 'Clear member memories');
+  String qqConfirmClear(int count) => _pick(
+    '将删除这位成员的全部 $count 条长期记忆，包括归档和待审核条目。聊天记录会保留，以后仍可能从中提炼记忆。此操作无法撤销。',
+    '將刪除這位成員的全部 $count 條長期記憶，包括歸檔和待審核項目。聊天記錄會保留，以後仍可能從中提煉記憶。此操作無法復原。',
+    'Delete all $count memories for this member, including archived and pending items? Chat history stays and may be used for future memory extraction. This cannot be undone.',
+  );
+  String get qqCleared => _pick('已清除该成员的长期记忆', '已清除該成員的長期記憶', 'Member memories cleared');
+  String get qqClearFailed => _pick('未清除记忆，请重新确认后重试', '未清除記憶，請重新確認後重試', 'Memories not cleared. Review and try again.');
+  String get qqReload => _pick('成员加载失败，点击重试', '成員載入失敗，點擊重試', 'Could not load members. Tap to retry.');
   String qqMemberLabel(String group, String sender) => _pick(
     'QQ群 $group · 成员 $sender', 'QQ 群 $group · 成員 $sender', 'QQ group $group · Member $sender',
   );
