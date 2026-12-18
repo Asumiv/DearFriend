@@ -22,6 +22,7 @@ import '../data/models/cloud_sync_models.dart';
 import '../data/models/context_summary_chunk.dart';
 import '../data/models/history_search.dart';
 import '../data/models/im_channel_binding.dart';
+import '../data/models/local_storage_report.dart';
 import '../data/models/memory_item.dart';
 import '../data/models/persona.dart';
 import '../data/repositories/local_store.dart';
@@ -35,6 +36,7 @@ import '../services/desktop_window_service.dart';
 import '../services/im/im_channel_adapter.dart';
 import '../services/im/im_channel_manager.dart';
 import '../services/im/im_pacing_scheduler.dart';
+import '../services/local_storage_service.dart';
 import '../services/memory_extractor.dart';
 import '../services/openai_chat_service.dart';
 import '../services/pacing_engine.dart';
@@ -232,6 +234,7 @@ class AppState extends ChangeNotifier {
   final _memoryWork = _MemoryWork();
   final _imWork = _ImRuntime();
   final _contextUsage = _ContextUsageCache();
+  final _localStorage = LocalStorageService();
   final _chatRead = _ChatReadState();
 
   ValueNotifier<String> get streamingContentNotifier => _chat.output.notifier;
@@ -390,6 +393,18 @@ class AppState extends ChangeNotifier {
   String? get cloudSyncLastError => _cloudSync.lastError;
   CloudSyncOutcome? get cloudSyncLastOutcome => _cloudSync.lastOutcome;
   String get effectiveOneDriveClientId => _cloudSync.effectiveOneDriveClientId;
+
+  Future<LocalStorageReport> inspectLocalStorage() async {
+    final inventory = await _store.inspectStorageDatabase();
+    return _localStorage.inspect(inventory, mediaRoot: _imageStore.cachedRootDir);
+  }
+
+  LocalCacheCleanupPreview previewLocalCacheCleanup() =>
+      _localStorage.previewCacheCleanup();
+
+  LocalCacheCleanupResult clearLocalCache(LocalCacheCleanupPreview preview) =>
+      _disposed ? const LocalCacheCleanupResult(previewChanged: true)
+          : _localStorage.clearCache(preview);
 
   File? resolveChatImageFile(String storedPath) =>
       _imageStore.resolveFileSync(storedPath);

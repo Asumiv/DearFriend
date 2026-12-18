@@ -13,6 +13,7 @@ import '../models/cloud_sync_models.dart';
 import '../models/context_summary_chunk.dart';
 import '../models/history_search.dart';
 import '../models/im_channel_binding.dart';
+import '../models/local_storage_report.dart';
 import '../models/memory_item.dart';
 import '../../services/llm_response_utils.dart';
 import '../../services/memory_retrieval.dart';
@@ -23,6 +24,7 @@ import 'chat_draft_store.dart';
 part 'care_store.dart';
 part 'message_history_store.dart';
 part 'chat_read_store.dart';
+part 'storage_usage_store.dart';
 
 enum ImportMode {
   merge,
@@ -45,7 +47,7 @@ class ImportResult {
   final int contextSummariesCount;
 }
 
-class LocalStore with _MessageHistoryQueries {
+class LocalStore with _MessageHistoryQueries, _StorageUsageQueries {
   LocalStore(this._dbHelper, {SecretStore? secretStore})
       : _secretStore = secretStore ?? SecureSecretStore();
 

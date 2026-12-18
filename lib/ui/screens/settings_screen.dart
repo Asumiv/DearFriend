@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
+import '../../app/local_storage_l10n.dart';
 import '../../app/theme.dart';
 import '../../data/models/api_provider.dart';
 import '../../data/models/backup_bundle.dart';
@@ -21,6 +22,7 @@ import '../widgets/clade_detail_page.dart';
 import '../widgets/clade_ui.dart';
 import '../widgets/cloud_sync_section.dart';
 import '../widgets/im_channel_widgets.dart';
+import '../widgets/local_storage_section.dart';
 import '../widgets/provider_routing_section.dart';
 
 /// Standalone route wrapper around [SettingsView].
@@ -52,6 +54,7 @@ enum _SettingsSection {
   imChannels,
   general,
   chatMemory,
+  localStorage,
   backup,
   about,
 }
@@ -72,6 +75,7 @@ class _SettingsViewState extends State<SettingsView> {
     _SettingsSection.imChannels: GlobalKey(),
     _SettingsSection.general: GlobalKey(),
     _SettingsSection.chatMemory: GlobalKey(),
+    _SettingsSection.localStorage: GlobalKey(),
     _SettingsSection.backup: GlobalKey(),
     _SettingsSection.about: GlobalKey(),
   };
@@ -217,6 +221,11 @@ class _SettingsViewState extends State<SettingsView> {
                 Text(
                   t.exportModalDesc,
                   style: TextStyle(color: warm.body, fontSize: 13.5, height: 1.55),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  t.localStorageBackupExclusions,
+                  style: TextStyle(color: warm.muted, fontSize: 12.5, height: 1.45),
                 ),
                 const SizedBox(height: 14),
                 CladeSetCard(
@@ -441,69 +450,79 @@ class _SettingsViewState extends State<SettingsView> {
                   child: ValueListenableBuilder<_SettingsSection>(
                     valueListenable: _activeSection,
                     builder: (context, activeSection, _) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(left: 10, bottom: 12),
-                            child: Text(
-                              l10n.settingsDirectory,
-                              style: CladeFonts.mono(
-                                context,
-                                size: 11,
-                                color: warm.mutedSoft,
-                                letterSpacing: 0.6,
+                      return SingleChildScrollView(
+                        primary: false,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(left: 10, bottom: 12),
+                              child: Text(
+                                l10n.settingsDirectory,
+                                style: CladeFonts.mono(
+                                  context,
+                                  size: 11,
+                                  color: warm.mutedSoft,
+                                  letterSpacing: 0.6,
+                                ),
                               ),
                             ),
-                          ),
-                          _SettingsNavItem(
-                            icon: Icons.key_outlined,
-                            label: l10n.settingsNavProviders,
-                            badge: '${state.providers.length}',
-                            active: activeSection == _SettingsSection.providers,
-                            onTap: () =>
-                                _jumpToSection(_SettingsSection.providers),
-                          ),
-                          _SettingsNavItem(
-                            icon: Icons.hub_outlined,
-                            label: l10n.settingsNavImChannels,
-                            badge: state.imChannels.isEmpty
-                                ? '0'
-                                : '${state.onlineImChannelsCount}/${state.imChannels.length}',
-                            active:
-                                activeSection == _SettingsSection.imChannels,
-                            onTap: () =>
-                                _jumpToSection(_SettingsSection.imChannels),
-                          ),
-                          _SettingsNavItem(
-                            icon: Icons.tune_rounded,
-                            label: l10n.settingsNavGeneral,
-                            active: activeSection == _SettingsSection.general,
-                            onTap: () =>
-                                _jumpToSection(_SettingsSection.general),
-                          ),
-                          _SettingsNavItem(
-                            icon: Icons.forum_outlined,
-                            label: l10n.settingsNavChatMemory,
-                            active:
-                                activeSection == _SettingsSection.chatMemory,
-                            onTap: () =>
-                                _jumpToSection(_SettingsSection.chatMemory),
-                          ),
-                          _SettingsNavItem(
-                            icon: Icons.inventory_2_outlined,
-                            label: l10n.settingsNavBackup,
-                            active: activeSection == _SettingsSection.backup,
-                            onTap: () =>
-                                _jumpToSection(_SettingsSection.backup),
-                          ),
-                          _SettingsNavItem(
-                            icon: Icons.info_outline_rounded,
-                            label: l10n.settingsNavAbout,
-                            active: activeSection == _SettingsSection.about,
-                            onTap: () => _jumpToSection(_SettingsSection.about),
-                          ),
-                        ],
+                            _SettingsNavItem(
+                              icon: Icons.key_outlined,
+                              label: l10n.settingsNavProviders,
+                              badge: '${state.providers.length}',
+                              active: activeSection == _SettingsSection.providers,
+                              onTap: () =>
+                                  _jumpToSection(_SettingsSection.providers),
+                            ),
+                            _SettingsNavItem(
+                              icon: Icons.hub_outlined,
+                              label: l10n.settingsNavImChannels,
+                              badge: state.imChannels.isEmpty
+                                  ? '0'
+                                  : '${state.onlineImChannelsCount}/${state.imChannels.length}',
+                              active:
+                                  activeSection == _SettingsSection.imChannels,
+                              onTap: () =>
+                                  _jumpToSection(_SettingsSection.imChannels),
+                            ),
+                            _SettingsNavItem(
+                              icon: Icons.tune_rounded,
+                              label: l10n.settingsNavGeneral,
+                              active: activeSection == _SettingsSection.general,
+                              onTap: () =>
+                                  _jumpToSection(_SettingsSection.general),
+                            ),
+                            _SettingsNavItem(
+                              icon: Icons.forum_outlined,
+                              label: l10n.settingsNavChatMemory,
+                              active:
+                                  activeSection == _SettingsSection.chatMemory,
+                              onTap: () =>
+                                  _jumpToSection(_SettingsSection.chatMemory),
+                            ),
+                            _SettingsNavItem(
+                              icon: Icons.storage_rounded,
+                              label: l10n.localStorageTitle,
+                              active: activeSection == _SettingsSection.localStorage,
+                              onTap: () =>
+                                  _jumpToSection(_SettingsSection.localStorage),
+                            ),
+                            _SettingsNavItem(
+                              icon: Icons.inventory_2_outlined,
+                              label: l10n.settingsNavBackup,
+                              active: activeSection == _SettingsSection.backup,
+                              onTap: () =>
+                                  _jumpToSection(_SettingsSection.backup),
+                            ),
+                            _SettingsNavItem(
+                              icon: Icons.info_outline_rounded,
+                              label: l10n.settingsNavAbout,
+                              active: activeSection == _SettingsSection.about,
+                              onTap: () => _jumpToSection(_SettingsSection.about),
+                            ),
+                          ],
+                        ),
                       );
                     },
                   ),
@@ -517,6 +536,7 @@ class _SettingsViewState extends State<SettingsView> {
               key: _viewportKey,
               child: RepaintBoundary(
                 child: SingleChildScrollView(
+                  key: const ValueKey('settings-content-scroll'),
                   controller: _scrollController,
                   padding: EdgeInsets.fromLTRB(
                     isCompact ? 16 : 28,
@@ -1189,7 +1209,25 @@ class _SettingsViewState extends State<SettingsView> {
                       ],
                     ),
 
-                    // 5. Cloud Sync & Local Backup
+                    // 5. Local storage
+                    _buildSectionBlock(
+                      children: [
+                        _SectionHeader(
+                          key: _sectionKeys[_SettingsSection.localStorage],
+                          title: l10n.localStorageTitle,
+                          subtitle: l10n.localStorageSubtitle,
+                        ),
+                        const SizedBox(height: 12),
+                        LocalStorageSection(
+                          inspect: state.inspectLocalStorage,
+                          previewCache: state.previewLocalCacheCleanup,
+                          clearCache: state.clearLocalCache,
+                          onExportBackup: _exportBackup,
+                        ),
+                      ],
+                    ),
+
+                    // 6. Cloud Sync & Local Backup
                     _buildSectionBlock(
                       children: [
                         _SectionHeader(
@@ -1238,7 +1276,7 @@ class _SettingsViewState extends State<SettingsView> {
                       ],
                     ),
 
-                    // 6. About
+                    // 7. About
                     _buildSectionBlock(
                       bottomSpacing: 0,
                       children: [

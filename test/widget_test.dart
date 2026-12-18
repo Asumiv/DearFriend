@@ -1651,7 +1651,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 
-        final settingsScrollFinder = find.byType(SingleChildScrollView).first;
+        final settingsScrollFinder = find.byKey(const ValueKey('settings-content-scroll'));
         tester
             .widget<SingleChildScrollView>(settingsScrollFinder)
             .controller!

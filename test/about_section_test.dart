@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dear_friend/app/app_info.dart';
 import 'package:dear_friend/app/app_l10n.dart';
 import 'package:dear_friend/app/app_state.dart';
+import 'package:dear_friend/app/local_storage_l10n.dart';
 import 'package:dear_friend/app/theme.dart';
 import 'package:dear_friend/data/db/database_helper.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
@@ -462,7 +463,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
 
-      final scrollFinder = find.byType(SingleChildScrollView).first;
+      final scrollFinder = find.byKey(const ValueKey('settings-content-scroll'));
       double currentOffset() =>
           tester.widget<SingleChildScrollView>(scrollFinder).controller!.offset;
 
@@ -475,7 +476,15 @@ void main() {
       final aboutOffset = currentOffset();
       expect(aboutOffset, greaterThan(200));
 
-      // Jump back up to Chat & Memory from the bottom.
+      // The new directory entry opens the actual on-demand storage panel.
+      await tester.tap(find.text(AppL10n.zhHans.localStorageTitle).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final storageOffset = currentOffset();
+      expect(storageOffset, lessThan(aboutOffset));
+      expect(find.byKey(const ValueKey('local-storage-scan')).hitTestable(), findsOneWidget);
+
+      // Jump back up to Chat & Memory from Storage.
       await tester.tap(find.text('对话与记忆').first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
