@@ -28,6 +28,9 @@ class DispatchNotAuthorized extends OpenAiApiException {
   const DispatchNotAuthorized() : super('Request canceled before sending');
 }
 
+/// Keep provider payloads (including reasoning and user data) out of toasts.
+enum MemoryReplyIssue implements Exception { truncated, empty, invalid, blocked }
+
 class ApiEndpointPolicyException extends OpenAiApiException {
   const ApiEndpointPolicyException(this.security)
       : super('API endpoint is invalid, blocked, or requires confirmation.');
@@ -346,20 +349,69 @@ class OpenAiChatService {
     Future<void>? abortTrigger,
     Future<void> Function()? onAccepted,
     FutureOr<bool> Function()? mayDispatch,
+    bool memoryTask = false,
+  }) async {
+    Future<String> send(int? limit, bool disable) => _sendCompletion(
+      provider: provider, messages: messages, temperature: temperature, maxTokens: limit,
+      abortTrigger: abortTrigger, onAccepted: onAccepted, mayDispatch: mayDispatch,
+      memoryTask: memoryTask, disableThinking: disable,
+    );
+    if (!memoryTask) return send(maxTokens, false);
+
+    final model = provider.normalizedModelId.toLowerCase().split('/').last;
+    final disableThinking = provider.protocol == ApiProtocol.openAi &&
+        const {'deepseek-v4-flash', 'deepseek-flash', 'deepseek-v4-pro'}.contains(model);
+    // A thinking model may exhaust the short extraction allowance before
+    // emitting any answer. Retry at most once, on the same route and evidence.
+    final window = ApiProviderConfig.normalizeContextTokenLimit(provider.contextTokenLimit);
+    final ceiling = ApiProviderConfig.outputTokenBudget(window, provider.maxTokens);
+    final first = (maxTokens ?? ceiling).clamp(1, ceiling);
+    int retryLimit() {
+      final larger = (first * 2).clamp(1, ceiling);
+      final fits = window == 0 || TokenEstimator.estimateMessages(messages) + larger <= window;
+      return fits ? larger : first;
+    }
+    try {
+      return await send(first, disableThinking);
+    } on MemoryReplyIssue catch (issue) {
+      if (issue != MemoryReplyIssue.truncated) rethrow;
+      final larger = retryLimit();
+      if (larger <= first) rethrow;
+      return send(larger, disableThinking);
+    } on OpenAiApiException catch (error) {
+      // Some compatible endpoints explicitly reject DeepSeek extensions.
+      if (!disableThinking || (error.statusCode != 400 && error.statusCode != 422) ||
+          !error.message.toLowerCase().contains('thinking')) {
+        rethrow;
+      }
+      return send(retryLimit(), false);
+    }
+  }
+
+  Future<String> _sendCompletion({
+    required ApiProviderConfig provider,
+    required List<Map<String, dynamic>> messages,
+    required bool memoryTask,
+    required bool disableThinking,
+    double? temperature,
+    int? maxTokens,
+    Future<void>? abortTrigger,
+    Future<void> Function()? onAccepted,
+    FutureOr<bool> Function()? mayDispatch,
   }) async {
     await _validateEndpoint(provider);
     _validateModel(provider);
 
     final uri = Uri.parse(provider.chatCompletionsUrl);
-    final bodyJson = jsonEncode(
-      _buildRequestBody(
-        provider: provider,
-        messages: messages,
-        temperature: temperature,
-        maxTokens: maxTokens,
-        stream: false,
-      ),
+    final body = _buildRequestBody(
+      provider: provider,
+      messages: messages,
+      temperature: temperature,
+      maxTokens: maxTokens,
+      stream: false,
     );
+    if (disableThinking) body['thinking'] = {'type': 'disabled'};
+    final bodyJson = jsonEncode(body);
     if (mayDispatch != null && !await mayDispatch()) {
       throw const DispatchNotAuthorized();
     }
@@ -407,8 +459,13 @@ class OpenAiChatService {
         );
       }
 
-      attempt.readJson(rawBody);
-      final content = _extractContentFromJson(provider.protocol, rawBody);
+      final String? content;
+      if (memoryTask) {
+        content = _readMemoryReply(provider.protocol, rawBody, attempt);
+      } else {
+        attempt.readJson(rawBody);
+        content = _extractContentFromJson(provider.protocol, rawBody);
+      }
       if (content == null) {
         if (provider.protocol == ApiProtocol.gemini) {
           final blockReason = _extractGeminiBlockReasonFromRaw(rawBody);
@@ -426,6 +483,85 @@ class OpenAiChatService {
     }
   }
 
+
+  /// Some proxies send SSE even for stream=false. Only accept final-answer
+  /// fields, never reasoning_content, tool arguments or an error body.
+  String _readMemoryReply(ApiProtocol protocol, String raw, _UsageAttempt attempt) {
+    final output = StringBuffer();
+    var sawReasoning = false;
+    var truncated = false;
+    var finished = false;
+    void read(dynamic decoded) {
+      attempt.read(decoded);
+      if (decoded is Map && decoded['error'] != null) throw MemoryReplyIssue.invalid;
+      switch (protocol) {
+        case ApiProtocol.openAi:
+          final choices = decoded is Map ? decoded['choices'] : null;
+          if (choices is! List) throw MemoryReplyIssue.invalid;
+          if (choices.isEmpty) return; // Usage-only SSE chunk.
+          final choice = choices.first;
+          if (choice is! Map) throw MemoryReplyIssue.invalid;
+          final reason = choice['finish_reason'];
+          if (reason == 'content_filter') throw MemoryReplyIssue.blocked;
+          if (reason == 'length') truncated = true;
+          if (reason == 'stop') finished = true;
+          final message = choice['message'] ?? choice['delta'];
+          if (message is Map) {
+            if (message['refusal'] != null) throw MemoryReplyIssue.blocked;
+            if (message['reasoning_content'] case String text when text.isNotEmpty) {
+              sawReasoning = true;
+            }
+          }
+          final text = _extractOpenAiStreamDelta(decoded) ?? choice['text'];
+          if (text is String) output.write(text);
+        case ApiProtocol.anthropic:
+          if (decoded is Map && decoded['stop_reason'] == 'max_tokens') truncated = true;
+          output.write(_extractAnthropicTextFromDecoded(decoded) ?? '');
+        case ApiProtocol.gemini:
+          for (final item in decoded is List ? decoded : [decoded]) {
+            if (item is! Map<String, dynamic>) throw MemoryReplyIssue.invalid;
+            if (_extractGeminiBlockReason(item) != null) throw MemoryReplyIssue.blocked;
+            final candidates = item['candidates'];
+            if (candidates is List && candidates.isNotEmpty) {
+              final candidate = candidates.first;
+              if (candidate is! Map) throw MemoryReplyIssue.invalid;
+              final reason = candidate['finishReason'];
+              if (reason == 'MAX_TOKENS') truncated = true;
+              if (reason == 'SAFETY') throw MemoryReplyIssue.blocked;
+            }
+          }
+          output.write(_extractGeminiTextFromDecoded(decoded) ?? '');
+      }
+    }
+
+    try {
+      final body = raw.trim();
+      if (body.isEmpty) throw MemoryReplyIssue.empty;
+      if (protocol == ApiProtocol.openAi &&
+          (body.startsWith('data:') || body.startsWith(':') || body.startsWith('event:'))) {
+        for (final line in const LineSplitter().convert(body)) {
+          if (!line.startsWith('data:')) continue;
+          final payload = line.substring(5).trim();
+          if (payload == '[DONE]') {
+            finished = true;
+            break;
+          }
+          if (payload.isNotEmpty) read(jsonDecode(payload));
+        }
+        if (!finished && !truncated) throw MemoryReplyIssue.invalid;
+      } else {
+        read(jsonDecode(body));
+      }
+    } on FormatException {
+      throw MemoryReplyIssue.invalid;
+    } on TypeError {
+      throw MemoryReplyIssue.invalid;
+    }
+    final text = output.toString().trim();
+    if (truncated || (text.isEmpty && sawReasoning)) throw MemoryReplyIssue.truncated;
+    if (text.isEmpty) throw MemoryReplyIssue.empty;
+    return text;
+  }
 
   /// Fetches available model IDs from the protocol's models listing endpoint.
   Future<List<String>> fetchModels(ApiProviderConfig provider) async =>

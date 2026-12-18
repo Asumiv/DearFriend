@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../data/models/api_provider.dart';
 import '../data/models/care_event.dart';
 import '../data/models/memory_item.dart';
+import '../services/openai_chat_service.dart' show MemoryReplyIssue;
 import 'app_state.dart';
 
 import '../services/sync/cloud_sync_engine.dart';
@@ -545,8 +546,27 @@ class AppL10n {
   String extractSuccessToast(int added) => added > 0
       ? _pick('整理完成，新增了 $added 条长期记忆', '整理完成，新增了 $added 則長期記憶', 'Done — added $added new memories')
       : _pick('整理完成，最近对话中暂无需要新增的记忆', '整理完成，最近對話中暫無需要新增的記憶', 'Done — no new memories to add');
+  String _memoryError(Object error) => switch (error) {
+    MemoryReplyIssue.truncated => _pick(
+      '模型未输出完整结果。请提高输出上限，或选择非推理模型。',
+      '模型未輸出完整結果。請提高輸出上限，或選擇非推理模型。',
+      'The reply was incomplete. Increase the output limit or choose a non-reasoning model.',
+    ),
+    MemoryReplyIssue.empty => _pick(
+      '模型没有返回正文，请重试或切换模型。', '模型沒有回傳正文，請重試或切換模型。',
+      'The model returned no text. Retry or switch models.',
+    ),
+    MemoryReplyIssue.invalid => _pick(
+      '无法解析模型结果，请检查接口协议或切换模型。', '無法解析模型結果，請檢查介面協定或切換模型。',
+      'Could not parse the reply. Check the API protocol or switch models.',
+    ),
+    MemoryReplyIssue.blocked => _pick(
+      '服务商拒绝了本次请求。', '服務商拒絕了本次請求。', 'The provider declined this request.',
+    ),
+    _ => error.toString(),
+  };
   String extractFailToast(Object err) =>
-      _pick('整理记忆失败：$err', '整理記憶失敗：$err', 'Memory extraction failed: $err');
+      '${_pick('整理记忆失败：', '整理記憶失敗：', 'Memory extraction failed: ')}${_memoryError(err)}';
 
   /// Maps canonical stored category keys (`偏好`, `经历`, `关系`, `约定`, `其他`) to localized display text.
   String categoryDisplay(String canonical) {
@@ -1053,7 +1073,7 @@ class AppL10n {
         'Not enough uncompressed turns yet to compact',
       );
   String compressFailToast(Object err) =>
-      _pick('压缩失败：$err', '壓縮失敗：$err', 'Compression failed: $err');
+      '${_pick('压缩失败：', '壓縮失敗：', 'Compression failed: ')}${_memoryError(err)}';
   String get compressedHistoryTitle =>
       _pick('上下文压缩记录', '上下文壓縮紀錄', 'Compressed Context');
   String get compressedHistorySub => _pick(

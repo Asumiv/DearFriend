@@ -219,6 +219,7 @@ extension _MemoryActions on AppState {
 
     try {
       final startEpoch = _conversationEpochFor(personaId);
+      final revision = await _store.historyRevisionFor(personaId);
       final barrier = ChatContextPolicy.newestBarrier(persona.modelContextBarrier,
           await _store.inferredModelContextBarrier(personaId));
       final safePersona = ChatContextPolicy.persona(persona, const [], barrier, qqMember: member);
@@ -238,6 +239,8 @@ extension _MemoryActions on AppState {
         existingMemories: existingMemories,
         recentMessages: recentMessages,
         qqMember: member,
+        mayDispatch: () async => await _store.historyRevisionFor(personaId) == revision &&
+            !_disposed && _conversationEpochFor(personaId) == startEpoch,
       );
 
       if (_disposed || _conversationEpochFor(personaId) != startEpoch) {
@@ -460,10 +463,13 @@ extension _MemoryActions on AppState {
           _conversationEpochFor(personaId) == startEpoch) {
         try {
           final oldest = freshChunks.take(AppState.archiveMergeBatchSize).toList();
+          final archiveRevision = await _store.historyRevisionFor(personaId);
           final merged = await _contextCompressor.archiveChunks(
             provider: compressProvider,
             persona: updatedPersona.copyWith(modelContextBarrier: barrier),
             chunksToMerge: oldest,
+            mayDispatch: () async => await _store.historyRevisionFor(personaId) == archiveRevision &&
+                !_disposed && _conversationEpochFor(personaId) == startEpoch,
           );
           if (!_disposed && _conversationEpochFor(personaId) == startEpoch) {
             await _store.replaceContextSummaries(

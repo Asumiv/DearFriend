@@ -17,7 +17,7 @@ class LlmResponseUtils {
   static const _maxEvidenceLength = 800;
   static const _maxExtracted = 12;
 
-  static final _thinkBlock = RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false);
+  static final _thinkBlock = RegExp(r'<think>[\s\S]*?(?:</think>|$)', caseSensitive: false);
   static final _fence = RegExp(r'\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}');
   static final _dedup = RegExp(r'[\s，。！？、,.!?；;：:"“”‘’]+');
 
@@ -52,14 +52,13 @@ class LlmResponseUtils {
   static int outputBudget(ApiProviderConfig provider, int requested) =>
       ApiProviderConfig.outputTokenBudget(
         ApiProviderConfig.normalizeContextTokenLimit(provider.contextTokenLimit),
-        requested,
+        math.min(requested, provider.maxTokens),
       );
 
   static int inputBudget(ApiProviderConfig provider, int requestedOutput) {
     final window = ApiProviderConfig.normalizeContextTokenLimit(provider.contextTokenLimit);
     return window == 0 ? _hardInputLimit
-        : math.min(_hardInputLimit,
-            window - ApiProviderConfig.outputTokenBudget(window, requestedOutput));
+        : math.min(_hardInputLimit, window - outputBudget(provider, requestedOutput));
   }
 
   static const evidenceInstruction = '''

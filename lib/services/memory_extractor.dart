@@ -33,6 +33,7 @@ class MemoryExtractor {
     required List<MemoryItem> existingMemories,
     required List<ChatMessage> recentMessages,
     QqGroupMember? qqMember,
+    Future<bool> Function()? mayDispatch,
   }) async {
     recentMessages = recentMessages.where((m) => m.qqMember == qqMember).toList();
     existingMemories = existingMemories.where((m) => m.qqMember == qqMember).toList();
@@ -63,16 +64,20 @@ ${LlmResponseUtils.evidenceInstruction}
     final raw = await _chatService.completeChat(
       provider: provider,
       messages: input.messages,
+      memoryTask: true,
+      mayDispatch: mayDispatch,
       temperature: 0.25,
       maxTokens: LlmResponseUtils.outputBudget(provider, 1024),
     );
-    return parseExtractionResponse(
+    final result = parseExtractionResponse(
       raw: raw,
       personaId: persona.id,
       existingMemories: eligibleMemories,
       sources: input.sources,
       visibleReferences: input.references,
     );
+    if (!result.parsed) throw MemoryReplyIssue.invalid;
+    return result;
   }
 
   static List<ChatMessage> _recentWindow(List<ChatMessage> history, String personaId) {
@@ -101,7 +106,7 @@ ${LlmResponseUtils.evidenceInstruction}
       LlmResponseUtils.stripThinkBlocks(raw),
     );
     final jsonMap = LlmResponseUtils.tryExtractJsonObject(cleaned);
-    if (jsonMap == null) {
+    if (jsonMap == null || jsonMap['memories'] is! List) {
       return const MemoryExtractionResult(newMemories: [], parsed: false);
     }
     final summary = jsonMap['summary'];

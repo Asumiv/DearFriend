@@ -114,6 +114,7 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
     final raw = await _chatService.completeChat(
       provider: provider,
       messages: input.messages,
+      memoryTask: true,
       mayDispatch: mayDispatch,
       temperature: 0.25,
       maxTokens: LlmResponseUtils.outputBudget(provider, 1200),
@@ -136,6 +137,7 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
     required ApiProviderConfig provider,
     required Persona persona,
     required List<ContextSummaryChunk> chunksToMerge,
+    Future<bool> Function()? mayDispatch,
   }) async {
     assert(chunksToMerge.length >= 2);
     final dateFmt = DateFormat('MM-dd HH:mm');
@@ -176,6 +178,8 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
     final raw = await _chatService.completeChat(
       provider: provider,
       messages: messages,
+      memoryTask: true,
+      mayDispatch: mayDispatch,
       temperature: 0.2,
       maxTokens: LlmResponseUtils.outputBudget(provider, 1200),
     );
@@ -187,9 +191,7 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
       extractMemories: false,
     );
 
-    final mergedText = parsed.summary.trim().isNotEmpty
-        ? parsed.summary.trim()
-        : chunksToMerge.map((c) => c.summary.trim()).join('\n');
+    final mergedText = parsed.summary.trim();
 
     final first = chunksToMerge.first;
     final last = chunksToMerge.last;
@@ -226,6 +228,11 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
     final jsonMap = LlmResponseUtils.tryExtractJsonObject(cleaned);
     if (jsonMap == null) {
       final fallback = cleaned.trim();
+      // Never advance a compression watermark on a partial JSON document.
+      if (fallback.isEmpty || fallback.startsWith('{') || fallback.startsWith('[') ||
+          fallback.startsWith('```')) {
+        throw MemoryReplyIssue.invalid;
+      }
       return ContextCompressionResult(
         summary: LlmResponseUtils.clip(fallback, 900),
         coveredThroughMessageId: coveredThroughMessageId,
@@ -234,7 +241,8 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
       );
     }
 
-    final summary = (jsonMap['summary'] ?? '').toString().trim();
+    final summary = jsonMap['summary'];
+    if (summary is! String || summary.trim().isEmpty) throw MemoryReplyIssue.invalid;
     final extracted = extractMemories
         ? LlmResponseUtils.parseNewMemories(
             rawList: jsonMap['memories'],
@@ -247,7 +255,7 @@ ${extractMemories ? LlmResponseUtils.evidenceInstruction : ''}
         : const <MemoryItem>[];
 
     return ContextCompressionResult(
-      summary: LlmResponseUtils.clip(summary, 900),
+      summary: LlmResponseUtils.clip(summary.trim(), 900),
       coveredThroughMessageId: coveredThroughMessageId,
       newMemories: extracted,
       parsedJson: true,
