@@ -1,5 +1,23 @@
 # 更新日志 / Changelog
 
+## 2.2.0
+
+### 中文更新日志
+
+- **QQ 群聊按成员分开记忆。** QQ 官方机器人和 OneBot v11 的新群聊分别按绑定、群和成员读取历史及长期记忆，不与其他成员或私聊混用。旧版没有保存足够的身份信息，无法可靠区分旧群聊和旧私聊；无法归属的旧 QQ 内容仍可查看，但不会自动进入私聊的模型上下文。
+- **拟人分段更自然。** 普通对话启用拟人分段时，每轮随机以 1～4 句为目标；合并的短句用空格衔接，长文、段落、列表和代码仍保留结构。
+- **记忆整理遇到不完整回复时更稳妥。** 兼容接口意外返回分段数据时只读取正文；结果被截断时，在配置额度允许的情况下最多重试一次。无法获得有效结果时，不覆盖已有记忆或推进压缩水位。
+
+**升级前请备份。** 新版将数据库和还可读取的应用内图片复制到独立的本地配置，保留旧文件。使用同一个 OneDrive / WebDAV 同步目录的设备，请先暂停旧版同步，全部升级后再恢复。旧版无法读取受保护的新同步记录或备份，也不会看到新版产生的本地聊天。请勿轮流用新旧版本处理同一份数据；如需回退，请在独立配置中恢复升级前备份。普通 JSON 备份不包含草稿或本地图片原件；如启动时提示恢复早期预览版数据，请按提示归档数据库及伴随文件后再重试。
+
+### English Release Notes
+
+- **Keep QQ group history and memories separate by member.** New group chats on QQ Official Bot and OneBot v11 use separate history and long-term memories for each bot binding, group, and member, separate from private chats. Older versions did not record enough identity information to distinguish old group and private chats. Unattributed QQ content stays readable but is not automatically sent as private-chat model context.
+- **More natural paced replies.** In everyday conversation, paced replies aim for a random one to four sentences per turn. Merged fragments are joined with spaces, while long passages, paragraphs, lists, and code keep their structure.
+- **Safer handling of incomplete memory replies.** If a compatible endpoint unexpectedly streams a response, memory processing reads only the answer. Truncated replies can be retried once within the configured limit. An unusable answer does not overwrite saved memories or advance the compression point.
+
+**Back up before upgrading.** The app copies the database and available app-managed images into a separate local profile, leaving the original files in place. If devices share a OneDrive or WebDAV sync folder, pause sync on older clients, upgrade every device, then resume. Older clients cannot read the new protected sync records or backups, or see chats created in the new local profile. Do not alternate between versions on the same data; to roll back, restore a pre-upgrade backup into a separate profile. Standard JSON backups do not include drafts or original local image files. If startup asks to recover early preview data, follow the on-screen steps to archive its database and companion files before retrying.
+
 ## 2.1.0
 
 ### 中文更新日志
