@@ -146,8 +146,8 @@ class PacingEngine {
     ];
   }
 
-  /// Compatibility: the persisted/native chat rendering retains its previous
-  /// joins and never sees QQ's transport-only prose normalization.
+  /// Retains the legacy join for raw, unformatted splits. Newly generated
+  /// assistant output preserves explicit source boundaries after formatting.
   static String joinForHistory(List<PacingReplyPart> parts) =>
       parts.map((part) => part.text).join('\n');
 }

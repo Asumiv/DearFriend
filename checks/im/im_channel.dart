@@ -1035,17 +1035,23 @@ void main() {
 
         // Switching to that persona in UI reveals merged QQ history with source tag.
         await state.selectPersona(inactivePersona.id);
-        expect(
-          state.messages.any((m) => m.source == ImChannelType.qqOfficial.messageSource &&
-              m.role == MessageRole.assistant && m.content == '收到啦\n我看到了'),
-          isTrue,
-        );
         final qqMsgs = state.messages
             .where((m) => m.source == ImChannelType.qqOfficial.messageSource)
             .toList();
         expect(qqMsgs.length, 5); // 1 user + 4 assistant bubbles
         expect(qqMsgs.first.role, MessageRole.user);
         expect(qqMsgs.first.content, '我下班啦！');
+        expect(
+          qqMsgs.skip(1).map((m) => m.content),
+          fakeAdapter.sent.map((reply) => reply.text),
+        );
+        expect(
+          (await store.getMessages(inactivePersona.id))
+              .where((m) => m.source == ImChannelType.qqOfficial.messageSource &&
+                  m.role == MessageRole.assistant)
+              .map((m) => m.content),
+          fakeAdapter.sent.map((reply) => reply.text),
+        );
 
         final updatedPersona = await store.getPersona(inactivePersona.id);
         expect(updatedPersona!.turnsSinceMemoryExtract, 1);

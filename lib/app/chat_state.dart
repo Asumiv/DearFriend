@@ -2,8 +2,8 @@ part of 'app_state.dart';
 
 // Compatibility slice: AppState keeps its public API and notification owner.
 extension _ChatActions on AppState {
-  void _pushStreamingContent(String nextContent) =>
-      _chat.output.push(nextContent, () => _disposed, _safeNotifyListeners);
+  void _appendStreamingContent(String chunk) =>
+      _chat.output.append(chunk, () => _disposed, _safeNotifyListeners);
 
   void _resetStreamingContent() {
     _chat.visionPreview = null;
@@ -366,7 +366,7 @@ extension _ChatActions on AppState {
       }
       await _store.insertMessage(ChatMessage(
         id: _uuid.v4(), personaId: persona.id, role: MessageRole.assistant,
-        content: raw.trim(), createdAt: target.createdAt,
+        content: AssistantReplyText.complete(raw), createdAt: target.createdAt,
         updatedAt: DateTime.now(), excludedFromContext: true, alternativeToId: target.id,
       ));
       await _refreshManagedChat(persona.id);
@@ -489,7 +489,7 @@ extension _ChatActions on AppState {
     final personaId = _chat.generatingPersonaId;
     final groupId = _chat.generatingGroupId;
     final pendingSegments = List<String>.from(_chat.pendingPacingSegments);
-    final partialStream = _chat.output.text.trim();
+    final partialStream = savePartial ? _chat.output.completed : '';
 
     _chat.generationToken++;
     if (_chat.activeRequestAbort != null && !_chat.activeRequestAbort!.isCompleted) {
@@ -521,13 +521,12 @@ extension _ChatActions on AppState {
     var persistedAny = false;
     if (pendingSegments.isNotEmpty) {
       for (final seg in pendingSegments) {
-        final trimmed = seg.trim();
-        if (trimmed.isEmpty) continue;
+        if (seg.isEmpty) continue;
         final bubble = ChatMessage(
           id: _uuid.v4(),
           personaId: personaId,
           role: MessageRole.assistant,
-          content: trimmed,
+          content: seg,
           createdAt: DateTime.now(),
           groupId: groupId,
         );
@@ -672,7 +671,10 @@ extension _ChatActions on AppState {
         if (token != _chat.generationToken || _disposed) return;
 
         emittedAssistantText = fullText.trim().isNotEmpty;
-        final segments = PacingEngine.splitReply(fullText, enabled: true);
+        final parts = AssistantReplyText.prepareParts(fullText);
+        final segments = PacingEngine.groupParts(parts, maxBubbles: 5)
+            .map(AssistantReplyText.joinParts)
+            .toList(growable: false);
         if (segments.isEmpty) {
           _finishGeneration();
           return;
@@ -714,7 +716,6 @@ extension _ChatActions on AppState {
         }
         _finishGeneration();
       } else {
-        final buffer = StringBuffer();
         final streamDone = Completer<void>();
         _chat.streamDoneCompleter = streamDone;
 
@@ -730,8 +731,7 @@ extension _ChatActions on AppState {
           (chunk) {
             if (token != _chat.generationToken || _disposed) return;
             if (chunk.isNotEmpty) emittedAssistantText = true;
-            buffer.write(chunk);
-            _pushStreamingContent(buffer.toString());
+            _appendStreamingContent(chunk);
           },
           onError: (Object err) {
             if (!streamDone.isCompleted) streamDone.completeError(err);
@@ -751,7 +751,7 @@ extension _ChatActions on AppState {
         }
         if (token != _chat.generationToken || _disposed) return;
 
-        final finalText = buffer.toString().trim();
+        final finalText = _chat.output.completed;
         if (finalText.isNotEmpty) {
           final reply = ChatMessage(
             id: _uuid.v4(),
@@ -813,7 +813,7 @@ extension _ChatActions on AppState {
           if (!mayContinue()) return;
           await executeRequest(provider, payload, routeStillAllowed: allowPrimaryDispatch);
         } else if (ContextCompressor.isContextLengthExceededError(e) &&
-            _chat.output.text.isEmpty) {
+            !_chat.output.hasRawText) {
           final outcome = await compressContextForPersona(
             persona.id,
             emergency: true,
@@ -1041,25 +1041,32 @@ class _ChatRuntime {
   }
 }
 
-/// The live string is lossless; only the widget listenable is throttled.
+/// Keep provider chunks losslessly until this turn finishes or is stopped.
+/// The Markdown-aware display is a throttled projection, not persistence
+/// input: later chunks can reveal a heading, code fence or hard newline.
 /// Global listeners see the first token, not every subsequent chunk.
 class _StreamingReplyBuffer {
   static const _throttle = Duration(milliseconds: 32);
   final notifier = ValueNotifier<String>('');
-  String text = '';
+  final _raw = StringBuffer();
+  String? _preview;
+  bool get hasRawText => _raw.isNotEmpty;
+  String get text => _preview ??= AssistantReplyText.preview(_raw.toString());
+  String get completed => AssistantReplyText.complete(_raw.toString());
   Timer? _flushTimer;
   DateTime? _lastPushAt;
 
-  void push(String next, bool Function() isDisposed, VoidCallback onFirstToken) {
-    final wasEmpty = text.isEmpty;
-    text = next;
-    if (isDisposed()) return;
+  void append(String chunk, bool Function() isDisposed, VoidCallback onFirstToken) {
+    if (chunk.isEmpty || isDisposed()) return;
+    final wasEmpty = !hasRawText;
+    _raw.write(chunk);
+    _preview = null;
 
     final now = DateTime.now();
     if (wasEmpty) {
       _cancelTimer();
       _lastPushAt = now;
-      notifier.value = next;
+      notifier.value = text;
       onFirstToken();
       return;
     }
@@ -1070,7 +1077,7 @@ class _StreamingReplyBuffer {
     if (elapsed >= _throttle) {
       _cancelTimer();
       _lastPushAt = now;
-      notifier.value = next;
+      notifier.value = text;
     } else {
       _flushTimer ??= Timer(_throttle - elapsed, () {
         _flushTimer = null;
@@ -1089,7 +1096,8 @@ class _StreamingReplyBuffer {
   void reset(bool disposed) {
     _cancelTimer();
     _lastPushAt = null;
-    text = '';
+    _raw.clear();
+    _preview = null;
     if (!disposed && notifier.value.isNotEmpty) notifier.value = '';
   }
 

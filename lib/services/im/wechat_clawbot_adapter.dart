@@ -671,8 +671,9 @@ class WechatClawBotAdapter implements ImChannelAdapter {
     String text, {
     int sequence = 1,
   }) async {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return;
+    // The assistant output is already prepared. Trim only for the empty
+    // check: leading indentation can be part of a code block.
+    if (text.trim().isEmpty) return;
 
     final userId = target.senderId.trim();
     final contextToken =
@@ -692,7 +693,7 @@ class WechatClawBotAdapter implements ImChannelAdapter {
         'item_list': [
           {
             'type': 1,
-            'text_item': {'text': trimmed},
+            'text_item': {'text': text},
           },
         ],
       },

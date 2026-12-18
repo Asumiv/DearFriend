@@ -14,6 +14,7 @@ import 'package:dear_friend/data/models/im_channel_binding.dart';
 import 'package:dear_friend/data/models/persona.dart';
 import 'package:dear_friend/data/repositories/local_store.dart';
 import 'package:dear_friend/data/repositories/secret_store.dart';
+import 'package:dear_friend/services/assistant_reply_text.dart';
 import 'package:dear_friend/services/chat_image_store.dart';
 import 'package:dear_friend/services/im/im_channel_adapter.dart';
 import 'package:dear_friend/services/im/im_channel_manager.dart';
@@ -413,19 +414,19 @@ void main() {
       expect(adapters['ch-qq']!.sent.single.target.senderId, 'vip-openid');
       expect(adapters['ch-qq']!.sent.single.text, 'hello\nvip');
 
-      final proactiveParts = PacingEngine.groupParts(
-        PacingEngine.splitReplyParts('first\nline\r\n\r\nsecond\nline'),
-        maxBubbles: 2,
+      final proactiveParts = AssistantReplyText.prepareParts(
+        'first\nline\r\n\r\nsecond\nline',
       );
-      final originalBubbles = proactiveParts.map(PacingEngine.joinForHistory).toList();
+      final storedBubbles = PacingEngine.groupParts(proactiveParts, maxBubbles: 2)
+          .map(AssistantReplyText.joinParts).toList(growable: false);
       final formatted = await manager.sendProactiveSegmentsForPersona(
         personaId: 'persona-2',
         bindings: [qqBinding],
-        segments: originalBubbles,
-        sourceParts: proactiveParts,
+        segments: storedBubbles,
+        singleMessageText: AssistantReplyText.joinParts(proactiveParts),
       );
       expect(formatted.deliveredCount, 1);
-      expect(originalBubbles, ['first\nline', 'second\nline']);
+      expect(storedBubbles, ['first line', 'second line']);
       expect(adapters['ch-qq']!.sent.last.text, 'first line\r\n\r\nsecond line');
       expect(adapters['ch-qq']!.sent.last.target.senderId, 'vip-openid');
 

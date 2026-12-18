@@ -6,7 +6,6 @@ import 'package:dear_friend/services/im/im_channel_adapter.dart';
 import 'package:dear_friend/services/im/im_channel_manager.dart';
 import 'package:dear_friend/services/im/im_pacing_scheduler.dart';
 import 'package:dear_friend/services/im/qq_official_bot_adapter.dart';
-import 'package:dear_friend/services/pacing_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -71,7 +70,7 @@ void main() {
       (raw: '$first\r\n$second', expected: '$first $second'),
       (raw: '@friend first\nsecond', expected: '@friend first second'),
       (raw: 'first  \nsecond', expected: 'first  \nsecond'),
-      (raw: '    code\nplain', expected: 'code\nplain'),
+      (raw: '    code\nplain', expected: '    code\nplain'),
       (raw: 'One\n\nTwo\r\nThree', expected: 'One\n\nTwo Three'),
       (
         raw: '- first\n  second\n- third',
@@ -90,14 +89,13 @@ void main() {
       );
       for (final item in sample) {
         final bubble = _planned(item.raw, binding).single;
-        expect(bubble.wireText, item.expected);
-        expect(bubble.text, PacingEngine.splitReply(item.raw).join('\n'));
+        expect(bubble.text, item.expected);
         expect(
           await manager.sendThrottledSegment(
             binding: binding,
             adapter: adapter,
             target: target,
-            text: bubble.wireText,
+            text: bubble.text,
             sequence: bubble.sequence,
             plannedDelay: bubble.delay,
           ),
@@ -124,45 +122,24 @@ void main() {
   test('OneBot QQ folds prose without collapsing deliberate single and overflow bubble boundaries', () {
     const raw = 'A\nB ||| C ||| D ||| E\nF ||| G ||| H\nI';
     final single = _planned(raw, _binding(ImChannelType.oneBotV11)).single;
-    expect(single.text, 'A\nB\nC\nD\nE\nF\nG\nH\nI');
-    expect(single.wireText, 'A B\nC\nD\nE F\nG\nH I');
+    expect(single.text, 'A B\nC\nD\nE F\nG\nH I');
 
     final split = _planned(
       raw,
       _binding(ImChannelType.oneBotV11, mode: ImPacingMode.followPersona),
     );
     expect(split.map((item) => item.sequence), [1, 2, 3, 4]);
-    expect(split.map((item) => item.text), ['A\nB', 'C', 'D', 'E\nF\nG\nH\nI']);
-    expect(split.map((item) => item.wireText), [
-      'A B',
-      'C',
-      'D',
-      'E F\nG\nH I',
-    ]);
+    expect(split.map((item) => item.text), ['A B', 'C', 'D', 'E F\nG\nH I']);
   });
 
-  test(
-    'WeChat delivery keeps previously established text in both pacing modes',
-    () {
-      const raw = 'First\nSecond ||| Third\nFourth';
-      final single = _planned(
-        raw,
-        _binding(ImChannelType.wechatClawBot),
-      ).single;
-      expect(single.text, 'First\nSecond\nThird\nFourth');
-      expect(single.wireText, single.text);
-      final split = _planned(
-        raw,
-        _binding(ImChannelType.wechatClawBot, mode: ImPacingMode.followPersona),
-      );
-      expect(split.map((item) => item.wireText), [
-        'First\nSecond',
-        'Third\nFourth',
-      ]);
-      expect(
-        split.map((item) => item.wireText),
-        split.map((item) => item.text),
-      );
-    },
-  );
+  test('WeChat-generated replies use the same prose normalization and pacing boundaries', () {
+    const raw = 'First\nSecond ||| Third\nFourth';
+    final single = _planned(raw, _binding(ImChannelType.wechatClawBot)).single;
+    expect(single.text, 'First Second\nThird Fourth');
+    final split = _planned(
+      raw,
+      _binding(ImChannelType.wechatClawBot, mode: ImPacingMode.followPersona),
+    );
+    expect(split.map((item) => item.text), ['First Second', 'Third Fourth']);
+  });
 }

@@ -30,6 +30,7 @@ import '../data/repositories/local_store.dart';
 import '../data/repositories/provider_policy_store.dart';
 import '../data/repositories/chat_draft_store.dart';
 import '../services/app_update_service.dart';
+import '../services/assistant_reply_text.dart';
 import '../services/chat_context_policy.dart';
 import '../services/chat_image_store.dart';
 import '../services/chat_album_storage.dart';

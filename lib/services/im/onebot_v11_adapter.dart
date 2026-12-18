@@ -468,13 +468,14 @@ class OneBotV11Adapter implements ImChannelAdapter {
     String text, {
     int sequence = 1,
   }) async {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return;
+    // The assistant output is already prepared. Trim only for the empty
+    // check: leading indentation can be part of a code block.
+    if (text.trim().isEmpty) return;
 
     final segments = [
       {
         'type': 'text',
-        'data': {'text': trimmed},
+        'data': {'text': text},
       },
     ];
 

@@ -220,7 +220,7 @@ void main() {
     final h = Harness((request) => switch (request.url.host) {
       'charlie.example' => answer('caption-from-vision-only'),
       'alpha.example' => failed(503, 'Service unavailable'),
-      _ => answer('backup replied'),
+      _ => answer('backup\nreplied'),
     });
     await h.open();
     addTearDown(h.close);
@@ -246,6 +246,10 @@ void main() {
     expect(h.requests[2].body, isNot(contains('data:image')));
     expect(h.requests.map((request) => request.body).join(), isNot(contains('secret-old-turn')));
     expect(h.state.messages.where((m) => m.content.contains('caption-from-vision-only')), isEmpty);
+    final generated = h.state.messages.last;
+    expect(generated.isError, isFalse);
+    expect(generated.content, 'backup replied');
+    expect((await h.store.getChatMessage(old, generated.id))?.content, generated.content);
   });
 
   test('reported and estimated counters and priced currency totals persist without entering backup', () async {

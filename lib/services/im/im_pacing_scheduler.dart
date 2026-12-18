@@ -2,20 +2,17 @@ import 'dart:math';
 
 import '../../data/models/im_channel_binding.dart';
 import '../pacing_engine.dart';
-import 'im_soft_line_breaks.dart';
+import '../assistant_reply_text.dart';
 
 class ImScheduledSegment {
   const ImScheduledSegment({
     required this.text,
-    required this.wireText,
     required this.delay,
     required this.sequence,
   });
 
+  /// One canonical assistant output, used by both persistence and delivery.
   final String text;
-
-  /// Presentation for delivery only, never persisted over the original bubble.
-  final String wireText;
   final Duration delay;
 
   /// 1-based sequence number (used as `msg_seq` on QQ Official passive replies).
@@ -59,31 +56,19 @@ class ImPacingScheduler {
     final useSplit =
         binding.pacingMode == ImPacingMode.followPersona &&
         personaHumanizedPacing;
-    final parts = PacingEngine.splitReplyParts(rawReply);
+    final parts = AssistantReplyText.prepareParts(rawReply);
+    if (parts.isEmpty) return const [];
     if (!useSplit) {
-      // Keep the existing single-message trimming and fallback behavior, but
-      // preserve paragraph/split boundaries separately for the wire.
-      final group = parts.length > 1
-          ? parts
-          : [
-              PacingReplyPart(
-                trimmed,
-                preserveLineBreaks:
-                    parts.isNotEmpty && parts.first.preserveLineBreaks,
-              ),
-            ];
       final firstDelayMs = min(900, max(350, minIntervalMs ~/ 2));
       return [
         ImScheduledSegment(
-          text: PacingEngine.joinForHistory(group),
-          wireText: textForDelivery(binding.type, group),
+          text: AssistantReplyText.joinParts(parts),
           delay: Duration(milliseconds: firstDelayMs),
           sequence: 1,
         ),
       ];
     }
 
-    if (parts.isEmpty) return const [];
     final capped = PacingEngine.groupParts(
       parts,
       maxBubbles: maxBubblesFor(binding.type),
@@ -93,7 +78,7 @@ class ImPacingScheduler {
     final scheduled = <ImScheduledSegment>[];
     for (var i = 0; i < capped.length; i++) {
       final group = capped[i];
-      final seg = PacingEngine.joinForHistory(group);
+      final seg = AssistantReplyText.joinParts(group);
       final Duration delay;
       if (i == 0) {
         final baseMs = PacingEngine.computeTypingDelay(
@@ -117,37 +102,10 @@ class ImPacingScheduler {
       }
 
       scheduled.add(
-        ImScheduledSegment(
-          text: seg,
-          wireText: textForDelivery(binding.type, group),
-          delay: delay,
-          sequence: i + 1,
-        ),
+        ImScheduledSegment(text: seg, delay: delay, sequence: i + 1),
       );
     }
 
     return scheduled;
-  }
-
-  /// QQ displays plain text, unlike the local Markdown assistant bubble.
-  /// Normalize within each part, never after joining distinct parts.
-  static String textForDelivery(
-    ImChannelType type,
-    List<PacingReplyPart> parts,
-  ) {
-    if (type == ImChannelType.wechatClawBot) {
-      return PacingEngine.joinForHistory(parts);
-    }
-    final output = StringBuffer();
-    for (var i = 0; i < parts.length; i++) {
-      final part = parts[i];
-      if (i > 0) output.write(part.separatorBefore);
-      output.write(
-        part.preserveLineBreaks
-            ? part.text
-            : normalizeImSoftLineBreaks(part.text),
-      );
-    }
-    return output.toString();
   }
 }

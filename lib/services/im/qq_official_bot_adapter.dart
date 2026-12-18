@@ -596,8 +596,9 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
     String text, {
     int sequence = 1,
   }) async {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return;
+    // The assistant output is already prepared. Trim only for the empty
+    // check: leading indentation can be part of a code block.
+    if (text.trim().isEmpty) return;
 
     final token = await _ensureAccessToken();
     final path = target.isGroup
@@ -605,7 +606,7 @@ class QqOfficialBotAdapter implements ImChannelAdapter {
         : '$_apiBase/v2/users/${Uri.encodeComponent(target.senderId)}/messages';
 
     final body = <String, dynamic>{
-      'content': trimmed,
+      'content': text,
       'msg_type': 0,
       if (target.replyToMessageId != null &&
           target.replyToMessageId!.isNotEmpty)
