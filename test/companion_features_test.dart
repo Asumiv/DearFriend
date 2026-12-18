@@ -1216,7 +1216,7 @@ void main() {
           m['content'].toString().contains('周末要去看牙医')), isFalse);
     });
 
-    test('AppState runs proactive cycle outside quiet hours, tracks unread dot, pushes to WeChat/OneBot, and avoids double-texting', () async {
+    test('AppState runs proactive cycle outside quiet hours, tracks unread dot, pushes to WeChat/QQ Official, and avoids double-texting', () async {
       SharedPreferences.setMockInitialValues({});
       DatabaseHelper.ensurePlatformInitialized();
       final dbHelper = DatabaseHelper(customPath: inMemoryDatabasePath);
@@ -1352,17 +1352,16 @@ void main() {
       expect(proactiveMsgs.length, 2);
       expect(proactiveMsgs.first.isFromExternalIm, isFalse);
 
-      // Delivered to WeChat ClawBot (2 bubbles) AND QQ Official (combined into 1 message to save quota).
+      // Both channels preserve the persona's two proactive bubbles.
       expect(adaptersById['ch-wx-pro']!.sent.length, 2);
       expect(
         adaptersById['ch-wx-pro']!.sent.first.target.contextToken,
         'ctx-saved-123',
       );
-      expect(adaptersById['ch-qq-pro']!.sent.length, 1);
-      expect(
-        adaptersById['ch-qq-pro']!.sent.single.text,
-        '好久没动静啦\n周末看牙医还顺利吗？',
-      );
+      final qqSent = adaptersById['ch-qq-pro']!.sent;
+      expect(qqSent.map((m) => m.text), ['好久没动静啦', '周末看牙医还顺利吗？']);
+      expect(qqSent.map((m) => m.sequence), [1, 2]);
+      expect(qqSent.map((m) => m.target.senderId), everyElement('qq_openid_1'));
 
       // 3. Running again 48h later without user reply -> anti-spam blocks!
       final secondCount = await state.runProactiveCheckCycle(

@@ -274,8 +274,8 @@ class ImChannelManager {
   /// Sends proactive check-in segments to any enabled external IM channel bound
   /// to [personaId] (WeChat ClawBot, OneBot v11, and QQ Official Bot).
   ///
-  /// For QQ Official Bot, multiple segments are combined into a single message
-  /// to respect Tencent's proactive quota. For HTTP-based channels (WeChat
+  /// QQ Official preserves the persona's bubbles unless the channel requests
+  /// a single message to save proactive quota. For HTTP-based channels (WeChat
   /// ClawBot and QQ Official), sending is allowed even while the receive loop
   /// is still in `connecting` / `reconnecting` state.
   Future<ProactiveImDeliveryResult> sendProactiveSegmentsForPersona({
@@ -316,7 +316,9 @@ class ImChannelManager {
       }
 
       attempted++;
-      final toSend = binding.type == ImChannelType.qqOfficial && segments.length > 1
+      final toSend = binding.type == ImChannelType.qqOfficial &&
+              binding.pacingMode == ImPacingMode.singleMessage &&
+              segments.length > 1
           ? <String>[segments.join('\n')]
           : segments;
 

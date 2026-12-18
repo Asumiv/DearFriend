@@ -368,6 +368,7 @@ void main() {
         appId: 'app-1',
         secret: 'sec-1',
         allowedSenderIdsRaw: 'vip-openid',
+        pacingMode: ImPacingMode.singleMessage,
         createdAt: now,
         updatedAt: now,
       );
@@ -404,11 +405,12 @@ void main() {
       final qqResult = await manager.sendProactiveSegmentsForPersona(
         personaId: 'persona-2',
         bindings: [oneBotBinding, qqBinding],
-        segments: const ['hello vip'],
+        segments: const ['hello', 'vip'],
       );
       expect(qqResult.deliveredCount, 1);
       expect(adapters['ch-qq']!.sent, hasLength(1));
       expect(adapters['ch-qq']!.sent.single.target.senderId, 'vip-openid');
+      expect(adapters['ch-qq']!.sent.single.text, 'hello\nvip');
 
       await manager.dispose();
     });
