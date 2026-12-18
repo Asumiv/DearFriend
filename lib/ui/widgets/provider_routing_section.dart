@@ -18,11 +18,9 @@ class ProviderRoutingSection extends StatefulWidget {
 }
 
 class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
-  String? _selectedId;
   bool _busy = false;
 
   ApiProviderConfig? _selected(AppState state) =>
-      state.providers.where((p) => p.id == _selectedId).firstOrNull ??
       state.providers.where((p) => p.id == state.defaultProviderId).firstOrNull ??
       state.providers.firstOrNull;
 
@@ -227,33 +225,6 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
     });
   }
 
-  Widget _sourcePicker(AppState state, ApiProviderConfig source) {
-    final l = context.l10n;
-    return LayoutBuilder(
-      key: const ValueKey('provider-model-panel'),
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 520;
-        final picker = _ProviderPicker(
-          label: compact ? l.apiRouteSource : null,
-          providers: state.providers,
-          selected: source.id,
-          onChanged: _busy ? null : (id) => setState(() => _selectedId = id),
-        );
-        if (compact) {
-          return Padding(padding: const EdgeInsets.all(16), child: picker);
-        }
-        return CladeSetRow(
-          leading: Icon(Icons.key_outlined, color: context.warm.primary, size: 19),
-          title: l.apiRouteSource,
-          trailing: SizedBox(
-            width: constraints.maxWidth * 0.54,
-            child: Semantics(label: l.apiRouteSource, child: picker),
-          ),
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -266,7 +237,6 @@ class _ProviderRoutingSectionState extends State<ProviderRoutingSection> {
           CladeSetCard(
             key: const ValueKey('provider-routes-panel'),
             children: [
-              _sourcePicker(state, source),
               _routeRow(state, source, ProviderRouteKind.fallback),
               _routeRow(state, source, ProviderRouteKind.vision),
               if (state.providers.length < 2)

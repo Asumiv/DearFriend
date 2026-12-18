@@ -92,15 +92,14 @@ void main() {
     expect(off, findsNWidgets(2));
     expect(find.textContaining('No priced usage yet'), findsOneWidget);
     final configure = inRoutingSection(find.widgetWithText(OutlinedButton, 'Configure')).first;
-    final modelPanel = find.byKey(const ValueKey('provider-model-panel'));
     final routesPanel = find.byKey(const ValueKey('provider-routes-panel'));
     final usagePanel = find.byKey(const ValueKey('provider-usage-panel'));
     final routeTitle = inRoutingSection(find.text('Automatic fallback'));
-    expect(modelPanel, findsOneWidget);
+    expect(inRoutingSection(find.text(AppL10n.en.apiRouteSource)), findsNothing);
     expect(routesPanel, findsOneWidget);
     expect(usagePanel, findsOneWidget);
     expect(tester.widget<Text>(find.text('Endpoint routing and usage')).style?.fontSize, 20);
-    expect(find.descendant(of: routesPanel, matching: modelPanel), findsOneWidget);
+    expect(inRoutingSection(find.byType(DropdownButton<String>)), findsNothing);
     expect(inRoutingSection(find.text('Current model capabilities')), findsNothing);
     expect(inRoutingSection(find.text('Discover model capabilities')), findsNothing);
     expect(inRoutingSection(find.text('Manual override')), findsNothing);
@@ -164,6 +163,19 @@ void main() {
     expect(state.providerRoute(source, ProviderRouteKind.vision), isNull);
     expect(attempts, 0);
 
+    Future<void> selectCard(ApiProviderConfig provider) async {
+      final card = find.text(provider.name);
+      await tester.ensureVisible(card);
+      await completeTransition();
+      await tester.tap(card);
+      await completeTransition();
+      expect(state.defaultProviderId, provider.id);
+    }
+
+    await selectCard(target);
+    expect(off, findsNWidgets(2));
+    await selectCard(source);
+    expect(inRoutingSection(endpoint(target.normalizedBaseUrl)), findsOneWidget);
     final revoke = inRoutingSection(find.widgetWithText(TextButton, 'Revoke'));
     await tester.ensureVisible(revoke);
     await completeTransition();
@@ -188,6 +200,7 @@ void main() {
     await tester.ensureVisible(visionTitle);
     await completeTransition();
     expect(Theme.of(tester.element(routesPanel)).brightness, Brightness.dark);
+    expect(inRoutingSection(find.text(narrow.apiRouteSource)), findsNothing);
     expect(inRoutingSection(find.text(narrow.apiRouteApproved)), findsOneWidget);
     expect(inRoutingSection(endpoint(target.normalizedBaseUrl)), findsOneWidget);
     final compactConfigure = inRoutingSection(find.widgetWithText(OutlinedButton, narrow.apiRouteConfigure)).last;
