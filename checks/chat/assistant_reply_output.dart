@@ -227,12 +227,15 @@ void main() {
     const partial = 'An unfinished line wrapped across two deltas';
     await _until(() => h.state.streamingContentNotifier.value == partial, 'partial output');
     expect(h.generated, isEmpty);
-    h.state.stopGeneration();
-    await send.timeout(const Duration(seconds: 3));
-    await _until(() => h.generated.isNotEmpty, 'the partial reply to be saved');
+    final stopped = h.state.stopGeneration();
+    await Future.wait([send, stopped]).timeout(const Duration(seconds: 3));
     final saved = h.generated.single;
     expect(saved.content, partial);
     expect(await h.rawBody(saved), partial);
+    final stored = (await h.store.getMessages(h.owner)).where((row) =>
+        row.role == MessageRole.assistant && row.groupId != null);
+    expect(stored.map((row) => row.id), [saved.id]);
+    expect((await h.store.getPersona(h.owner))!.turnsSinceMemoryExtract, 1);
     expect(h.state.streamingContent, isEmpty);
   });
 

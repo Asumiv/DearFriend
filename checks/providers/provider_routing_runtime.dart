@@ -186,9 +186,9 @@ void main() {
     await h.state.setProviderRoute(primary, backup, kind: ProviderRouteKind.fallback);
     final send = h.state.sendMessage('stop this');
     await entered.future;
-    h.state.stopGeneration();
+    final stopped = h.state.stopGeneration();
     release.complete();
-    await send.timeout(const Duration(seconds: 2));
+    await Future.wait([send, stopped]).timeout(const Duration(seconds: 2));
     expect(h.hosts, ['alpha.example']);
     expect(h.userTurns, hasLength(1));
   });

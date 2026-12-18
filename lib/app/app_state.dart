@@ -680,7 +680,9 @@ class AppState extends ChangeNotifier {
 
   void skipPacing() => _ChatActions(this)._skipPacingImpl();
 
-  void stopGeneration() => _ChatActions(this)._stopGenerationImpl();
+  /// Cancels generation and completes after saving the partial turn, if any.
+  Future<void> stopGeneration() =>
+      _flushAndStopGeneration(savePartial: true, recordTurn: true);
 
   Future<void> _flushAndStopGeneration({
     required bool savePartial,

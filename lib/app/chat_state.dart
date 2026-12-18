@@ -483,10 +483,6 @@ extension _ChatActions on AppState {
     }
   }
 
-  void _stopGenerationImpl() {
-    unawaited(_flushAndStopGeneration(savePartial: true, recordTurn: true));
-  }
-
   Future<void> _flushAndStopGeneration({
     required bool savePartial,
     required bool recordTurn,

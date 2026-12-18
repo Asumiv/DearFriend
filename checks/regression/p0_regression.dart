@@ -262,10 +262,10 @@ void main() {
       final sendFuture = appState.sendMessage('测试打断流式');
       await firstChunkDelivered.future.timeout(const Duration(seconds: 2));
 
-      appState.stopGeneration();
+      final stopped = appState.stopGeneration();
 
       // Before the fix, sendFuture hung forever because streamDone never completed.
-      await sendFuture.timeout(const Duration(seconds: 2));
+      await Future.wait([sendFuture, stopped]).timeout(const Duration(seconds: 2));
       expect(abortTriggered, isTrue);
       expect(appState.isGenerating, isFalse);
 
