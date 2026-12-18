@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../data/models/im_channel_binding.dart';
+import '../pacing_engine.dart';
+import 'im_pacing_scheduler.dart';
 import 'im_channel_adapter.dart';
 import 'onebot_v11_adapter.dart';
 import 'qq_official_bot_adapter.dart';
@@ -282,6 +284,7 @@ class ImChannelManager {
     required String personaId,
     required List<ImChannelBinding> bindings,
     required List<String> segments,
+    List<List<PacingReplyPart>>? sourceParts,
     Future<bool> Function()? maySend,
   }) async {
     if (_disposed || segments.isEmpty) {
@@ -316,11 +319,31 @@ class ImChannelManager {
       }
 
       attempted++;
-      final toSend = binding.type == ImChannelType.qqOfficial &&
-              binding.pacingMode == ImPacingMode.singleMessage &&
-              segments.length > 1
-          ? <String>[segments.join('\n')]
-          : segments;
+      final collapse = binding.type == ImChannelType.qqOfficial &&
+          binding.pacingMode == ImPacingMode.singleMessage &&
+          segments.length > 1;
+      final List<String> toSend;
+      if (binding.type == ImChannelType.wechatClawBot) {
+        toSend = segments;
+      } else {
+        // The caller retains source pieces when it had to cap proactive
+        // bubbles. Never normalize a string whose LFs already join bubbles.
+        final partsBySegment = sourceParts ?? [
+          for (final segment in segments)
+            [PacingReplyPart(segment, separatorBefore: '\n')],
+        ];
+        if (collapse) {
+          toSend = [ImPacingScheduler.textForDelivery(
+            binding.type,
+            [for (final group in partsBySegment) ...group],
+          )];
+        } else {
+          toSend = [
+            for (final group in partsBySegment)
+              ImPacingScheduler.textForDelivery(binding.type, group),
+          ];
+        }
+      }
 
       try {
         var sentAny = false;

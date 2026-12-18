@@ -945,7 +945,7 @@ void main() {
             'choices': [
               {
                 'message': {
-                  'content': '收到啦 ||| 刚在发呆 ||| 今天累不累 ||| 晚上早点歇着 ||| 记得吃晚饭',
+                  'content': '收到啦\n我看到了 ||| 刚在发呆 ||| 今天累不累 ||| 晚上早点歇着 ||| 记得吃晚饭',
                 },
               },
             ],
@@ -1027,7 +1027,7 @@ void main() {
         // QQ Official passive cap = 4 bubbles, tail merged with newline.
         expect(fakeAdapter.sent.length, 4);
         expect(fakeAdapter.sent.map((e) => e.sequence).toList(), [1, 2, 3, 4]);
-        expect(fakeAdapter.sent[0].text, '收到啦');
+        expect(fakeAdapter.sent[0].text, '收到啦 我看到了');
         expect(fakeAdapter.sent[3].text, '晚上早点歇着\n记得吃晚饭');
         // Native typing indicator turns on during reply & turns off at the end.
         expect(fakeAdapter.typingEvents.first, isTrue);
@@ -1035,6 +1035,11 @@ void main() {
 
         // Switching to that persona in UI reveals merged QQ history with source tag.
         await state.selectPersona(inactivePersona.id);
+        expect(
+          state.messages.any((m) => m.source == ImChannelType.qqOfficial.messageSource &&
+              m.role == MessageRole.assistant && m.content == '收到啦\n我看到了'),
+          isTrue,
+        );
         final qqMsgs = state.messages
             .where((m) => m.source == ImChannelType.qqOfficial.messageSource)
             .toList();

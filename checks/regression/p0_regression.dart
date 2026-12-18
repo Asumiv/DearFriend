@@ -19,6 +19,7 @@ import 'package:dear_friend/services/im/im_channel_adapter.dart';
 import 'package:dear_friend/services/im/im_channel_manager.dart';
 import 'package:dear_friend/services/im/wechat_clawbot_adapter.dart';
 import 'package:dear_friend/services/openai_chat_service.dart';
+import 'package:dear_friend/services/pacing_engine.dart';
 import 'package:dear_friend/services/sync/cloud_sync_coordinator.dart';
 import 'package:dear_friend/services/sync/cloud_sync_engine.dart';
 import 'package:dear_friend/services/sync/cloud_sync_transport.dart';
@@ -411,6 +412,22 @@ void main() {
       expect(adapters['ch-qq']!.sent, hasLength(1));
       expect(adapters['ch-qq']!.sent.single.target.senderId, 'vip-openid');
       expect(adapters['ch-qq']!.sent.single.text, 'hello\nvip');
+
+      final proactiveParts = PacingEngine.groupParts(
+        PacingEngine.splitReplyParts('first\nline\r\n\r\nsecond\nline'),
+        maxBubbles: 2,
+      );
+      final originalBubbles = proactiveParts.map(PacingEngine.joinForHistory).toList();
+      final formatted = await manager.sendProactiveSegmentsForPersona(
+        personaId: 'persona-2',
+        bindings: [qqBinding],
+        segments: originalBubbles,
+        sourceParts: proactiveParts,
+      );
+      expect(formatted.deliveredCount, 1);
+      expect(originalBubbles, ['first\nline', 'second\nline']);
+      expect(adapters['ch-qq']!.sent.last.text, 'first line\r\n\r\nsecond line');
+      expect(adapters['ch-qq']!.sent.last.target.senderId, 'vip-openid');
 
       await manager.dispose();
     });

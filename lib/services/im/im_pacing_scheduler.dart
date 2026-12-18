@@ -2,15 +2,20 @@ import 'dart:math';
 
 import '../../data/models/im_channel_binding.dart';
 import '../pacing_engine.dart';
+import 'im_soft_line_breaks.dart';
 
 class ImScheduledSegment {
   const ImScheduledSegment({
     required this.text,
+    required this.wireText,
     required this.delay,
     required this.sequence,
   });
 
   final String text;
+
+  /// Presentation for delivery only, never persisted over the original bubble.
+  final String wireText;
   final Duration delay;
 
   /// 1-based sequence number (used as `msg_seq` on QQ Official passive replies).
@@ -51,45 +56,59 @@ class ImPacingScheduler {
       ImChannelBinding.maxAllowedReplyIntervalMs,
     );
 
-    final useSplit = binding.pacingMode == ImPacingMode.followPersona &&
+    final useSplit =
+        binding.pacingMode == ImPacingMode.followPersona &&
         personaHumanizedPacing;
-
+    final parts = PacingEngine.splitReplyParts(rawReply);
     if (!useSplit) {
-      // If the persona prompt still emitted explicit `|||` delimiters, join
-      // them cleanly so raw delimiters are never sent out to QQ.
-      final cleanedParts = PacingEngine.splitReply(trimmed, enabled: true);
-      final singleText = cleanedParts.length > 1
-          ? cleanedParts.join('\n')
-          : trimmed;
+      // Keep the existing single-message trimming and fallback behavior, but
+      // preserve paragraph/split boundaries separately for the wire.
+      final group = parts.length > 1
+          ? parts
+          : [
+              PacingReplyPart(
+                trimmed,
+                preserveLineBreaks:
+                    parts.isNotEmpty && parts.first.preserveLineBreaks,
+              ),
+            ];
       final firstDelayMs = min(900, max(350, minIntervalMs ~/ 2));
       return [
         ImScheduledSegment(
-          text: singleText,
+          text: PacingEngine.joinForHistory(group),
+          wireText: textForDelivery(binding.type, group),
           delay: Duration(milliseconds: firstDelayMs),
           sequence: 1,
         ),
       ];
     }
 
-    final split = PacingEngine.splitReply(trimmed, enabled: true);
-    if (split.isEmpty) return const [];
-
-    final capped = _capSegments(split, maxBubbles: maxBubblesFor(binding.type));
-    final extraSlowdownMs =
-        binding.type == ImChannelType.oneBotV11 ? 750 : 500;
+    if (parts.isEmpty) return const [];
+    final capped = PacingEngine.groupParts(
+      parts,
+      maxBubbles: maxBubblesFor(binding.type),
+    );
+    final extraSlowdownMs = binding.type == ImChannelType.oneBotV11 ? 750 : 500;
 
     final scheduled = <ImScheduledSegment>[];
     for (var i = 0; i < capped.length; i++) {
-      final seg = capped[i];
+      final group = capped[i];
+      final seg = PacingEngine.joinForHistory(group);
       final Duration delay;
       if (i == 0) {
-        final baseMs = PacingEngine.computeTypingDelay(seg, index: 0)
-            .inMilliseconds;
+        final baseMs = PacingEngine.computeTypingDelay(
+          seg,
+          index: 0,
+        ).inMilliseconds;
         final jitterMs = rng.nextInt(220);
-        delay = Duration(milliseconds: min(1150, max(400, baseMs + 160)) + jitterMs);
+        delay = Duration(
+          milliseconds: min(1150, max(400, baseMs + 160)) + jitterMs,
+        );
       } else {
-        final baseTypingMs =
-            PacingEngine.computeTypingDelay(seg, index: i).inMilliseconds;
+        final baseTypingMs = PacingEngine.computeTypingDelay(
+          seg,
+          index: i,
+        ).inMilliseconds;
         final slowedMs = baseTypingMs + extraSlowdownMs;
         final upperBoundMs = max(minIntervalMs, 3400);
         final clampedMs = slowedMs.clamp(minIntervalMs, upperBoundMs);
@@ -100,6 +119,7 @@ class ImPacingScheduler {
       scheduled.add(
         ImScheduledSegment(
           text: seg,
+          wireText: textForDelivery(binding.type, group),
           delay: delay,
           sequence: i + 1,
         ),
@@ -109,13 +129,25 @@ class ImPacingScheduler {
     return scheduled;
   }
 
-  static List<String> _capSegments(
-    List<String> parts, {
-    required int maxBubbles,
-  }) {
-    if (parts.length <= maxBubbles) return parts;
-    final head = parts.sublist(0, maxBubbles - 1);
-    final tail = parts.sublist(maxBubbles - 1).join('\n');
-    return [...head, tail];
+  /// QQ displays plain text, unlike the local Markdown assistant bubble.
+  /// Normalize within each part, never after joining distinct parts.
+  static String textForDelivery(
+    ImChannelType type,
+    List<PacingReplyPart> parts,
+  ) {
+    if (type == ImChannelType.wechatClawBot) {
+      return PacingEngine.joinForHistory(parts);
+    }
+    final output = StringBuffer();
+    for (var i = 0; i < parts.length; i++) {
+      final part = parts[i];
+      if (i > 0) output.write(part.separatorBefore);
+      output.write(
+        part.preserveLineBreaks
+            ? part.text
+            : normalizeImSoftLineBreaks(part.text),
+      );
+    }
+    return output.toString();
   }
 }

@@ -214,14 +214,13 @@ extension _ProactiveActions on AppState {
         return const ProactiveCheckinOutcome(sent: false);
       }
 
-      final split = PacingEngine.splitReply(
+      final parts = PacingEngine.splitReplyParts(
         rawReply,
         enabled: persona.humanizedPacing,
       );
-      if (split.isEmpty) return const ProactiveCheckinOutcome(sent: false);
-      final segments = split.length > 2
-          ? [split.first, split.sublist(1).join('\n')]
-          : split;
+      if (parts.isEmpty) return const ProactiveCheckinOutcome(sent: false);
+      final sourceParts = PacingEngine.groupParts(parts, maxBubbles: 2);
+      final segments = sourceParts.map(PacingEngine.joinForHistory).toList(growable: false);
 
       final latestPersona = await _store.getPersona(personaId);
       if (latestPersona == null || latestPersona.roster.archived || (!manual && latestPersona.roster.muted) || _disposed) {
@@ -292,6 +291,7 @@ extension _ProactiveActions on AppState {
           personaId: personaId,
           bindings: _imChannels,
           segments: segments,
+          sourceParts: sourceParts,
           maySend: () async => !_disposed && (await _store.getPersona(personaId))?.roster.quiet == false,
         );
       }

@@ -356,7 +356,7 @@ extension _ImActions on AppState {
           binding: binding,
           adapter: adapter,
           target: message.target,
-          text: seg.text,
+          text: seg.wireText,
           sequence: seg.sequence,
           plannedDelay: seg.delay,
         );
