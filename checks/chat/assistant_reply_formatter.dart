@@ -26,7 +26,25 @@ void main() {
     expect(AssistantReplyText.joinParts(const []), isEmpty);
   });
 
-  test('deliberate delimiters remain boundaries through pacing and overflow', () {
+  test('a single chat bubble uses spaces for wrapped and merged sentences', () {
+    const lines = ['你是复读机吗', '一天天只会这一句', '滚远点 别碍眼'];
+    const expected = '你是复读机吗 一天天只会这一句 滚远点 别碍眼';
+    for (final separator in ['\n', '\r\n', '\\\n', '\\\r\n', ' \\\n  ']) {
+      final raw = lines.join(separator);
+      expect(AssistantReplyText.preview(raw), expected);
+      expect(AssistantReplyText.complete(raw), expected);
+      expect(AssistantReplyText.prepareParts(raw).single.text, expected);
+    }
+    for (final separator in [' ||| ', ' ｜｜｜ ', '\n\n']) {
+      final parts = AssistantReplyText.prepareParts(lines.join(separator));
+      expect(parts.map((part) => part.text), lines);
+      expect(AssistantReplyText.joinParts(parts), expected);
+    }
+    const code = 'inline \x60a\\\nb\x60\nnext';
+    expect(AssistantReplyText.complete(code), 'inline \x60a\\\nb\x60 next');
+  });
+
+  test('merged chat fragments use spaces only inside the overflow bubble', () {
     const raw =
         'One\nline\n|||\r\nTwo\r\nline ||| Three ｜｜｜ Four ||| Five\nline ||| Six';
     final parts = AssistantReplyText.prepareParts(raw);
@@ -43,7 +61,7 @@ void main() {
       'One line',
       'Two line',
       'Three',
-      'Four\nFive line\nSix',
+      'Four Five line Six',
     ]);
     expect(AssistantReplyText.complete('Start ||| end'), 'Start ||| end');
   });
@@ -58,7 +76,7 @@ void main() {
       expect(parts.map((p) => p.text), ['first line', 'second line']);
       expect(parts.last.separatorBefore, separator);
       expect(
-        AssistantReplyText.joinParts(parts),
+        AssistantReplyText.joinParts(parts, preserveParagraphs: true),
         'first line'
         '$separator'
         'second line',

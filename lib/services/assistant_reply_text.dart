@@ -28,14 +28,27 @@ abstract final class AssistantReplyText {
     ];
   }
 
-  /// Join a group of preformatted parts without treating its separators as
-  /// prose. A group starts with its first part's text, not its old boundary.
-  static String joinParts(List<PacingReplyPart> prepared) {
+  /// Merge short chat fragments into one bubble without inserting line breaks.
+  /// Keep Markdown blocks on their own lines and preserve authored paragraphs
+  /// when a channel sends the complete reply as one message.
+  static String joinParts(
+    List<PacingReplyPart> prepared, {
+    bool preserveParagraphs = false,
+  }) {
+    if (prepared.length == 1) return prepared.single.text;
     final output = StringBuffer();
+    var previousBlock = false;
     for (var i = 0; i < prepared.length; i++) {
       final part = prepared[i];
-      if (i > 0) output.write(part.separatorBefore);
+      final block = _fallbackWouldSplitBlock.hasMatch(part.text) ||
+          _blockMayContainLiteralDelimiters.hasMatch(part.text);
+      if (i > 0) {
+        final keepBreak = previousBlock || block ||
+            (preserveParagraphs && part.separatorBefore != '\n');
+        output.write(keepBreak ? part.separatorBefore : ' ');
+      }
       output.write(part.text);
+      previousBlock = block;
     }
     return output.toString();
   }

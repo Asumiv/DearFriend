@@ -1,7 +1,7 @@
 import 'package:markdown/markdown.dart' as md;
 
-/// Folds ordinary prose wraps for a plain-text IM route without reserializing
-/// Markdown. Only the whitespace around confirmed soft breaks changes.
+/// Fold prose wraps and Markdown backslash breaks in fresh chat replies
+/// without reserializing Markdown or editing code and other block content.
 String normalizeImSoftLineBreaks(String raw) {
   if (!raw.contains('\n')) return raw;
 
@@ -33,10 +33,10 @@ String normalizeImSoftLineBreaks(String raw) {
   if (lines.length < 2) return raw;
 
   final prose = _TopLevelProse();
-  final softBreaks = _SoftBreaks();
+  final breaks = _ProseBreaks();
   final document = md.Document(
     extensionSet: md.ExtensionSet.gitHubFlavored,
-    inlineSyntaxes: [softBreaks],
+    inlineSyntaxes: [breaks],
     encodeHtml: false,
   );
   final parser = md.BlockParser(lines, document);
@@ -54,7 +54,7 @@ String normalizeImSoftLineBreaks(String raw) {
   try {
     parser.parseLines();
     for (final (from, to, paragraph) in prose.ranges) {
-      softBreaks.offsets.clear();
+      breaks.offsets.clear();
       document.parseInline(paragraph);
       var inlineOffset = -1;
       var insidePossibleList = false;
@@ -66,8 +66,9 @@ String normalizeImSoftLineBreaks(String raw) {
         // An ordered list starting above 1 does not interrupt a Markdown
         // paragraph. Keep those possible lists and lazy continuations anyway.
         insidePossibleList |= _listMarker.hasMatch(left.content);
+        final markerLength = breaks.offsets[inlineOffset];
         if (!left.hasLf ||
-            !softBreaks.offsets.contains(inlineOffset) ||
+            markerLength == null ||
             insidePossibleList ||
             _listMarker.hasMatch(right.content) ||
             _indent.hasMatch(left.content) ||
@@ -77,7 +78,7 @@ String normalizeImSoftLineBreaks(String raw) {
           continue;
         }
 
-        var beforeEnd = left.content.length;
+        var beforeEnd = left.content.length - markerLength;
         var hardSpace = false;
         while (beforeEnd > 0 &&
             _isHorizontal(left.content.codeUnitAt(beforeEnd - 1))) {
@@ -169,16 +170,16 @@ class _TopLevelProse extends md.ParagraphSyntax {
   }
 }
 
-class _SoftBreaks extends md.InlineSyntax {
-  _SoftBreaks() : super(r'\n', startCharacter: 0x0a);
+class _ProseBreaks extends md.InlineSyntax {
+  _ProseBreaks() : super(r'\\?\n');
 
-  final offsets = <int>{};
+  // LF offset in the parsed paragraph -> length of its backslash marker.
+  final offsets = <int, int>{};
 
   @override
   bool onMatch(md.InlineParser parser, Match match) {
-    // Hard breaks, inline code, and multiline HTML or link destinations
-    // consume their own LF before the parser can match it here.
-    offsets.add(match.start);
+    // Code spans, HTML and link destinations consume their own LF first.
+    offsets[match.end - 1] = match.end - match.start - 1;
     parser.addNode(md.Text('\n'));
     return true;
   }

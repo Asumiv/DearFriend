@@ -259,7 +259,9 @@ void main() {
       expect(system, isNot(contains('刚刚看到你的消息啦')));
       final bubbles = h.generated.skip(before).toList();
       expect(bubbles, hasLength(count));
-      expect((await Future.wait(bubbles.map(h.rawBody))).join('\n'), '甲\n乙\n丙\n丁\n戊');
+      final stored = await Future.wait(bubbles.map(h.rawBody));
+      expect(bubbles.map((bubble) => bubble.content), stored);
+      expect(stored.join(' '), '甲 乙 丙 丁 戊');
     }
   });
 

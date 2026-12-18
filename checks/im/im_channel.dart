@@ -136,7 +136,7 @@ void main() {
       expect(planned.length, 4);
       expect(planned.map((e) => e.sequence).toList(), [1, 2, 3, 4]);
       expect(planned[0].text, '第一句');
-      expect(planned[3].text, '第四句\n第五句\n第六句');
+      expect(planned[3].text, '第四句 第五句 第六句');
       expect(planned[0].delay.inMilliseconds, inInclusiveRange(400, 1400));
       expect(planned[1].delay.inMilliseconds, greaterThanOrEqualTo(1500));
     });
@@ -150,7 +150,7 @@ void main() {
         reply, personaHumanizedPacing: true, binding: binding, pacingTarget: 2,
       ).map((segment) => segment.text);
 
-      expect(plan('第一句 ||| 第二句 ||| 第三句'), ['第一句', '第二句\n第三句']);
+      expect(plan('第一句 ||| 第二句 ||| 第三句'), ['第一句', '第二句 第三句']);
       expect(plan('好呀'), ['好呀']);
     });
 
@@ -173,7 +173,7 @@ void main() {
       );
 
       expect(planned.length, 1);
-      expect(planned.first.text, '刚到家\n准备做饭');
+      expect(planned.first.text, '刚到家 准备做饭');
       expect(planned.first.text, isNot(contains('|||')));
     });
 
@@ -1040,11 +1040,11 @@ void main() {
         // The final typing-off signal follows the async save and turn update.
         await fakeAdapter.replyFinished.future.timeout(const Duration(seconds: 5));
 
-        // QQ Official passive cap = 4 bubbles, tail merged with newline.
+        // QQ Official passive cap = 4 bubbles, tail merged with a space.
         expect(fakeAdapter.sent.length, 4);
         expect(fakeAdapter.sent.map((e) => e.sequence).toList(), [1, 2, 3, 4]);
         expect(fakeAdapter.sent[0].text, '收到啦 我看到了');
-        expect(fakeAdapter.sent[3].text, '晚上早点歇着\n记得吃晚饭');
+        expect(fakeAdapter.sent[3].text, '晚上早点歇着 记得吃晚饭');
         // Native typing indicator turns on during reply & turns off at the end.
         expect(fakeAdapter.typingEvents.first, isTrue);
         expect(fakeAdapter.typingEvents.last, isFalse);
