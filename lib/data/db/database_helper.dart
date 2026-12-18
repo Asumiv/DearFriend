@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -63,6 +64,22 @@ class DatabaseHelper {
         _openingDatabase = null;
       }
     }
+  }
+
+  /// Called by the startup page only after the user confirms archiving.
+  /// Never follow a database path supplied by the exception; resolve our
+  /// normal application-support directory independently.
+  Future<void> archiveUnsafePreview(UnsafeLegacyProfileException error) async {
+    if (kIsWeb || !Platform.isWindows || customPath != null ||
+        _openingDatabase != null || (_database?.isOpen ?? false)) {
+      throw StateError('Automatic preview archiving is unavailable');
+    }
+    ensurePlatformInitialized();
+    final directory = profileDirectory ??
+        (legacyMediaRoot ?? await getApplicationSupportDirectory()).path;
+    const channel = MethodChannel('dearfriend/preview_recovery');
+    await archiveUnsafePreviewProfile(directory, error, archiveFiles: (root) =>
+        channel.invokeMethod<void>('archive', root));
   }
 
   Future<Database> _openDatabase() async {

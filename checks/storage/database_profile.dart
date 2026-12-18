@@ -242,6 +242,105 @@ void main() {
     );
   }
 
+  test('one-click rechecks eligibility, imports scoped rows and keeps recovery', () async {
+    final dir = await _freshDir();
+    final source = p.join(dir.path, _oldName);
+    final error = UnsafeLegacyProfileException(source);
+    final archive = File(error.recoveryPath);
+    final db = await _portableLegacy(dir.path, version: 17, preview: true);
+    try {
+      await _seed(db);
+      await db.update('messages', {'qq_member': 'synthetic member'});
+    } finally {
+      await db.close();
+    }
+    await expectLater(resolveDatabaseProfile(dir.path), throwsA(isA<UnsafeLegacyProfileException>()));
+    await archiveUnsafePreviewProfile(dir.path,error,archiveFiles:(root) async {
+      expect(root, dir.path);
+      await archive.parent.create();
+      final dest = archive.path;
+      for (final suffix in ['','-wal','-shm']) {
+        final original=File('$source$suffix');
+        if (await original.exists()) await original.rename('$dest$suffix');
+      }
+    });
+    final originalBytes = await archive.readAsBytes();
+    final protectedPath=await resolveDatabaseProfile(dir.path);
+    final isolated=await openDatabase(protectedPath, singleInstance:false);
+    try {
+      expect((await isolated.query('messages')).first['qq_member'],'synthetic member');
+    } finally { await isolated.close(); }
+    expect(await File(source).exists(),isFalse);
+    expect(await archive.readAsBytes(),originalBytes);
+  });
+
+  test('stale actions, manual collisions and unrelated sources never invoke archiver', () async {
+    final dir = await _freshDir();
+    final source = p.join(dir.path, _oldName);
+    final error = UnsafeLegacyProfileException(source);
+    final db=await _portableLegacy(dir.path);
+    await db.close();
+    var calls=0;
+    Future<void> unexpected(String _) async { calls++; }
+    await expectLater(archiveUnsafePreviewProfile(dir.path,error,archiveFiles:unexpected),throwsStateError);
+    await expectLater(archiveUnsafePreviewProfile(dir.path,UnsafeLegacyProfileException(p.join(dir.path,'other.db')),archiveFiles:unexpected),throwsStateError);
+    final archive=File(error.recoveryPath);
+    await archive.parent.create();
+    await File(source).copy(archive.path);
+    await expectLater(archiveUnsafePreviewProfile(dir.path,error,archiveFiles:unexpected),
+      throwsA(isA<UnsafeLegacyProfileException>().having((e)=>e.canArchive,'eligible',isFalse)));
+    expect(calls,0);
+  });
+
+  test('interrupted native archive never creates an empty or partial profile', () async {
+    final dir=await _freshDir();
+    final source=p.join(dir.path,_oldName);
+    final recovery=File(UnsafeLegacyProfileException(source).recoveryPath);
+    await recovery.parent.create();
+    final marker=File(p.join(recovery.parent.path,'.df-archive-v1'));
+    await marker.writeAsString('fixture intent is verified by native backend');
+    final protected=File(p.join(dir.path,_newName));
+    await expectLater(resolveDatabaseProfile(dir.path),throwsA(isA<UnsafeLegacyProfileException>()
+        .having((e)=>e.archivePending && e.canArchive,'resume possible',isTrue)));
+    expect(await protected.exists(),isFalse);
+    await protected.writeAsString('already present: never replace it');
+    await expectLater(resolveDatabaseProfile(dir.path),throwsA(isA<UnsafeLegacyProfileException>()
+        .having((e)=>e.protectedProfileExists && !e.canArchive,'refuse',isTrue)));
+    expect(await protected.readAsString(),'already present: never replace it');
+  });
+  test('Windows startup backup keeps committed WAL and really upgrades a preview to v18', () async {
+    final dir=await _freshDir();
+    final source=p.join(dir.path,_oldName);
+    final recovered=File(UnsafeLegacyProfileException(source).recoveryPath);
+    await recovered.parent.create();
+    // Already archived synthetic group. Keep a reader/writer open only to
+    // keep committed WAL frames present while testing the read-only snapshot.
+    final fixture=DatabaseHelper(customPath:recovered.path);
+    final preview=await fixture.database;
+    try {
+      await preview.rawQuery('PRAGMA wal_autocheckpoint = 0');
+      await preview.insert('personas',{'id':'fixture','name':'fixture','created_at':1,'updated_at':1});
+      await preview.setVersion(17);
+      await preview.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+      await preview.insert('messages',{'id':'wal-row','persona_id':'fixture','role':'user',
+        'content':'only in committed WAL','created_at':2,'qq_member':'fixture-member'});
+      final wal=File('${recovered.path}-wal');
+      final walBefore=await wal.readAsBytes();
+      final mainBefore=await recovered.readAsBytes();
+      expect(walBefore,isNotEmpty);
+      final app=DatabaseHelper(profileDirectory:dir.path, legacyMediaRoot:dir);
+      try {
+        final protected=await app.database;
+        expect(await protected.getVersion(),18);
+        final row=(await protected.query('messages',where:'id=?',whereArgs:['wal-row'])).single;
+        expect(row['qq_member'],'fixture-member');
+        expect(row['content'],'only in committed WAL');
+        expect(await wal.readAsBytes(),walBefore);
+        expect(await recovered.readAsBytes(),mainBefore);
+        expect(await File(source).exists(),isFalse);
+      } finally { await app.close(); }
+    } finally { await fixture.close(); }
+  },skip:!Platform.isWindows);
   test('explicit preview archive recovers member data and rejects competing legacy files', () async {
     final dir = await _freshDir();
     final legacy = await _portableLegacy(dir.path, version: 17, preview: true);

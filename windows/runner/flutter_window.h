@@ -55,6 +55,8 @@ class FlutterWindow : public Win32Window {
   // Custom desktop window control channel (drag, min/max/close, tray).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      preview_archive_channel_;
   bool last_maximized_ = false;
 
   // System tray state (default: minimize to tray on close).
