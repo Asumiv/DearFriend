@@ -2,6 +2,18 @@ import 'dart:typed_data';
 
 import '../../data/models/cloud_sync_models.dart';
 
+/// Fixed diagnostic values only. Never persist a Graph URL, response message,
+/// request header, filename, or provider string.
+enum CloudSyncRequestStep {
+  connect, folderRead, folderCreate, metadata, download, upload,
+  uploadSession, uploadChunk, directoryList, remove,
+}
+
+enum SafeGraphError {
+  badRequest, invalidRequest, invalidArgument, notSupported,
+  nameAlreadyExists, itemNotFound, accessDenied, quotaLimitReached,
+}
+
 /// Error thrown by cloud sync transports (OneDrive / WebDAV).
 class CloudSyncTransportException implements Exception {
   const CloudSyncTransportException(
@@ -10,6 +22,8 @@ class CloudSyncTransportException implements Exception {
     this.isAuthError = false,
     this.isConflict = false,
     this.isNotFound = false,
+    this.step,
+    this.graphError,
   });
 
   final String message;
@@ -17,6 +31,8 @@ class CloudSyncTransportException implements Exception {
   final bool isAuthError;
   final bool isConflict;
   final bool isNotFound;
+  final CloudSyncRequestStep? step;
+  final SafeGraphError? graphError;
 
   @override
   String toString() => message;

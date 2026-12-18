@@ -17,9 +17,22 @@ enum SyncIssue {
   snapshot,
   version,
   network,
+  requestRejected,
   storage,
   quota,
   unknown,
+}
+
+enum SyncRequestPhase { readManifest, readSnapshot, listHistory, stageSnapshot, publishManifest }
+
+/// Keeps an HTTP 400's fixed engine phase without retaining its response or
+/// filename. Other exceptions flow through unchanged, including conflicts.
+class _RequestRejectedAtPhase extends CloudSyncTransportException {
+  _RequestRejectedAtPhase(this.phase, CloudSyncTransportException source)
+      : super('Cloud request rejected', statusCode: 400,
+          step: source.step, graphError: source.graphError);
+
+  final SyncRequestPhase phase;
 }
 
 // Diagnostics are codes rather than exception strings: HTTP bodies, URLs,
@@ -36,9 +49,12 @@ class SyncPublishedException extends SyncReviewException {
 }
 
 class SyncDiagnostic {
-  const SyncDiagnostic(this.issue, [this.status]);
+  const SyncDiagnostic(this.issue, [this.status, this.phase, this.step, this.graphError]);
   final SyncIssue issue;
   final int? status;
+  final SyncRequestPhase? phase;
+  final CloudSyncRequestStep? step;
+  final SafeGraphError? graphError;
   static SyncDiagnostic from(Object e) {
     if (e is SyncReviewException) return SyncDiagnostic(e.issue);
     if (e is SyncCryptoException) {
@@ -56,8 +72,13 @@ class SyncDiagnostic {
             ? SyncIssue.quota
             : status == 404
             ? SyncIssue.snapshot
+            : status == 400
+            ? SyncIssue.requestRejected
             : SyncIssue.network,
         status,
+        e is _RequestRejectedAtPhase ? e.phase : null,
+        status == 400 ? e.step : null,
+        status == 400 ? e.graphError : null,
       );
     }
     if (e is FileSystemException) return const SyncDiagnostic(SyncIssue.storage);
@@ -79,6 +100,9 @@ class SyncLogEntry {
     revision,
     diagnostic?.issue.name,
     diagnostic?.status,
+    diagnostic?.phase?.name,
+    diagnostic?.step?.name,
+    diagnostic?.graphError?.name,
   ]);
   static SyncLogEntry? decode(String raw) {
     try {
@@ -87,12 +111,24 @@ class SyncLogEntry {
       if (!{'auto', 'manual', 'restore', ...CloudSyncAction.values.map((v) => v.name)}.contains(op)) {
         return null;
       }
+      T? safeEnum<T extends Enum>(List<T> values, int index) {
+        if (row.length <= index || row[index] is! String) return null;
+        return values.where((value) => value.name == row[index]).firstOrNull;
+      }
+      final status = row[5] as int?;
+      final issue = row[4] == null ? null : SyncIssue.values.byName(row[4]);
       return SyncLogEntry(
         DateTime.fromMillisecondsSinceEpoch(row[0]),
         CloudSyncBackend.values.byName(row[1]),
         op,
         row[3],
-        row[4] == null ? null : SyncDiagnostic(SyncIssue.values.byName(row[4]), row[5]),
+        issue == null ? null : SyncDiagnostic(
+          issue == SyncIssue.network && status == 400 ? SyncIssue.requestRejected : issue,
+          status,
+          safeEnum(SyncRequestPhase.values, 6),
+          safeEnum(CloudSyncRequestStep.values, 7),
+          safeEnum(SafeGraphError.values, 8),
+        ),
       );
     } catch (_) {
       return null;

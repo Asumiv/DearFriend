@@ -30,7 +30,7 @@ class OneDriveTransport implements CloudSyncTransport {
   final String? readOnlyRootId;
   String? verifiedRootId;
   final Duration requestTimeout;
-  final _folders = <String>{};
+  final _folderIds = <String, String>{};
   final http.Client _client;
   final bool _ownsClient;
 
@@ -131,6 +131,26 @@ class OneDriveTransport implements CloudSyncTransport {
     return resp;
   }
 
+  static CloudSyncTransportException _httpFailure(
+    http.Response response, String message, CloudSyncRequestStep step,
+  ) {
+    SafeGraphError? code;
+    if (response.statusCode == 400 && response.bodyBytes.length <= 16 * 1024) {
+      final error = _decodeJsonMap(response.bodyBytes)['error'];
+      final rawCode = error is Map ? error['code'] : null;
+      if (rawCode is String) {
+        final normalized = rawCode.toLowerCase();
+        code = SafeGraphError.values.where(
+          (item) => item.name.toLowerCase() == normalized,
+        ).firstOrNull;
+      }
+    }
+    // Do not attach the response (including headers or reason phrase) or read
+    // any secondary message, URL or inner error for diagnostics.
+    return CloudSyncTransportException(message, statusCode: response.statusCode,
+        step: step, graphError: code);
+  }
+
   @override
   Future<CloudAccountInfo> testConnection() async {
     // Touching `/me/drive/special/approot` creates `OneDrive/Apps/<AppName>`
@@ -145,9 +165,10 @@ class OneDriveTransport implements CloudSyncTransport {
       ),
     );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw CloudSyncTransportException(
+      throw _httpFailure(
+        resp,
         '无法访问 OneDrive 应用文件夹（HTTP ${resp.statusCode}）',
-        statusCode: resp.statusCode,
+        CloudSyncRequestStep.connect,
       );
     }
 
@@ -156,30 +177,88 @@ class OneDriveTransport implements CloudSyncTransport {
     return _authService.fetchAccountProfile(token);
   }
 
+  Future<http.Response> _readFolder(Uri uri) => _authorizedRequest(
+    (token) => _client.get(
+      uri,
+      headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
+    ),
+  );
+
+  static String _requireFolderId(http.Response response, CloudSyncRequestStep step) {
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _httpFailure(response, 'Cannot open OneDrive sync folder', step);
+    }
+    final item = _decodeJsonMap(response.bodyBytes);
+    final id = item['id'];
+    if (item['folder'] is! Map || id is! String || id.isEmpty ||
+        id.trim() != id || id == '.' || id == '..') {
+      // A same-name file or incomplete metadata does not establish the parent.
+      throw CloudSyncTransportException('Cannot verify OneDrive sync folder', step: step);
+    }
+    return id;
+  }
+
+  Future<String> _folderRootIdForCreate() async {
+    final cached = _folderIds[''];
+    if (cached != null) return cached;
+    final root = await _readFolder(
+      _appRootItemUri('').replace(queryParameters: {r'$select': 'id,folder'}),
+    );
+    final id = _requireFolderId(root, CloudSyncRequestStep.folderRead);
+    _folderIds[''] = id;
+    return id;
+  }
+
   @override
   Future<void> ensureDirectory(String relativeDirPath) async {
+    if (readOnlyCredentials) {
+      throw const CloudSyncTransportException('Cannot create folders in a sync preview');
+    }
     final segments = _splitSegments(relativeDirPath);
-    var parent = '';
+    var parentPath = '';
+    String? parentId;
     for (final name in segments) {
-      final path = parent.isEmpty ? name : '$parent/$name';
-      if (!_folders.contains(path)) {
+      final path = parentPath.isEmpty ? name : '$parentPath/$name';
+      var id = _folderIds[path];
+      if (id == null) {
         final uri = _appRootItemUri(path);
-        Future<http.Response> probe() => _authorizedRequest((token)=>_client.get(uri,
-          headers:{'Authorization':'Bearer $token','Accept':'application/json'}));
-        var result = await probe();
+        var result = await _readFolder(uri);
+        var step = CloudSyncRequestStep.folderRead;
         if (result.statusCode == 404) {
-          // Only called from a confirmed upload, never from preview.
-          result = await _authorizedRequest((token)=>_client.post(_appRootItemUri(parent,suffix:'/children'),
-            headers:{'Authorization':'Bearer $token','Content-Type':'application/json'},
-            body:jsonEncode({'name':name,'folder':{},'@microsoft.graph.conflictBehavior':'fail'})));
-          if (result.statusCode == 409) result = await probe();
+          // The create API operates on an actual parent driveItem. In
+          // particular, special/approot:/path:/children can be rejected for
+          // nested folders even when those paths work for reads and uploads.
+          final resolvedParent = parentId ?? await _folderRootIdForCreate();
+          final children = Uri.parse(
+            '$_graphBase/me/drive/items/${Uri.encodeComponent(resolvedParent)}/children',
+          );
+          step = CloudSyncRequestStep.folderCreate;
+          result = await _authorizedRequest(
+            (token) => _client.post(
+              children,
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Content-Type': 'application/json',
+              },
+              body: jsonEncode({
+                'name': name,
+                'folder': <String, dynamic>{},
+                '@microsoft.graph.conflictBehavior': 'fail',
+              }),
+            ),
+          );
+          if (result.statusCode == 409) {
+            // Another device may have created it. Only accept the exact
+            // requested folder as verified by a new read, never replace it.
+            step = CloudSyncRequestStep.folderRead;
+            result = await _readFolder(uri);
+          }
         }
-        if (result.statusCode < 200 || result.statusCode >= 300 || _decodeJsonMap(result.bodyBytes)['folder'] == null) {
-          throw CloudSyncTransportException('Cannot open OneDrive sync folder',statusCode:result.statusCode);
-        }
-        _folders.add(path);
+        id = _requireFolderId(result, step);
+        _folderIds[path] = id;
       }
-      parent = path;
+      parentPath = path;
+      parentId = id;
     }
   }
 
@@ -201,9 +280,10 @@ class OneDriveTransport implements CloudSyncTransport {
       return null;
     }
     if (metaResp.statusCode < 200 || metaResp.statusCode >= 300) {
-      throw CloudSyncTransportException(
+      throw _httpFailure(
+        metaResp,
         '读取 OneDrive 文件元数据失败（HTTP ${metaResp.statusCode}）',
-        statusCode: metaResp.statusCode,
+        CloudSyncRequestStep.metadata,
       );
     }
 
@@ -243,9 +323,10 @@ class OneDriveTransport implements CloudSyncTransport {
       return null;
     }
     if (contentResp.statusCode < 200 || contentResp.statusCode >= 300) {
-      throw CloudSyncTransportException(
+      throw _httpFailure(
+        contentResp,
         '下载 OneDrive 文件失败（HTTP ${contentResp.statusCode}）',
-        statusCode: contentResp.statusCode,
+        CloudSyncRequestStep.download,
       );
     }
 
@@ -299,9 +380,10 @@ class OneDriveTransport implements CloudSyncTransport {
       );
     }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw CloudSyncTransportException(
+      throw _httpFailure(
+        resp,
         '上传文件到 OneDrive 失败（HTTP ${resp.statusCode}）',
-        statusCode: resp.statusCode,
+        CloudSyncRequestStep.upload,
       );
     }
 
@@ -346,9 +428,10 @@ class OneDriveTransport implements CloudSyncTransport {
       );
     }
     if (sessionResp.statusCode < 200 || sessionResp.statusCode >= 300) {
-      throw CloudSyncTransportException(
+      throw _httpFailure(
+        sessionResp,
         '创建 OneDrive 分片上传会话失败（HTTP ${sessionResp.statusCode}）',
-        statusCode: sessionResp.statusCode,
+        CloudSyncRequestStep.uploadSession,
       );
     }
 
@@ -397,9 +480,10 @@ class OneDriveTransport implements CloudSyncTransport {
         );
       }
       if (chunkResp.statusCode < 200 || chunkResp.statusCode >= 300) {
-        throw CloudSyncTransportException(
+        throw _httpFailure(
+          chunkResp,
           'OneDrive 分片上传失败（HTTP ${chunkResp.statusCode}）',
-          statusCode: chunkResp.statusCode,
+          CloudSyncRequestStep.uploadChunk,
         );
       }
 
@@ -424,9 +508,10 @@ class OneDriveTransport implements CloudSyncTransport {
     );
     if (resp.statusCode == 404) return;
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw CloudSyncTransportException(
+      throw _httpFailure(
+        resp,
         '删除 OneDrive 文件失败（HTTP ${resp.statusCode}）',
-        statusCode: resp.statusCode,
+        CloudSyncRequestStep.remove,
       );
     }
   }
@@ -461,9 +546,10 @@ class OneDriveTransport implements CloudSyncTransport {
         return const [];
       }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        throw CloudSyncTransportException(
+        throw _httpFailure(
+          resp,
           '读取 OneDrive 目录失败（HTTP ${resp.statusCode}）',
-          statusCode: resp.statusCode,
+          CloudSyncRequestStep.directoryList,
         );
       }
 

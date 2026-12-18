@@ -52,6 +52,27 @@ extension SyncReviewStrings on AppL10n {
     'restore' => cloudSyncActionRestored,
     _ => _pick('手动同步', '手動同步', 'Manual sync'),
   };
+  String _requestPhase(SyncRequestPhase value) => switch (value) {
+    SyncRequestPhase.readManifest => _pick('读取同步清单', '讀取同步清單', 'Read sync manifest'),
+    SyncRequestPhase.readSnapshot => _pick('读取云端快照', '讀取雲端快照', 'Read cloud snapshot'),
+    SyncRequestPhase.listHistory => _pick('读取版本历史', '讀取版本紀錄', 'List version history'),
+    SyncRequestPhase.stageSnapshot => _pick('上传未发布的快照', '上傳尚未發布的快照', 'Stage snapshot'),
+    SyncRequestPhase.publishManifest => _pick('发布同步清单', '發布同步清單', 'Publish sync manifest'),
+  };
+
+  String _requestStep(CloudSyncRequestStep value) => switch (value) {
+    CloudSyncRequestStep.connect => _pick('访问应用文件夹', '存取應用程式資料夾', 'Open app folder'),
+    CloudSyncRequestStep.folderRead => _pick('检查目录', '檢查目錄', 'Check folder'),
+    CloudSyncRequestStep.folderCreate => _pick('创建目录', '建立目錄', 'Create folder'),
+    CloudSyncRequestStep.metadata => _pick('读取文件信息', '讀取檔案資訊', 'Read file metadata'),
+    CloudSyncRequestStep.download => _pick('下载文件', '下載檔案', 'Download file'),
+    CloudSyncRequestStep.upload => _pick('上传文件', '上傳檔案', 'Upload file'),
+    CloudSyncRequestStep.uploadSession => _pick('建立分片上传会话', '建立分段上傳工作階段', 'Open upload session'),
+    CloudSyncRequestStep.uploadChunk => _pick('上传分片', '上傳分段', 'Upload chunk'),
+    CloudSyncRequestStep.directoryList => _pick('读取目录', '讀取目錄', 'List folder'),
+    CloudSyncRequestStep.remove => _pick('清理旧云端文件', '清理舊雲端檔案', 'Remove old cloud file'),
+  };
+
   String reviewIssue(SyncDiagnostic d) {
     final message = switch (d.issue) {
       SyncIssue.summaryChain => _pick(
@@ -109,6 +130,11 @@ extension SyncReviewStrings on AppL10n {
         '服務未提供可安全寫入的 ETag。請啟用強 ETag 或改用支援版本檢查的儲存。',
         'No usable version tag. Enable strong ETags or choose storage with conditional write support.',
       ),
+      SyncIssue.requestRejected => _pick(
+        '云端拒绝了这次同步请求。',
+        '雲端拒絕了這次同步請求。',
+        'The cloud provider rejected this sync request.',
+      ),
       SyncIssue.network => _pick(
         '无法访问云端。请检查网络、同步目录及服务状态后重试。',
         '無法存取雲端。請檢查網路、同步目錄及服務狀態後重試。',
@@ -130,6 +156,12 @@ extension SyncReviewStrings on AppL10n {
         'Sync did not finish. Check the connection and free space, then preview again.',
       ),
     };
-    return d.status == null ? message : '$message (HTTP ${d.status})';
+    final summary = d.status == null ? message : '$message (HTTP ${d.status})';
+    final details = [
+      if (d.phase case final phase?) _requestPhase(phase),
+      if (d.step case final step?) _requestStep(step),
+      if (d.graphError case final code?) code.name,
+    ];
+    return details.isEmpty ? summary : '$summary\n${details.join(' · ')}';
   }
 }

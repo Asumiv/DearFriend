@@ -56,6 +56,31 @@ class CloudSyncEngine {
   LocalStore get _store => store;
   ChatImageStore get _imageStore => imageStore;
 
+  static Future<T> _atRequestPhase<T>(
+    SyncRequestPhase phase, Future<T> Function() request,
+  ) async {
+    try {
+      return await request();
+    } on CloudSyncTransportException catch (error, stack) {
+      if (error.statusCode == 400 && !error.isAuthError &&
+          !error.isConflict && !error.isNotFound && error is! _RequestRejectedAtPhase) {
+        Error.throwWithStackTrace(_RequestRejectedAtPhase(phase, error), stack);
+      }
+      rethrow;
+    }
+  }
+
+  static Future<RemoteObject?> _readManifest(CloudSyncTransport transport) =>
+      _atRequestPhase(SyncRequestPhase.readManifest, () => transport.getFile(manifestPath));
+
+  static Future<RemoteObject?> _readSnapshot(CloudSyncTransport transport, String path) =>
+      _atRequestPhase(SyncRequestPhase.readSnapshot, () => transport.getFile(path));
+
+  static Future<List<RemoteFileEntry>> _listHistoryFolder(
+    CloudSyncTransport transport, String path,
+  ) =>
+      _atRequestPhase(SyncRequestPhase.listHistory, () => transport.listDirectory(path));
+
   /// GET-only comparison. No pruning, media download, settings write, log,
   /// connection probe or database replacement occurs while preparing this plan.
   Future<SyncReview> preview({
@@ -66,7 +91,7 @@ class CloudSyncEngine {
     if (config.e2eeEnabled && (e2eePassphrase?.trim().isEmpty ?? true)) throw const SyncReviewException(SyncIssue.passphrase);
     final local = await store.exportSyncSnapshot(deviceId:config.deviceId, now:now);
     final lh = await computePayloadHash(local);
-    final obj = await transport.getFile(manifestPath);
+    final obj = await _readManifest(transport);
     final manifestHash = obj == null ? null : await SyncCrypto.sha256Hex(obj.bytes);
     final manifest = obj == null ? null : CloudSyncManifest.fromJsonString(utf8.decode(obj.bytes));
     final empty = CloudSyncSnapshotPayload(deviceId:'',exportedAt:now,personas:const [],messages:const [],memories:const []);
@@ -86,7 +111,7 @@ class CloudSyncEngine {
     var remote = empty;
     String? rh, wireHash;
     if (manifest != null) {
-      final snap = await transport.getFile(manifest.snapshotPath);
+      final snap = await _readSnapshot(transport, manifest.snapshotPath);
       if (snap == null) throw const SyncReviewException(SyncIssue.snapshot);
       wireHash = await SyncCrypto.sha256Hex(snap.bytes);
       if (manifest.snapshotSha256.isNotEmpty && wireHash != manifest.snapshotSha256.toLowerCase()) {
@@ -105,7 +130,7 @@ class CloudSyncEngine {
       for (final entry in await listHistory(transport)) {
         if (_extractRevisionFromName(entry.name) != config.lastSyncedRevision ||
             !_snapshotPath.hasMatch(entry.relativePath)) { continue; }
-        final blob = await transport.getFile(entry.relativePath);
+        final blob = await _readSnapshot(transport, entry.relativePath);
         if (blob == null) continue;
         try {
           final candidate = await read(blob);
@@ -137,13 +162,13 @@ class CloudSyncEngine {
     final changed = plan._localHash != hash;
     final newMode = manifest != null && config.e2eeEnabled != manifest.encrypted;
     Future<void> validateRemote() async {
-      final head = await transport.getFile(manifestPath);
+      final head = await _readManifest(transport);
       final digest = head == null ? null : await SyncCrypto.sha256Hex(head.bytes);
       if (head?.eTag != plan._etag || digest != plan._manifestHash) throw const SyncReviewException(SyncIssue.stale);
     }
     await validateRemote();
     if (manifest != null) {
-      final blob = await transport.getFile(manifest.snapshotPath);
+      final blob = await _readSnapshot(transport, manifest.snapshotPath);
       if (blob == null || await SyncCrypto.sha256Hex(blob.bytes) != plan._wireHash) throw const SyncReviewException(SyncIssue.stale);
     }
     Future<void> validateLocal(CloudSyncSnapshotPayload current) async {
@@ -315,10 +340,10 @@ class CloudSyncEngine {
     final keep = [snapshotPath,...previous];
     final retained = maxHistorySnapshots > 0 ? keep.take(maxHistorySnapshots).toList() : keep;
     await beforeCommit?.call();
-    await transport.putFile(
-      snapshotPath,
-      wireSnapshotBytes,
-      contentType: 'application/octet-stream',
+    await _atRequestPhase(
+      SyncRequestPhase.stageSnapshot,
+      () => transport.putFile(snapshotPath, wireSnapshotBytes,
+          contentType: 'application/octet-stream'),
     );
 
     // 2. Commit manifest.json with optimistic concurrency check (If-Match).
@@ -345,8 +370,11 @@ class CloudSyncEngine {
     catch (_) { await discardUncommitted(); rethrow; }
     final String? newEtag;
     try {
-      newEtag = await transport.putFile(manifestPath,Uint8List.fromList(utf8.encode(manifest.toJsonString())),
-        contentType:'application/json; charset=utf-8',ifMatchETag:ifMatchManifestEtag,ifAbsent:createOnly);
+      newEtag = await _atRequestPhase(
+        SyncRequestPhase.publishManifest,
+        () => transport.putFile(manifestPath,Uint8List.fromList(utf8.encode(manifest.toJsonString())),
+            contentType:'application/json; charset=utf-8',ifMatchETag:ifMatchManifestEtag,ifAbsent:createOnly),
+      );
     } on CloudSyncTransportException catch (e) {
       // A timeout is ambiguous: the server may have committed. Only clean up
       // when the precondition was definitively rejected.
@@ -358,7 +386,7 @@ class CloudSyncEngine {
     // and delete staging/unknown objects; a different writer may still own them.
     for (final path in previous.where((p)=>!retained.contains(p) && p.startsWith('$_blobDir/'))) {
       try {
-        final head = await transport.getFile(manifestPath);
+        final head = await _readManifest(transport);
         if (head == null || newEtag == null || head.eTag != newEtag) break;
         final published = CloudSyncManifest.fromJsonString(utf8.decode(head.bytes));
         if (published.snapshotPath == path || published.committedSnapshots.contains(path)) continue;
@@ -385,14 +413,14 @@ class CloudSyncEngine {
   Future<List<CloudHistoryEntry>> listHistory(
     CloudSyncTransport transport,
   ) async {
-    final head = await transport.getFile(manifestPath);
+    final head = await _readManifest(transport);
     final current = head == null ? null : CloudSyncManifest.fromJsonString(utf8.decode(head.bytes));
     final accepted = <String>{...?current?.committedSnapshots,if(current!=null) current.snapshotPath};
     final items = [
       // Pre-index clients stored published checkpoints in this directory.
-      ...(await transport.listDirectory(snapshotsDirPath)).where((v)=>!v.isDirectory && _snapshotPath.hasMatch(v.relativePath) && !v.relativePath.startsWith('$_blobDir/')),
+      ...(await _listHistoryFolder(transport, snapshotsDirPath)).where((v)=>!v.isDirectory && _snapshotPath.hasMatch(v.relativePath) && !v.relativePath.startsWith('$_blobDir/')),
       if (accepted.any((p)=>p.startsWith('$_blobDir/')))
-        ...(await transport.listDirectory(_blobDir)).where((v)=>accepted.contains(v.relativePath)),
+        ...(await _listHistoryFolder(transport, _blobDir)).where((v)=>accepted.contains(v.relativePath)),
     ];
     final entries = items
         .where(
@@ -444,7 +472,7 @@ class CloudSyncEngine {
     Future<void> validate(CloudSyncSnapshotPayload local) async {
       if (await computePayloadHash(local) != localHash) throw const SyncReviewException(SyncIssue.stale);
     }
-    final snapObj = await transport.getFile(historyRelativePath);
+    final snapObj = await _readSnapshot(transport, historyRelativePath);
     if (snapObj == null) {
       throw const CloudSyncTransportException('所选云端历史快照不存在或已被清理');
     }
@@ -460,7 +488,7 @@ class CloudSyncEngine {
     final restoredHash = await computePayloadHash(restoredPayload);
     final historyEncrypted = SyncCrypto.isEncryptedEnvelope(snapObj.bytes);
 
-      final remoteManifestObj = await transport.getFile(manifestPath);
+      final remoteManifestObj = await _readManifest(transport);
       final currentManifest = remoteManifestObj != null
           ? CloudSyncManifest.fromJsonString(
               utf8.decode(remoteManifestObj.bytes, allowMalformed: true),

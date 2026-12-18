@@ -8,6 +8,7 @@ import '../data/models/memory_item.dart';
 import 'app_state.dart';
 
 import '../services/sync/cloud_sync_engine.dart';
+import '../services/sync/cloud_sync_transport.dart';
 
 part 'care_l10n.dart';
 part 'chat_time_l10n.dart';
