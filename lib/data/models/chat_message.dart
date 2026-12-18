@@ -1,5 +1,23 @@
 import 'dart:convert';
 
+/// Opaque QQ IDs are local routing metadata. Never splice them into model text.
+typedef QqGroupMember = ({String channelType, String channelId, String groupId, String senderId});
+
+extension QqMemberKey on QqGroupMember {
+  String get key => jsonEncode([channelType, channelId, groupId, senderId]);
+
+  static QqGroupMember? decode(Object? raw) {
+    if (raw == null) return null;
+    if (jsonDecode(raw as String) case
+        [String type, String channel, String group, String sender]
+        when [type, channel, group, sender].every((v) => v.trim().isNotEmpty)) {
+      return (channelType: type, channelId: channel, groupId: group, senderId: sender);
+    }
+    // Never reinterpret malformed group data as private history.
+    throw const FormatException('Invalid QQ group member');
+  }
+}
+
 enum MessageRole {
   user,
   assistant,
@@ -15,6 +33,7 @@ class ChatMessage {
     this.groupId,
     this.isError = false,
     this.source,
+    this.qqMember,
     this.imagePaths = const [],
     this.updatedAt,
     this.replyToMessageId,
@@ -51,6 +70,7 @@ class ChatMessage {
   /// friend-initiated check-ins; e.g. `'qq_official'`, `'onebot_v11'`,
   /// `'wechat_clawbot'` for external IM).
   final String? source;
+  final QqGroupMember? qqMember;
 
   /// Optional local relative/file paths to attached images for multimodal chat.
   final List<String> imagePaths;
@@ -81,6 +101,7 @@ class ChatMessage {
     String? groupId,
     bool? isError,
     String? source,
+    QqGroupMember? qqMember,
     bool clearSource = false,
     List<String>? imagePaths,
     DateTime? updatedAt,
@@ -102,6 +123,7 @@ class ChatMessage {
       groupId: groupId ?? this.groupId,
       isError: isError ?? this.isError,
       source: clearSource ? null : (source ?? this.source),
+      qqMember: qqMember ?? this.qqMember,
       imagePaths: imagePaths ?? this.imagePaths,
       updatedAt: updatedAt ?? this.updatedAt,
       replyToMessageId: clearReplyTo ? null : replyToMessageId ?? this.replyToMessageId,
@@ -139,6 +161,9 @@ class ChatMessage {
 
   /// A pre-v10 client cannot erase metadata by reserializing an edited row.
   static ChatMessage mergeVersions(ChatMessage latest, ChatMessage other) {
+    if (latest.personaId == other.personaId && latest.qqMember == null && other.qqMember != null) {
+      return other;
+    }
     if (latest.hasChatMetadata || !other.hasChatMetadata ||
         latest.personaId != other.personaId) {
       return latest;
@@ -167,6 +192,7 @@ class ChatMessage {
       'group_id': groupId,
       'is_error': isError ? 1 : 0,
       'source': source,
+      'qq_member': qqMember?.key,
       'image_paths': imagePaths.isEmpty ? '' : jsonEncode(imagePaths),
       'updated_at': effectiveUpdatedAt.millisecondsSinceEpoch,
       'reply_to_message_id': replyToMessageId,
@@ -193,6 +219,7 @@ class ChatMessage {
       content: map['content'] as String,
       createdAt: createdAt,
       groupId: map['group_id'] as String?,
+      qqMember: QqMemberKey.decode(map['qq_member']),
       isError: (map['is_error'] as int? ?? 0) == 1,
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
       imagePaths: decodeImagePaths(map['image_paths']),
@@ -209,25 +236,31 @@ class ChatMessage {
   }
 
   Map<String, dynamic> toJson() {
+    final hidden = excludedFromContext || qqMember != null;
     return {
       'id': id,
       'personaId': personaId,
       'role': role.name,
       // Older app versions see an empty error placeholder, not model context.
-      'content': excludedFromContext ? '' : content,
+      'content': hidden ? '' : content,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': effectiveUpdatedAt.toIso8601String(),
       'groupId': groupId,
-      'isError': excludedFromContext || isError,
+      'isError': hidden || isError,
       if (source != null && source!.isNotEmpty) 'source': source,
-      if (imagePaths.isNotEmpty && !excludedFromContext) 'imagePaths': imagePaths,
+      if (imagePaths.isNotEmpty && !hidden) 'imagePaths': imagePaths,
+      if (qqMember != null) 'qqMember': qqMember!.key,
+      if (qqMember != null) 'qqBody': {
+        'content': content, 'isError': isError, 'excluded': excludedFromContext,
+        if (imagePaths.isNotEmpty) 'imagePaths': imagePaths,
+      },
       if (hasChatMetadata) 'chatMeta': {
         'version': 1,
         if (replyToMessageId != null) 'replyTo': replyToMessageId,
         if (favorite) 'favorite': true,
         if (pinned) 'pinned': true,
         if (alternativeToId != null) 'alternativeTo': alternativeToId,
-        if (excludedFromContext) 'localBody': {
+        if (excludedFromContext && qqMember == null) 'localBody': {
           'content': content, 'isError': isError,
           if (imagePaths.isNotEmpty) 'imagePaths': imagePaths,
         },
@@ -238,7 +271,9 @@ class ChatMessage {
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final rawSource = (json['source'] as String?)?.trim();
     final meta = json['chatMeta'] is Map ? json['chatMeta'] as Map : const {};
-    final local = meta['localBody'] is Map ? meta['localBody'] as Map : null;
+    final member = QqMemberKey.decode(json['qqMember']);
+    final local = member != null ? json['qqBody'] as Map
+        : meta['localBody'] is Map ? meta['localBody'] as Map : null;
     final createdAt = json['createdAt'] != null
         ? DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now()
         : DateTime.now();
@@ -254,13 +289,14 @@ class ChatMessage {
       content: (local?['content'] as String?) ?? (json['content'] as String? ?? ''),
       createdAt: createdAt,
       groupId: json['groupId'] as String?,
+      qqMember: member,
       isError: (local?['isError'] as bool?) ?? (json['isError'] as bool? ?? false),
       source: (rawSource != null && rawSource.isNotEmpty) ? rawSource : null,
       imagePaths: decodeImagePaths(local == null ? json['imagePaths'] : local['imagePaths']),
       replyToMessageId: meta['replyTo'] as String?,
       favorite: meta['favorite'] == true,
       pinned: meta['pinned'] == true,
-      excludedFromContext: local != null,
+      excludedFromContext: local != null && (member == null || local['excluded'] == true),
       alternativeToId: meta['alternativeTo'] as String?,
       hasManagementMetadata: meta['version'] == 1,
       updatedAt: updatedAt,

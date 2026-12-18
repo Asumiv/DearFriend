@@ -111,6 +111,10 @@ extension _ImActions on AppState {
     if (_disposed) return;
     final text = message.text.trim();
     if (text.isEmpty && !message.hasImages) return;
+    if (message.target.groupId != null &&
+        (message.target.groupId!.trim().isEmpty || message.target.senderId.trim().isEmpty)) {
+      return;
+    }
 
     final persona = await _store.getPersona(message.personaId);
     if (persona == null || _disposed) return;
@@ -151,6 +155,7 @@ extension _ImActions on AppState {
       imagePaths: storedImagePaths,
       createdAt: message.receivedAt,
       source: sourceTag,
+      qqMember: message.qqMember,
     );
     await _store.insertMessage(userMsg);
     if (_roster.activeId == persona.id) {
@@ -250,6 +255,7 @@ extension _ImActions on AppState {
         createdAt: DateTime.now(),
         isError: true,
         source: sourceTag,
+        qqMember: message.qqMember,
       );
       await _store.insertMessage(errMsg);
       if (_roster.activeId == persona.id) {
@@ -271,10 +277,12 @@ extension _ImActions on AppState {
     var selectedMemoryIds = const <String>[];
     late final pacingTarget = binding.pacingMode == ImPacingMode.followPersona
         ? _pickPacingTarget() : null;
-    final historyCache = _RequestHistory(_store, persona.id);
+    final member = message.qqMember;
+    final historyCache = _RequestHistory(_store, persona.id, qqMember: member);
     late _ResolvedHistory snapshot;
-    Future<List<Map<String, dynamic>>> buildFreshPayload() async {
-      snapshot = await historyCache.forProvider(provider);
+    Future<List<Map<String, dynamic>>> buildFreshPayload({int? turnLimit}) async {
+      snapshot = turnLimit == null ? await historyCache.forProvider(provider)
+          : await historyCache.read(turnLimit: turnLimit);
       return PromptBuilder.buildRequestMessagesAsync(
         persona: snapshot.persona,
         pacingTarget: snapshot.persona.humanizedPacing ? pacingTarget : null,
@@ -316,20 +324,22 @@ extension _ImActions on AppState {
           fullText = await _chatService.completeChat(provider: provider, messages: payload,
               mayDispatch: authorized, onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds));
         } else if (ContextCompressor.isContextLengthExceededError(e)) {
-          final outcome = await compressContextForPersona(
-            persona.id,
-            emergency: true,
-            silent: true,
-          );
+          // Group replies must never trigger compression of an unrelated private chat.
+          final retryTurns = member == null ? null : math.max(1,
+              PromptBuilder.mergeIntoLogicalTurns(snapshot.messages,
+                  humanizedPacing: persona.humanizedPacing).length ~/ 2);
+          final retry = member != null || (await compressContextForPersona(
+            persona.id, emergency: true, silent: true,
+          )).didCompress;
           if (_disposed) return;
-          if (outcome.didCompress) {
-            payload = await buildFreshPayload();
+          if (retry) {
+            payload = await buildFreshPayload(turnLimit: retryTurns);
             if (contextChanged()) return;
             fullText = await _chatService.completeChat(
               provider: provider,
               messages: payload,
               mayDispatch: authorized,
-          onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
+              onAccepted: () => _markMemoriesUsed(persona.id, selectedMemoryIds),
             );
           } else {
             rethrow;
@@ -373,15 +383,23 @@ extension _ImActions on AppState {
           createdAt: DateTime.now(),
           groupId: groupId,
           source: sourceTag,
+          qqMember: member,
         );
-        await _store.insertMessage(bubble);
+        await _store.insertMessage(bubble, completedQqTurn: member != null && i == segments.length - 1);
         if (_roster.activeId == persona.id) {
           _messages = [..._messages, bubble];
         }
         _safeNotifyListeners();
       }
 
-      await _recordTurnAndMaybeExtractMemory(persona.id, provider);
+      if (member == null) {
+        await _recordTurnAndMaybeExtractMemory(persona.id, provider);
+      } else {
+        if (cloudSyncSchedulerEnabled) _cloudSync.scheduleAutoSyncAfterTurn();
+        if (_settings.autoMemoryEnabled) {
+          unawaited(_MemoryActions(this)._extractPendingQq(persona.id, member: member));
+        }
+      }
     } catch (e) {
       if (_disposed) return;
       final safeErr = ImSecretSanitizer.redact(
@@ -399,6 +417,7 @@ extension _ImActions on AppState {
         groupId: groupId,
         isError: true,
         source: sourceTag,
+        qqMember: member,
       );
       await _store.insertMessage(errorBubble);
       if (_roster.activeId == persona.id) {

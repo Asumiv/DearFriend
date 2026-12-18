@@ -140,7 +140,7 @@ Future<void> showChatContextStatus(
     return;
   }
   final now = DateTime.now();
-  final activeMemCount = state.memories.where((m) => m.isUsableAt(now)).length;
+  final activeMemCount = state.memories.where((m) => m.qqMember == null && m.isUsableAt(now)).length;
 
   final action = await showCladeModal<String>(
     context: context,

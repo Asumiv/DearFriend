@@ -307,7 +307,8 @@ class _MessageBubbleState extends State<MessageBubble> {
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: _MessageSourceChip(
-                label: _resolveSourceLabel(context, widget.message.source),
+                label: widget.message.qqMember == null ? _resolveSourceLabel(context, widget.message.source)
+                    : context.l10n.qqMemberShortLabel(widget.message.qqMember!.groupId, widget.message.qqMember!.senderId),
               ),
             ),
           ConstrainedBox(

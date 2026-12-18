@@ -15,6 +15,63 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  testWidgets('member selection scopes the empty state editor and hides private facts', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    DatabaseHelper.ensurePlatformInitialized();
+    late DatabaseHelper db;
+    late AppState state;
+    const member = (channelType: 'onebot_v11', channelId: 'bot', groupId: '123', senderId: '456');
+    await tester.runAsync(() async {
+      db = DatabaseHelper(customPath: inMemoryDatabasePath);
+      final store = LocalStore(db, secretStore: InMemorySecretStore());
+      state = AppState(store: store, chatService: OpenAiChatService());
+      await state.initialize();
+      await state.saveMemory(MemoryItem(id: 'private', personaId: state.activePersonaId!,
+          content: 'private note', createdAt: DateTime.now()));
+      await state.saveMemory(MemoryItem(id: 'archived', personaId: state.activePersonaId!,
+          qqMember: member, content: 'old note', createdAt: DateTime.now(), archivedAt: DateTime.now()));
+    });
+    tester.view.physicalSize = const Size(1100, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+      value: state,
+      child: AppL10nScope(l10n: AppL10n.zhHans, child: MaterialApp(
+        theme: AppTheme.build(Brightness.light), home: const Scaffold(body: MemoryView()),
+      )),
+    ));
+    // The decorative backdrop animates continuously.
+    Future<void> advance() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+    await advance();
+    expect(find.text('private note'), findsOneWidget);
+    final filter = find.byKey(const ValueKey('memory-member-filter'));
+    expect(tester.getSize(filter).width, lessThan(400));
+    await tester.tap(find.text(AppL10n.zhHans.memoryAllChats));
+    await advance();
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    await tester.tap(find.text(AppL10n.zhHans.qqMemberLabel('123', '456')).last);
+    await advance();
+    expect(find.text('private note'), findsNothing);
+    await tester.tap(find.text(AppL10n.zhHans.addFirstMemory));
+    await advance();
+    expect(find.text(AppL10n.zhHans.qqMemberLabel('123', '456')), findsNWidgets(2));
+    await tester.tap(find.text(AppL10n.zhHans.cancel));
+    await advance();
+    await tester.tap(find.text(AppL10n.zhHans.qqMemberLabel('123', '456')));
+    await advance();
+    await tester.tap(find.text(AppL10n.zhHans.memoryAllChats).last);
+    await advance();
+    expect(find.text('private note'), findsOneWidget);
+    await tester.runAsync(() async {
+      state.dispose();
+      await db.close();
+    });
+  });
+
   testWidgets(
     'MemoryView paints all rows including the last rounded row without border error',
     (tester) async {

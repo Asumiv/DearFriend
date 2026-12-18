@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import '../../data/models/im_channel_binding.dart';
+import '../../data/models/chat_message.dart';
 
 typedef ImWebSocketConnector = Future<WebSocket> Function(
   String url, {
@@ -79,6 +80,11 @@ class ImInboundMessage {
   final List<String> imageUrls;
 
   bool get hasImages => imageUrls.isNotEmpty;
+
+  QqGroupMember? get qqMember => !target.isGroup || channelType.isWechat ? null : (
+    channelType: channelType.storageKey, channelId: channelId,
+    groupId: target.groupId!, senderId: target.senderId,
+  );
 }
 
 /// Unified contract for external IM channels (QQ Official, OneBot v11, and

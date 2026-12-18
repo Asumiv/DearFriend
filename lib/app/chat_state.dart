@@ -320,6 +320,7 @@ extension _ChatActions on AppState {
     final quote = String.fromCharCodes(message.content.trim().runes.take(380));
     return MemoryItem(
       id: _uuid.v4(), personaId: message.personaId, content: quote,
+      qqMember: message.qqMember,
       createdAt: DateTime.now(), source: MemorySource(
         message.id, message.createdAt, quote, role: message.role,
       ),
@@ -343,12 +344,12 @@ extension _ChatActions on AppState {
       if (lastUser == null) return false;
       final rawPersona = persona.copyWith(conversationSummary: '', clearCompressionWatermark: true);
       final history = await _store.getEffectiveMessageTurns(rawPersona,
-          turnLimit: _requestTurnLimit(provider), through: lastUser);
+          turnLimit: _requestTurnLimit(provider), through: lastUser, qqMember: selectedRow.qqMember);
       final refs = await _store.getMessagesByIds(persona.id,
           history.map((m) => m.replyToMessageId).whereType<String>());
       final payload = await PromptBuilder.buildRequestMessagesAsync(
         persona: rawPersona, memories: const [], history: history,
-        resolvedWindow: ResolvedPromptWindow(refs),
+        resolvedWindow: ResolvedPromptWindow(refs, qqMember: selectedRow.qqMember),
         contextLimit: provider.contextMessageLimit,
         contextTokenLimit: provider.contextTokenLimit,
         maxOutputTokens: provider.maxTokens,
@@ -367,6 +368,7 @@ extension _ChatActions on AppState {
       await _store.insertMessage(ChatMessage(
         id: _uuid.v4(), personaId: persona.id, role: MessageRole.assistant,
         content: AssistantReplyText.complete(raw), createdAt: target.createdAt,
+        qqMember: target.qqMember,
         updatedAt: DateTime.now(), excludedFromContext: true, alternativeToId: target.id,
       ));
       await _refreshManagedChat(persona.id);
@@ -914,9 +916,10 @@ int _requestTurnLimit(ApiProviderConfig provider) => provider.contextMessageLimi
     : provider.contextTokenLimit == 0 ? 0 : 2 + provider.contextTokenLimit ~/ 4;
 
 class _RequestHistory {
-  _RequestHistory(this.store, this.personaId);
+  _RequestHistory(this.store, this.personaId, {this.qqMember});
   final LocalStore store;
   final String personaId;
+  final QqGroupMember? qqMember;
   _ResolvedHistory? _cached;
 
   Future<_ResolvedHistory> read({
@@ -936,15 +939,16 @@ class _RequestHistory {
       if (persona == null) throw StateError('Conversation no longer exists');
       final barrier = ChatContextPolicy.newestBarrier(persona.modelContextBarrier,
           await store.inferredModelContextBarrier(personaId));
-      final summaries = ChatContextPolicy.summaries(
+      final summaries = qqMember != null ? const <ContextSummaryChunk>[] : ChatContextPolicy.summaries(
           await store.getContextSummaries(personaId), barrier);
-      final safe = ChatContextPolicy.persona(persona, summaries, barrier);
+      final safe = ChatContextPolicy.persona(persona, summaries, barrier, qqMember: qqMember);
       final memories = await store.getModelMemories(personaId,
-          contextInvalidated: barrier != null);
+          contextInvalidated: barrier != null, qqMember: qqMember);
       var n = adaptiveTokenBudget > 0 && turnLimit > 32 ? 32 : turnLimit;
       List<ChatMessage> rows;
       while (true) {
-        rows = await store.getEffectiveMessageTurns(safe, turnLimit: n, oldestFirst: oldestFirst);
+        rows = await store.getEffectiveMessageTurns(safe, turnLimit: n,
+            oldestFirst: oldestFirst, qqMember: qqMember);
         if (n == turnLimit) break;
         // Whole logical turns, never a guessed raw-row cutoff. Read a larger
         // window only when additional turns could still fit the token budget.
@@ -970,7 +974,7 @@ class _RequestHistory {
       final vision = includeVision ? await store.getCurrentVisionMessages(personaId) : null;
       if (await store.historyRevisionFor(personaId) == revision) {
         return _cached = _ResolvedHistory(revision, safe, memories, summaries,
-            rows, ResolvedPromptWindow(refs), vision, turnLimit, oldestFirst, adaptiveTokenBudget);
+            rows, ResolvedPromptWindow(refs, qqMember: qqMember), vision, turnLimit, oldestFirst, adaptiveTokenBudget);
       }
     }
     throw StateError('Conversation changed while preparing context; please retry');

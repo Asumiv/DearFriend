@@ -17,10 +17,11 @@ class _CountingStore extends LocalStore {
   @override
   Future<List<ChatMessage>> getEffectiveMessageTurns(Persona p, {
     required int turnLimit, bool oldestFirst = false, ChatMessage? before, ChatMessage? through,
+    QqGroupMember? qqMember,
   }) {
     reads++;
     return super.getEffectiveMessageTurns(p, turnLimit: turnLimit, oldestFirst: oldestFirst,
-        before: before, through: through);
+        before: before, through: through, qqMember: qqMember);
   }
 }
 

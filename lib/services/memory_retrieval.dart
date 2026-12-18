@@ -159,7 +159,7 @@ class MemoryRetrieval {
     MemoryItem? best;
     var count = 0;
     for (final old in existing) {
-      if (old.personaId != candidate.personaId || old.category != '偏好' ||
+      if (old.personaId != candidate.personaId || old.qqMember != candidate.qqMember || old.category != '偏好' ||
           !old.isUsableAt(now) || old.id == candidate.id) {
         continue;
       }

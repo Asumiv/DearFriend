@@ -32,21 +32,28 @@ class MemoryExtractor {
     required Persona persona,
     required List<MemoryItem> existingMemories,
     required List<ChatMessage> recentMessages,
+    QqGroupMember? qqMember,
   }) async {
+    recentMessages = recentMessages.where((m) => m.qqMember == qqMember).toList();
+    existingMemories = existingMemories.where((m) => m.qqMember == qqMember).toList();
     final barrier = ChatContextPolicy.barrier(persona, recentMessages);
     final eligibleMemories = ChatContextPolicy.memories(existingMemories, recentMessages, barrier);
+    final task = qqMember == null
+        ? '你是私人聊天的记忆整理助手。提炼用户明确表达、有后续价值的事实；可同时把前情融入不超过 160 字的客观摘要。'
+        : '你在整理一位 QQ 群成员的记忆。只提炼这位成员明确表达的、关于自己的事实。'
+          '不要把转述、引用或其他群友的信息记到此人名下。summary 留空。';
     final input = LlmResponseUtils.prepareEvidence(
       provider: provider,
       requestedOutput: 1024,
       system: '''
-你是私人聊天的记忆整理助手。提炼用户明确表达、有后续价值的事实；
-可同时把前情融入不超过 160 字的客观摘要。没有新事实就返回空数组。
+$task
+没有新事实就返回空数组。
 ${LlmResponseUtils.evidenceInstruction}
 严格返回 JSON：{"memories":[${LlmResponseUtils.memorySchema}],"summary":"简短摘要"}
 ''',
       history: _recentWindow(recentMessages, persona.id),
       memories: eligibleMemories,
-      summaries: [if (persona.mayUseRollingSummary(barrier)) persona.conversationSummary],
+      summaries: [if (qqMember == null && persona.mayUseRollingSummary(barrier)) persona.conversationSummary],
       personaId: persona.id,
     );
     if (input == null || input.covered.length < 2 || input.sources.isEmpty) {

@@ -120,6 +120,7 @@ Open the **Memory** tab to inspect everything the active friend remembers about 
 - **External IM Channels (QQ Official / OneBot v11 / WeChat ClawBot)**: Go to **Settings → External IM Channels** to bind companions to external messaging platforms:
   - Supports native **QQ Official Bot** WebSocket gateway, **OneBot v11** (e.g. NapCatQQ, including inbound vision images and whitelist safeguards), and **WeChat ClawBot** (built-in QR sign-in, iLink long-polling, and native typing indicators).
   - External private chats merge directly into the companion's main chat history and long-term memory with rate-limited pacing, automatic disable after consecutive failures, and OS keychain credential isolation.
+  - **QQ group memories**. With group @mentions enabled, QQ Official Bot and OneBot keep recent context and memories separate for each persona, channel, group and member. Group replies omit private nicknames and summaries. Select a member in Memory to view, add or distill their memories. Distilling all chats makes separate model requests for recent participants. Older messages without member IDs keep their original scope. Backups and sync include group and member IDs.
 
 ### 4. Settings: Themes, Cloud Sync, Local Backup & Desktop Tray
 - **Model parameters**: Configure `Temperature`, max output tokens, context message count, and context token budget per API provider.

@@ -54,6 +54,7 @@ class MemoryItem {
     this.importance = MemoryImportance.normal,
     this.pinned = false,
     this.source,
+    this.qqMember,
     this.lastUsedAt,
     this.expiresAt,
     this.archivedAt,
@@ -76,6 +77,7 @@ class MemoryItem {
   final MemoryImportance importance;
   final bool pinned;
   final MemorySource? source;
+  final QqGroupMember? qqMember;
   final DateTime? lastUsedAt;
   final DateTime? expiresAt;
   final DateTime? archivedAt;
@@ -140,6 +142,7 @@ class MemoryItem {
         importance: importance ?? this.importance,
         pinned: pinned ?? this.pinned,
         source: source ?? this.source,
+        qqMember: qqMember,
         lastUsedAt: clearLastUsed ? null : lastUsedAt ?? this.lastUsedAt,
         expiresAt: clearExpiry ? null : expiresAt ?? this.expiresAt,
         archivedAt: clearArchive ? null : archivedAt ?? this.archivedAt,
@@ -152,6 +155,9 @@ class MemoryItem {
 
   /// Last use is separate telemetry. It does not decide who wins a real edit.
   static MemoryItem mergeVersions(MemoryItem winner, MemoryItem other) {
+    if (winner.personaId == other.personaId && winner.qqMember == null && other.qqMember != null) {
+      return other;
+    }
     var merged = winner;
     if (!winner.hasMetadata && other.hasMetadata) {
       merged = winner.copyWith(
@@ -184,6 +190,7 @@ class MemoryItem {
         'importance': hasMetadata ? importance.name : null,
         'pinned': pinned ? 1 : 0,
         'source_message_id': source?.messageId,
+        'qq_member': qqMember?.key,
         'source_created_at': source?.createdAt.millisecondsSinceEpoch,
         'source_text': source?.text,
         'source_role': source?.role.name,
@@ -210,6 +217,7 @@ class MemoryItem {
       updatedAt: map['updated_at'] == 0 ? created : _dbDate(map['updated_at']),
       importance: MemoryImportance.fromWire(map['importance']),
       pinned: map['pinned'] == 1,
+      qqMember: QqMemberKey.decode(map['qq_member']),
       source: sourceId != null && sourceDate != null && sourceText != null
           ? MemorySource(sourceId, sourceDate, sourceText, role:
               map['source_role'] == 'assistant' ? MessageRole.assistant : MessageRole.user)
@@ -232,7 +240,9 @@ class MemoryItem {
         'content': content,
         'category': category,
         // Older clients must never use a proposed replacement / archive.
-        'enabled': enabled && !suppressed,
+        'enabled': qqMember == null && enabled && !suppressed,
+        if (qqMember != null) 'qqMember': qqMember!.key,
+        if (qqMember != null) 'qqEnabled': enabled,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': effectiveUpdatedAt.toIso8601String(),
         if (hasMetadata) 'importance': importance.name,
@@ -244,7 +254,7 @@ class MemoryItem {
         if (conflictWithId != null) 'conflictWithId': conflictWithId,
         if (resolvedFromId != null) 'resolvedFromId': resolvedFromId,
         if (contentEdited) 'contentEdited': true,
-        if (enabled && suppressed) 'enabledWhenActive': true,
+        if (qqMember == null && enabled && suppressed) 'enabledWhenActive': true,
       };
   }
 
@@ -255,8 +265,9 @@ class MemoryItem {
       personaId: json['personaId'] as String,
       content: json['content'] as String? ?? '',
       category: json['category'] as String? ?? '其他',
-      enabled: json['enabledWhenActive'] == true ||
-          (json['enabled'] as bool? ?? true),
+      qqMember: QqMemberKey.decode(json['qqMember']),
+      enabled: json['qqMember'] != null ? json['qqEnabled'] == true
+          : json['enabledWhenActive'] == true || (json['enabled'] as bool? ?? true),
       createdAt: created,
       updatedAt: _jsonDate(json['updatedAt']) ?? created,
       importance: MemoryImportance.fromWire(json['importance']),

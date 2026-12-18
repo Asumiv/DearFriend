@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../../app/app_l10n.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
+import '../../data/models/chat_message.dart';
 import '../../data/models/context_summary_chunk.dart';
 import '../../data/models/memory_item.dart';
 import '../../services/token_estimator.dart';
@@ -49,10 +50,11 @@ class MemoryView extends StatefulWidget {
   final bool showPersonaSwitcher;
 
   static Future<void> openEditor(
-    BuildContext context, {MemoryItem? existing, MemoryItem? seed}
+    BuildContext context, {MemoryItem? existing, MemoryItem? seed, QqGroupMember? qqMember}
   ) async {
     final state = context.read<AppState>();
     final initial = existing ?? seed;
+    final member = initial?.qqMember ?? qqMember;
     final persona = initial == null ? state.activePersona
         : state.personas.where((p) => p.id == initial.personaId).firstOrNull;
     if (persona == null || existing?.isPendingConflict == true) return;
@@ -82,7 +84,8 @@ class MemoryView extends StatefulWidget {
     final saved = await showCladeModal<bool>(
       context: context,
       title: existing == null ? l10n.addMemoryTitle : l10n.editMemoryTitle,
-      subtitle: l10n.memoryModalSub(persona.name),
+      subtitle: member == null ? l10n.memoryModalSub(persona.name)
+          : l10n.qqMemberLabel(member.groupId, member.senderId),
       maxWidth: 480,
       bodyBuilder: (ctx) => _MemoryEditorModalBody(
         initialContent: currentContent,
@@ -125,6 +128,7 @@ class MemoryView extends StatefulWidget {
           : null;
       final item = (initial ?? MemoryItem(
         id: const Uuid().v4(), personaId: persona.id, content: text, createdAt: current,
+        qqMember: member,
       )).copyWith(
         content: text, category: selectedCategory, importance: importance,
         expiresAt: expires, clearExpiry: expires == null,
@@ -149,6 +153,7 @@ class _MemoryViewState extends State<MemoryView> {
   static final DateFormat _rangeFmt = DateFormat('MM-dd HH:mm');
   final _scrollController = ScrollController();
   String _selectedCategory = _allKey;
+  QqGroupMember? _selectedMember;
 
   @override
   void dispose() {
@@ -156,11 +161,11 @@ class _MemoryViewState extends State<MemoryView> {
     super.dispose();
   }
 
-  Future<void> _triggerExtract() async {
+  Future<void> _triggerExtract(QqGroupMember? member) async {
     final state = context.read<AppState>();
     final l10n = context.l10n;
     try {
-      final added = await state.extractMemoriesNow(silent: false);
+      final added = await state.extractMemoriesNow(qqMember: member);
       if (!mounted) return;
       showCladeToast(context, l10n.extractSuccessToast(added));
     } catch (e) {
@@ -211,13 +216,15 @@ class _MemoryViewState extends State<MemoryView> {
   Future<void> _reviewConflict(MemoryItem proposed) async {
     final state = context.read<AppState>();
     final l10n = context.l10n;
-    final old = state.memories.where((m) => m.id == proposed.conflictWithId).firstOrNull;
+    final old = state.memories.where((m) =>
+        m.id == proposed.conflictWithId && m.qqMember == proposed.qqMember).firstOrNull;
     final original = await state.getMemoryOriginal(proposed);
     if (!mounted) return;
     final accept = await showCladeModal<bool>(
       context: context,
       title: l10n.memoryReviewConflict,
-      subtitle: l10n.memoryConflictHint,
+      subtitle: proposed.qqMember == null ? l10n.memoryConflictHint
+          : l10n.qqMemberLabel(proposed.qqMember!.groupId, proposed.qqMember!.senderId),
       maxWidth: 500,
       bodyBuilder: (ctx) => ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 280),
@@ -294,6 +301,9 @@ class _MemoryViewState extends State<MemoryView> {
           ],
         ),
         const SizedBox(height: 8),
+        if (memory.qqMember case final member?)
+          Text(l10n.qqMemberLabel(member.groupId, member.senderId),
+              style: TextStyle(fontSize: 12, color: warm.muted)),
         Text(memory.content, style: TextStyle(
           color: active ? warm.bodyStrong : warm.mutedSoft,
           fontSize: 14, height: 1.55,
@@ -463,6 +473,65 @@ class _MemoryViewState extends State<MemoryView> {
     }
   }
 
+  Widget _memberFilter(BuildContext context, List<QqGroupMember> members, QqGroupMember? selected) {
+    final warm = context.warm;
+    final l10n = context.l10n;
+    String label(QqGroupMember? member) => member == null ? l10n.memoryAllChats
+        : l10n.qqMemberShortLabel(member.groupId, member.senderId);
+    String tooltip(QqGroupMember? member) => member == null ? l10n.memoryAllChats
+        : l10n.qqMemberLabel(member.groupId, member.senderId);
+    final radius = BorderRadius.circular(CladeRadius.control);
+
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Material(
+        color: warm.inputBg,
+        shape: RoundedRectangleBorder(borderRadius: radius, side: BorderSide(color: warm.hairline)),
+        child: PopupMenuButton<({QqGroupMember? member})>(
+          key: const ValueKey('memory-member-filter'),
+          tooltip: tooltip(selected),
+          borderRadius: radius,
+          position: PopupMenuPosition.under,
+          offset: const Offset(0, 4),
+          onSelected: (choice) => setState(() {
+            _selectedMember = choice.member;
+            _selectedCategory = _allKey;
+          }),
+          itemBuilder: (_) => [
+            for (final member in <QqGroupMember?>[null, ...members])
+              PopupMenuItem(
+                value: (member: member),
+                height: 42,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Row(children: [
+                  Expanded(child: Tooltip(
+                    message: tooltip(member),
+                    child: Text(label(member), maxLines: 2, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: member == selected ? warm.primary : warm.ink, fontSize: 13)),
+                  )),
+                  const SizedBox(width: 10),
+                  if (member == selected) Icon(Icons.check_rounded, size: 16, color: warm.primary)
+                  else const SizedBox(width: 16),
+                ]),
+              ),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(selected == null ? Icons.forum_outlined : Icons.person_outline_rounded,
+                  size: 16, color: selected == null ? warm.muted : warm.primary),
+              const SizedBox(width: 7),
+              Flexible(child: Text(label(selected), maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: warm.ink, fontWeight: FontWeight.w500))),
+              const SizedBox(width: 6),
+              Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: warm.muted),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final warm = context.warm;
@@ -470,11 +539,18 @@ class _MemoryViewState extends State<MemoryView> {
     final state = context.watch<AppState>();
     final persona = state.activePersona;
     final now = DateTime.now();
-    final pending = state.memories.where(
+    final memories = state.memories;
+    final members = <QqGroupMember>{
+      for (final m in state.messages.reversed) ?m.qqMember,
+      for (final m in memories) ?m.qqMember,
+    }.toList();
+    final selected = members.contains(_selectedMember) ? _selectedMember : null;
+    final visible = memories.where((m) => selected == null || m.qqMember == selected);
+    final pending = visible.where(
       (m) => m.isPendingConflict && !m.isArchivedAt(now),
     ).toList();
-    final archived = state.memories.where((m) => m.isArchivedAt(now)).toList();
-    final allMemories = state.memories.where(
+    final archived = visible.where((m) => m.isArchivedAt(now)).toList();
+    final allMemories = visible.where(
       (m) => !m.isPendingConflict && !m.isArchivedAt(now),
     ).toList()..sort((a, b) {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
@@ -563,7 +639,7 @@ class _MemoryViewState extends State<MemoryView> {
                       children: [
                         OutlinedButton.icon(
                           onPressed:
-                              state.isExtractingMemory ? null : _triggerExtract,
+                              state.isExtractingMemory ? null : () => _triggerExtract(selected),
                           icon: state.isExtractingMemory
                               ? SizedBox(
                                   width: 13,
@@ -585,9 +661,10 @@ class _MemoryViewState extends State<MemoryView> {
                           ),
                         ),
                         FilledButton.icon(
-                          onPressed: () => MemoryView.openEditor(context),
+                          onPressed: () => MemoryView.openEditor(context, qqMember: selected),
                           icon: const Icon(Icons.add_rounded, size: 17),
-                          label: Text(l10n.addManually),
+                          label: Text(members.isNotEmpty && selected == null
+                              ? '${l10n.addManually} · ${l10n.memoryPrivate}' : l10n.addManually),
                         ),
                       ],
                     ),
@@ -608,7 +685,10 @@ class _MemoryViewState extends State<MemoryView> {
                             cursor: SystemMouseCursors.click,
                             child: GestureDetector(
                               onTap: () {
-                                setState(() => _selectedCategory = _allKey);
+                                setState(() {
+                                  _selectedCategory = _allKey;
+                                  _selectedMember = null;
+                                });
                                 state.selectPersona(p.id);
                               },
                               child: TweenAnimationBuilder<double>(
@@ -671,6 +751,11 @@ class _MemoryViewState extends State<MemoryView> {
 
                 const SizedBox(height: 22),
 
+                if (members.isNotEmpty) ...[
+                  _memberFilter(context, members, selected),
+                  const SizedBox(height: 18),
+                ],
+                if (selected == null) ...[
                 // Segmented Compressed Context History card
                 _buildCompressedContextCard(context, state),
 
@@ -737,6 +822,7 @@ class _MemoryViewState extends State<MemoryView> {
                 ),
 
                 const SizedBox(height: 26),
+                ],
 
                 if (pending.isNotEmpty) ...[
                   Text(l10n.memoryPendingReviews(pending.length),
@@ -746,6 +832,8 @@ class _MemoryViewState extends State<MemoryView> {
                     for (final memory in pending)
                       CladeSetRow(
                         title: memory.content,
+                        subtitle: memory.qqMember == null ? null
+                            : l10n.qqMemberLabel(memory.qqMember!.groupId, memory.qqMember!.senderId),
                         titleMaxLines: 2,
                         trailing: TextButton(
                           onPressed: () => _reviewConflict(memory),
@@ -767,7 +855,7 @@ class _MemoryViewState extends State<MemoryView> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          l10n.memoriesAboutYou,
+                          members.isEmpty ? l10n.memoriesAboutYou : l10n.paletteMemoryTitle,
                           style: CladeFonts.serif(context, size: 20),
                         ),
                         const SizedBox(width: 10),
@@ -884,7 +972,7 @@ class _MemoryViewState extends State<MemoryView> {
                               ),
                         subtitle: l10n.noMemoriesSubtitle,
                         action: OutlinedButton.icon(
-                          onPressed: () => MemoryView.openEditor(context),
+                          onPressed: () => MemoryView.openEditor(context, qqMember: selected),
                           icon: const Icon(Icons.add_rounded, size: 16),
                           label: Text(l10n.addFirstMemory),
                         ),

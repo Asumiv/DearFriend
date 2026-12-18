@@ -251,7 +251,8 @@ normal 普通偏好和经历；temporary 短期计划或事件。临时事件可
       // Older direct-parser callers can read a legacy-shaped result, but no
       // live extraction/compression path writes an unverified citation.
       if (sources != null && source == null) continue;
-      if (isDuplicateMemory(fact, source, known, timestamp)) continue;
+      final member = evidence?.qqMember;
+      if (isDuplicateMemory(fact, source, known.where((m) => m.qqMember == member), timestamp)) continue;
 
       final category = MemoryItem.categories.contains(raw['category'])
           ? raw['category'] as String : '其他';
@@ -261,10 +262,11 @@ normal 普通偏好和经历；temporary 短期计划或事件。临时事件可
       var item = MemoryItem(
         id: uuid.v4(), personaId: personaId, content: fact,
         category: category, createdAt: timestamp, importance: importance,
-        source: source, expiresAt: expiresAt,
+        source: source, expiresAt: expiresAt, qqMember: member,
       );
-      final conflict = refs[raw['conflictsWith']] ??
-          MemoryRetrieval.findPreferenceConflict(item, existingMemories, timestamp);
+      final reference = refs[raw['conflictsWith']];
+      final conflict = reference != null && reference.qqMember == member
+          ? reference : MemoryRetrieval.findPreferenceConflict(item, existingMemories, timestamp);
       if (conflict != null && !item.isExpiredAt(timestamp)) {
         final oldSource = conflict.source?.createdAt;
         if (source != null && oldSource != null &&

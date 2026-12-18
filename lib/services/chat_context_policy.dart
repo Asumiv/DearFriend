@@ -29,8 +29,13 @@ class ChatContextPolicy {
   ).toList();
 
   static Persona persona(
-    Persona original, List<ContextSummaryChunk> safeChunks, DateTime? barrier,
+    Persona original, List<ContextSummaryChunk> safeChunks, DateTime? barrier, {QqGroupMember? qqMember}
   ) {
+    // Persona summaries and compression watermarks belong to private chats.
+    if (qqMember != null) {
+      return original.copyWith(conversationSummary: '', clearCompressionWatermark: true,
+          clearRollingSummaryAt: true, modelContextBarrier: barrier);
+    }
     if (barrier == null) return original;
     final latest = safeChunks.lastOrNull;
     final allowRolling = original.mayUseRollingSummary(barrier);
@@ -52,7 +57,7 @@ class ChatContextPolicy {
       if (source == null) return barrier == null || memory.hasMetadata;
       final message = sources[source.messageId];
       if (message == null) return barrier == null;
-      return message.personaId == memory.personaId &&
+      return message.personaId == memory.personaId && message.qqMember == memory.qqMember &&
           !message.excludedFromContext && (barrier == null ||
             (source.text.isEmpty ? message.hasImages : message.content.contains(source.text)));
     }).toList();
@@ -63,7 +68,8 @@ class ChatContextPolicy {
   ) {
     final target = all[message.replyToMessageId];
     return target != null && target.id != message.id &&
-        target.personaId == message.personaId && !target.createdAt.isAfter(message.createdAt) &&
+        target.personaId == message.personaId && target.qqMember == message.qqMember &&
+        !target.createdAt.isAfter(message.createdAt) &&
         target.isModelContextAllowed
         ? target : null;
   }

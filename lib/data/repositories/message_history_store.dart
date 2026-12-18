@@ -4,6 +4,10 @@ part of 'local_store.dart';
 // equal-time ties separately to seek directly by rowid even at import scale.
 typedef _HistoryKey = (int, int);
 
+// sqflite requires IS NULL rather than a bound null in whereArgs.
+String _qqFilter(QqGroupMember? member) =>
+    member == null ? 'qq_member IS NULL' : 'qq_member = ?';
+
 mixin _MessageHistoryQueries {
   Future<Database> get _db;
 
@@ -308,6 +312,7 @@ mixin _MessageHistoryQueries {
     bool oldestFirst = false,
     ChatMessage? before,
     ChatMessage? through,
+    QqGroupMember? qqMember,
   }) async {
     if (turnLimit < 0 || (before != null && through != null)) {
       throw ArgumentError('Invalid history range');
@@ -323,8 +328,8 @@ mixin _MessageHistoryQueries {
           return <ChatMessage>[];
         }
       }
-      final sql = afterTime == null ? _eligible : '$_eligible AND created_at>?';
-      final args = <Object?>[?afterTime];
+      final sql = '$_eligible AND ${_qqFilter(qqMember)}${afterTime == null ? '' : ' AND created_at>?'}';
+      final args = <Object?>[?qqMember?.key, ?afterTime];
       final messages = <ChatMessage>[];
       var turns = 0;
       MessageRole? previous;
@@ -367,7 +372,7 @@ mixin _MessageHistoryQueries {
   Future<ChatMessage?> getLatestRenderableMessage(String personaId) async {
     return _firstMatching(
       personaId,
-      "is_error=0 AND (TRIM(content)!='' OR image_paths!='')",
+      "qq_member IS NULL AND is_error=0 AND (TRIM(content)!='' OR image_paths!='')",
       accept: (m) => m.isValidHistoryMessage,
     );
   }
@@ -379,7 +384,8 @@ mixin _MessageHistoryQueries {
     if (before.personaId != personaId) return null;
     return _firstMatching(
       personaId,
-      "role='user' AND $_eligible",
+      "role='user' AND $_eligible AND ${_qqFilter(before.qqMember)}",
+      args: [?before.qqMember?.key],
       beforeId: before.id,
       accept: (m) => m.isModelContextAllowed,
     );
@@ -389,6 +395,7 @@ mixin _MessageHistoryQueries {
     String personaId,
     String filter, {
     String? beforeId,
+    List<Object?> args = const [],
     required bool Function(ChatMessage) accept,
   }) async => (await _db).transaction((txn) async {
     var start = beforeId == null
@@ -403,6 +410,7 @@ mixin _MessageHistoryQueries {
         asc: false,
         start: start,
         filter: filter,
+        args: args,
       );
       for (final row in rows) {
         final m = ChatMessage.fromDbMap(row);
@@ -480,7 +488,7 @@ mixin _MessageHistoryQueries {
       ];
       final total =
           (await txn.rawQuery(
-                'SELECT COUNT(*) AS n FROM messages WHERE persona_id=? AND $_eligible',
+                'SELECT COUNT(*) AS n FROM messages WHERE persona_id=? AND qq_member IS NULL AND $_eligible',
                 [safePersona.id],
               )).single['n']
               as int;
@@ -491,7 +499,7 @@ mixin _MessageHistoryQueries {
         "(length(s)-length(replace(s,'UA','')) + length(s)-length(replace(s,'AU','')))/2 END AS turns "
         "FROM (SELECT COALESCE(group_concat(r,''),'') AS s FROM "
         "(SELECT CASE role WHEN 'user' THEN 'U' ELSE 'A' END AS r FROM messages "
-        "WHERE persona_id=? AND $_eligible$scope ORDER BY created_at,rowid))",
+        "WHERE persona_id=? AND qq_member IS NULL AND $_eligible$scope ORDER BY created_at,rowid))",
         args,
       )).single;
       return (

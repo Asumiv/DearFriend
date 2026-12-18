@@ -147,9 +147,13 @@ extension _MemoryActions on AppState {
     }
   }
 
-  Future<int> _extractMemoriesNowImpl({bool silent = false}) async {
+  Future<int> _extractMemoriesNowImpl({bool silent = false, QqGroupMember? qqMember}) async {
     final id = _roster.activeId;
     if (id == null) return 0;
+    if (qqMember != null) {
+      return _extractForMember(id, silent: silent, member: qqMember,
+          through: (await _store.pendingQqTurns(id))[qqMember]);
+    }
     return extractMemoriesForPersona(id, silent: silent);
   }
 
@@ -157,7 +161,41 @@ extension _MemoryActions on AppState {
     String personaId, {
     bool silent = false,
   }) async {
-    if (_disposed || _memoryWork.extracting.contains(personaId)) return 0;
+    // Manual extraction covers recent participants, with a separate model
+    // request for each. Never attribute a mixed transcript to the last speaker.
+    final epoch = _conversationEpochFor(personaId);
+    final recent = await _store.recentQqMembers(personaId, MemoryExtractor.recentTurnLimit);
+    final pending = await _store.pendingQqTurns(personaId);
+    var count = await _extractForMember(personaId, silent: silent);
+    for (final member in recent) {
+      if (_disposed || _conversationEpochFor(personaId) != epoch) break;
+      count += await _extractForMember(personaId, silent: silent,
+          member: member, through: pending[member]);
+    }
+    return count;
+  }
+
+  Future<void> _extractPendingQq(String personaId, {QqGroupMember? member}) async {
+    try {
+      final pending = await _store.pendingQqTurns(personaId, member: member,
+          minimum: member == null ? 1 : _settings.autoMemoryInterval);
+      for (final entry in pending.entries) {
+        if (_disposed || !_settings.autoMemoryEnabled) return;
+        await _extractForMember(personaId, silent: true, member: entry.key, through: entry.value);
+      }
+    } catch (_) {
+      // Pending turns survive failures and can be retried after the next reply.
+    }
+  }
+
+  Future<int> _extractForMember(
+    String personaId, {
+    required bool silent,
+    QqGroupMember? member,
+    int? through,
+  }) async {
+    final work = (personaId, member);
+    if (_disposed || _memoryWork.extracting.contains(work)) return 0;
 
     Persona? persona;
     try {
@@ -176,20 +214,21 @@ extension _MemoryActions on AppState {
       return 0;
     }
 
-    _memoryWork.extracting.add(personaId);
+    if (!_memoryWork.extracting.add(work)) return 0;
     _safeNotifyListeners();
 
     try {
       final startEpoch = _conversationEpochFor(personaId);
       final barrier = ChatContextPolicy.newestBarrier(persona.modelContextBarrier,
           await _store.inferredModelContextBarrier(personaId));
-      final safePersona = ChatContextPolicy.persona(persona, const [], barrier);
+      final safePersona = ChatContextPolicy.persona(persona, const [], barrier, qqMember: member);
       final existingMemories = await _store.getModelMemories(personaId,
-          contextInvalidated: barrier != null);
+          contextInvalidated: barrier != null, qqMember: member);
       final recentMessages = await _store.getRecentMessageTurns(
         personaId,
         turnLimit: MemoryExtractor.recentTurnLimit,
         forModel: true,
+        qqMember: member,
       );
       final capturedTurns = persona.turnsSinceMemoryExtract;
 
@@ -198,6 +237,7 @@ extension _MemoryActions on AppState {
         persona: safePersona,
         existingMemories: existingMemories,
         recentMessages: recentMessages,
+        qqMember: member,
       );
 
       if (_disposed || _conversationEpochFor(personaId) != startEpoch) {
@@ -216,7 +256,9 @@ extension _MemoryActions on AppState {
         personaId, result.newMemories,
       );
 
-      if (result.parsed) {
+      if (result.parsed && member != null) {
+        if (through != null) await _store.finishQqTurns(personaId, member, through);
+      } else if (result.parsed) {
         final remainingTurns =
             (latestPersona.turnsSinceMemoryExtract - capturedTurns)
                 .clamp(0, 1 << 30);
@@ -247,7 +289,7 @@ extension _MemoryActions on AppState {
       if (!silent) rethrow;
       return 0;
     } finally {
-      _memoryWork.extracting.remove(personaId);
+      _memoryWork.extracting.remove(work);
       _safeNotifyListeners();
     }
   }
@@ -553,18 +595,15 @@ extension _MemoryActions on AppState {
   }
 
   Future<void> _maybeExtractMemoryOnLeave(String personaId) async {
-    if (_disposed ||
-        !_settings.autoMemoryEnabled ||
-        _memoryWork.extracting.contains(personaId)) {
-      return;
-    }
+    if (_disposed || !_settings.autoMemoryEnabled) return;
     try {
+      await _extractPendingQq(personaId);
       final persona = await _store.getPersona(personaId);
       if (_disposed || persona == null || persona.turnsSinceMemoryExtract <= 0) {
         return;
       }
       if (resolveCompressionProviderFor(persona) == null) return;
-      await extractMemoriesForPersona(personaId, silent: true);
+      await _extractForMember(personaId, silent: true);
     } catch (_) {
       // Silent background extraction should never surface uncaught errors.
     }
@@ -596,8 +635,8 @@ extension _MemoryActions on AppState {
 
     if (_settings.autoMemoryEnabled &&
         nextTurns >= _settings.autoMemoryInterval &&
-        !_memoryWork.extracting.contains(personaId)) {
-      unawaited(extractMemoriesForPersona(personaId, silent: true));
+        !_memoryWork.extracting.contains((personaId, null))) {
+      unawaited(_extractForMember(personaId, silent: true));
     }
   }
 }
@@ -644,7 +683,8 @@ class _ContextUsageCache {
       return last.usage;
     }
 
-    final sampled = messages.length <= 80 ? messages : messages.sublist(messages.length - 80);
+    final sampled = messages.reversed.where((m) => m.qqMember == null)
+        .take(80).toList().reversed.toList();
     final vision = plan.vision;
     var captionPending = false;
     if (vision != null && vision.canFit(1)) {
@@ -656,7 +696,7 @@ class _ContextUsageCache {
     // Header remains synchronous: it uses the already-loaded tail and never
     // performs file/DB reads. Details obtain bounded authoritative snapshots.
     final usage = plan.primary.inspect(
-      persona: persona, memories: memories, history: sampled,
+      persona: persona, memories: memories.where((m) => m.qqMember == null).toList(), history: sampled,
       partialHistory: messages.length >= 80, summaries: summaries,
       pendingVisionCaption: captionPending, now: now,
     );
@@ -676,6 +716,6 @@ class _ContextUsageCache {
 /// In-flight work is tracked separately by friend and kind. The coordinator
 /// still uses these guards when deciding whether cloud data may be replaced.
 class _MemoryWork {
-  final Set<String> extracting = {};
+  final Set<(String, QqGroupMember?)> extracting = {};
   final Set<String> compressing = {};
 }

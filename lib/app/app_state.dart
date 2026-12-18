@@ -431,10 +431,10 @@ class AppState extends ChangeNotifier {
       _imageStore.resolveFileSync(storedPath);
   bool get isExtractingMemory =>
       _roster.activeId != null &&
-      _memoryWork.extracting.contains(_roster.activeId);
+      isExtractingMemoryFor(_roster.activeId!);
 
   bool isExtractingMemoryFor(String personaId) =>
-      _memoryWork.extracting.contains(personaId);
+      _memoryWork.extracting.any((entry) => entry.$1 == personaId);
 
   bool get isCompressingContext =>
       _roster.activeId != null &&
@@ -712,8 +712,8 @@ class AppState extends ChangeNotifier {
   Future<void> updateConversationSummary(String summary) =>
       _MemoryActions(this)._updateConversationSummaryImpl(summary);
 
-  Future<int> extractMemoriesNow({bool silent = false}) =>
-      _MemoryActions(this)._extractMemoriesNowImpl(silent: silent);
+  Future<int> extractMemoriesNow({bool silent = false, QqGroupMember? qqMember}) =>
+      _MemoryActions(this)._extractMemoriesNowImpl(silent: silent, qqMember: qqMember);
 
   /// Extracts long-term memories and updates the rolling summary for a specific
   /// persona independently of whichever persona is currently active in the UI.

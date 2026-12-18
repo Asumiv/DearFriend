@@ -17,8 +17,9 @@ import 'token_estimator.dart';
 /// Source-linked memories have already been vetted against their original SQL
 /// rows. Reference-only rows must never become independent conversation turns.
 class ResolvedPromptWindow {
-  const ResolvedPromptWindow(this.quoteTargets);
+  const ResolvedPromptWindow(this.quoteTargets, {this.qqMember});
   final Map<String, ChatMessage> quoteTargets;
+  final QqGroupMember? qqMember;
 }
 
 class ContextBudgetExceeded implements Exception {
@@ -184,6 +185,7 @@ class PromptBuilder {
 
   static String buildSystemPrompt({
     required Persona persona,
+    bool qqGroup = false,
     int? pacingTarget,
     DateTime? now,
   }) {
@@ -202,13 +204,16 @@ class PromptBuilder {
       buffer.writeln('你是一位温和、真诚、有分寸感的朋友，用自然放松的口吻和用户聊天。');
     }
 
-    if (persona.userNickname.trim().isNotEmpty) {
+    if (!qqGroup && persona.userNickname.trim().isNotEmpty) {
       buffer.writeln('\n你可以自然地称呼用户为「${persona.userNickname.trim()}」。');
     }
 
     buffer.writeln('\n【基础对话边界】');
     buffer.writeln(
-      '这是一场纯粹的私人聊天，你没有也无需假装调用任何外部工具、插件或执行系统操作。请专注于真诚、自然地对话。',
+      qqGroup
+          ? '你在 QQ 群里回复当前成员，其他群友也能看到你的回复。对话历史和记忆只对应这位成员。'
+            '不要主动公开个人隐私，不要把提及的其他人的事当成这个成员的经历。你没有外部工具或系统操作能力。'
+          : '这是一场纯粹的私人聊天，你没有也无需假装调用任何外部工具、插件或执行系统操作。请专注于真诚、自然地对话。',
     );
     buffer.writeln('当前本地时间：$timeStr。');
 
@@ -516,9 +521,14 @@ class PromptBuilder {
     Map<String, String> visualNotes = const {},
     ResolvedPromptWindow? resolvedWindow,
   }) {
+    final member = resolvedWindow?.qqMember;
+    if (history.any((m) => m.qqMember != member)) {
+      history = history.where((m) => m.qqMember == member).toList();
+    }
     final barrier = ChatContextPolicy.barrier(persona, history);
-    final safeSummaries = ChatContextPolicy.summaries(contextSummaries, barrier);
-    final safePersona = ChatContextPolicy.persona(persona, safeSummaries, barrier);
+    final safeSummaries = member != null ? const <ContextSummaryChunk>[]
+        : ChatContextPolicy.summaries(contextSummaries, barrier);
+    final safePersona = ChatContextPolicy.persona(persona, safeSummaries, barrier, qqMember: member);
     final safeMemories = resolvedWindow != null
         ? memories : ChatContextPolicy.memories(memories, history, barrier);
     final quoteLookup = {if (resolvedWindow != null) ...resolvedWindow.quoteTargets,
@@ -527,6 +537,7 @@ class PromptBuilder {
       'role': 'system',
       'content': buildSystemPrompt(
         persona: safePersona,
+        qqGroup: member != null,
         now: now,
         pacingTarget: pacingTarget,
       ),
@@ -643,7 +654,7 @@ class PromptBuilder {
     if (room > 0) {
       final cap = math.min(room, memoryRoom);
       for (final memory in MemoryRetrieval.select(
-        memories: safeMemories.where((m) => m.personaId == persona.id),
+        memories: safeMemories.where((m) => m.personaId == persona.id && m.qqMember == member),
         query: query, now: current, tokenBudget: cap,
         proactive: trailingMessage != null,
       )) {

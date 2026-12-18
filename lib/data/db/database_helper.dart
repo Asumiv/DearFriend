@@ -12,7 +12,7 @@ class DatabaseHelper {
   final String? customPath;
 
   static const _dbName = 'dear_friend.db';
-  static const _dbVersion = 16;
+  static const _dbVersion = 17;
 
   Database? _database;
   Future<Database>? _openingDatabase;
@@ -162,6 +162,28 @@ class DatabaseHelper {
     await _createHistoryAccess(db);
     await _createChatReadState(db);
     await _createChatAlbumIndex(db);
+    await _addQqMemberColumns(db);
+  }
+
+  Future<void> _addQqMemberColumns(Database db) async {
+    for (final table in ['messages', 'memories']) {
+      final columns = (await db.rawQuery('PRAGMA table_info($table)'))
+          .map((row) => row['name']).toSet();
+      if (columns.isEmpty) continue;
+      await _addColumnIfMissing(db, table, 'qq_member', 'TEXT');
+      if (columns.containsAll({'persona_id', 'created_at'})) {
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_${table}_qq_time '
+            'ON $table(persona_id,qq_member,created_at)');
+      }
+      if (table == 'messages') {
+        // Local scheduling only. One marker on the last bubble of each reply.
+        await _addColumnIfMissing(db, table, 'qq_turn_pending', 'INTEGER NOT NULL DEFAULT 0');
+        if (columns.contains('persona_id')) {
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_qq_pending '
+              'ON messages(persona_id,qq_member) WHERE qq_turn_pending=1');
+        }
+      }
+    }
   }
 
   static const _memoryV9Columns = <String, String>{
@@ -349,6 +371,7 @@ class DatabaseHelper {
     if (oldVersion < 14) await _createHistoryAccess(db);
     if (oldVersion < 15) await _createChatReadState(db, baselineExisting: true);
     if (oldVersion < 16) await _createChatAlbumIndex(db);
+    if (oldVersion < 17) await _addQqMemberColumns(db);
     if (oldVersion < 8) {
       await db.execute('''
         CREATE INDEX IF NOT EXISTS idx_messages_persona_group

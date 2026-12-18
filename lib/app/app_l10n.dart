@@ -410,6 +410,17 @@ class AppL10n {
       );
   String get extracting => _pick('整理中…', '整理中…', 'Distilling…');
   String get extractRecent => _pick('提炼最近对话', '提煉最近對話', 'Distill recent chat');
+  String qqMemberLabel(String group, String sender) => _pick(
+    'QQ群 $group · 成员 $sender', 'QQ 群 $group · 成員 $sender', 'QQ group $group · Member $sender',
+  );
+  String qqMemberShortLabel(String group, String sender) {
+    String compact(String id) => id.length <= 12 ? id : '${id.substring(0, 4)}…${id.substring(id.length - 5)}';
+    return qqMemberLabel(compact(group), compact(sender));
+  }
+  String get memoryAllChats => _pick(
+    '全部对话（按成员分别提炼）', '全部對話（按成員分別提煉）', 'All chats (distill each member separately)',
+  );
+  String get memoryPrivate => _pick('私聊记忆', '私聊記憶', 'Private chat memories');
   String get addManually => _pick('手动添加', '手動新增', 'Add memory');
   String get noPersonaSelected => _pick('还没有选择朋友角色', '還沒有選擇朋友角色', 'No friend selected');
   String get noPersonaSelectedSub => _pick(
@@ -1285,9 +1296,9 @@ class AppL10n {
   String get imChannelAllowGroupAtTitle =>
       _pick('允许群内 @ 触发', '允許群內 @ 觸發', 'Allow group @mentions');
   String get imChannelAllowGroupAtSub => _pick(
-        '默认仅响应私聊；开启后会在白名单允许时响应群里 @ 机器人的消息',
-        '預設僅回應私訊；開啟後會在白名單允許時回應群裡 @ 機器人的訊息',
-        'Private chats only by default; enable to reply to @mentions in groups',
+        '开启后按白名单响应群内 @。每个群的每位成员都有独立的对话上下文和记忆。',
+        '開啟後依白名單回應群內 @。每個群的每位成員都有獨立的對話上下文和記憶。',
+        'Reply to allowed group @mentions. Each member has separate chat history and memories in each group.',
       );
   String get imChannelPacingModeLabel =>
       _pick('外部 IM 回复节奏', '外部 IM 回覆節奏', 'External IM pacing');

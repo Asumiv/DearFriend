@@ -570,6 +570,7 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
     required int turnLimit,
     int pageSize = 128,
     bool forModel = false,
+    QqGroupMember? qqMember,
   }) async {
     if (turnLimit <= 0) return const [];
     if (pageSize <= 0) throw ArgumentError.value(pageSize, 'pageSize');
@@ -582,7 +583,8 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       while (true) {
         final rows = await _page(txn, personaId, limit: pageSize,
             asc: false, start: cursor,
-            filter: forModel ? DatabaseHelper.modelEligibleSql : '1');
+            filter: forModel ? '${DatabaseHelper.modelEligibleSql} AND ${_qqFilter(qqMember)}' : '1',
+            args: forModel ? [?qqMember?.key] : const []);
         for (final row in rows) {
           final message = ChatMessage.fromDbMap(row);
           if (forModel ? !message.isModelContextAllowed : !message.isValidHistoryMessage) continue;
@@ -606,6 +608,31 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       orderBy: 'created_at ASC, rowid ASC',
     );
     return rows.map(ChatMessage.fromDbMap).toList();
+  }
+
+  Future<Set<QqGroupMember>> recentQqMembers(String personaId, int limit) async {
+    final rows = await (await _db).query('messages', columns: ['qq_member'],
+        where: "persona_id=? AND role='user' AND ${DatabaseHelper.modelEligibleSql}",
+        whereArgs: [personaId], orderBy: 'created_at DESC, rowid DESC', limit: limit);
+    return rows.map((r) => QqMemberKey.decode(r['qq_member'])).whereType<QqGroupMember>().toSet();
+  }
+
+  Future<Map<QqGroupMember, int>> pendingQqTurns(String personaId, {
+    QqGroupMember? member, int minimum = 1,
+  }) async {
+    final rows = await (await _db).rawQuery(
+      'SELECT qq_member, MAX(rowid) AS end_id FROM messages '
+      'WHERE persona_id=? AND qq_turn_pending=1 AND qq_member IS NOT NULL '
+      '${member == null ? '' : 'AND qq_member=? '}'
+      'GROUP BY qq_member HAVING COUNT(*) >= ?', [personaId, ?member?.key, minimum],
+    );
+    return {for (final row in rows) QqMemberKey.decode(row['qq_member'])!: row['end_id'] as int};
+  }
+
+  Future<void> finishQqTurns(String personaId, QqGroupMember member, int through) async {
+    await (await _db).update('messages', {'qq_turn_pending': 0},
+        where: 'persona_id=? AND qq_member=? AND qq_turn_pending=1 AND rowid<=?',
+        whereArgs: [personaId, member.key, through]);
   }
 
   /// Lightweight indexed query returning only the fields needed to evaluate
@@ -785,13 +812,18 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
     _notifyMutated();
   }
 
-  Future<void> insertMessage(ChatMessage message, {bool trackUnread = true}) async {
+  Future<void> insertMessage(ChatMessage message, {
+    bool trackUnread = true, bool completedQqTurn = false,
+  }) async {
     final db = await _db;
     final unreadChanged = await db.transaction((txn) async {
       final prior = await txn.query('messages', columns: ['persona_id'],
           where: 'id=?', whereArgs: [message.id], limit: 1);
       if (prior.isEmpty) {
-        await txn.insert('messages', message.toDbMap());
+        await txn.insert('messages', {
+          ...message.toDbMap(),
+          if (completedQqTurn && message.qqMember != null) 'qq_turn_pending': 1,
+        });
         if (trackUnread && message.isValidHistoryMessage &&
             message.alternativeToId == null &&
             (message.role == MessageRole.assistant || message.isFromExternalIm)) {
@@ -932,7 +964,7 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
   }
 
   Future<List<MemoryItem>> getModelMemories(
-    String personaId, {required bool contextInvalidated}
+    String personaId, {required bool contextInvalidated, QqGroupMember? qqMember}
   ) async {
     final db = await _db;
     final rows = await db.rawQuery(
@@ -940,12 +972,13 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       'LEFT JOIN messages source ON source.id = m.source_message_id '
       'AND source.persona_id = m.persona_id '
       'WHERE m.persona_id = ? AND COALESCE(source.context_excluded, 0) = 0 '
+      'AND m.${_qqFilter(qqMember)} AND (source.id IS NULL OR source.qq_member IS m.qq_member) '
       'AND (? = 0 OR (m.source_message_id IS NULL AND m.importance IS NOT NULL) '
       'OR (source.id IS NOT NULL AND (m.source_text IS NULL '
       'OR (m.source_text = ? AND TRIM(source.image_paths) != ?) '
       'OR (m.source_text != ? AND instr(source.content, m.source_text) > 0)))) '
       'ORDER BY m.created_at DESC, m.rowid DESC',
-      [personaId, contextInvalidated ? 1 : 0, '', '', ''],
+      [personaId, ?qqMember?.key, contextInvalidated ? 1 : 0, '', '', ''],
     );
     return rows.map(MemoryItem.fromDbMap).toList();
   }
@@ -998,7 +1031,7 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
     );
     if (rows.isEmpty) return null;
     final message = ChatMessage.fromDbMap(rows.single);
-    if (message.role != source.role || message.isError ||
+    if (message.role != source.role || message.isError || message.qqMember != memory.qqMember ||
         message.createdAt.millisecondsSinceEpoch != source.createdAt.millisecondsSinceEpoch ||
         (source.text.isEmpty ? !message.hasImages : !message.content.contains(source.text))) {
       return null;
@@ -1075,14 +1108,17 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
     final db = await _db;
     final at = DateTime.now();
     final added = await db.transaction((txn) async {
-      final known = (await txn.query(
-        'memories', where: 'persona_id = ?', whereArgs: [personaId],
-      )).map(MemoryItem.fromDbMap).toList();
+      final byMember = <QqGroupMember?, List<MemoryItem>>{};
       var count = 0;
       for (var item in items) {
-        if (item.personaId != personaId || await _memoryOriginal(txn, item) == null) {
+        if (item.personaId != personaId ||
+            (await _memoryOriginal(txn, item))?.isModelContextAllowed != true) {
           continue;
         }
+        final known = byMember[item.qqMember] ??= (await txn.query(
+          'memories', where: 'persona_id = ? AND ${_qqFilter(item.qqMember)}',
+          whereArgs: [personaId, ?item.qqMember?.key],
+        )).map(MemoryItem.fromDbMap).toList();
         if (LlmResponseUtils.isDuplicateMemory(item.content, item.source, known, at)) {
           continue;
         }
@@ -1124,10 +1160,11 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
         return false;
       }
       final old = await _memoryById(txn, pending.conflictWithId!);
-      if (old != null && old.personaId != pending.personaId) return false;
+      if (old != null && (old.personaId != pending.personaId || old.qqMember != pending.qqMember)) return false;
       if (accept && (old == null || old.isArchivedAt(now))) {
         final known = (await txn.query(
-          'memories', where: 'persona_id = ?', whereArgs: [pending.personaId],
+          'memories', where: 'persona_id = ? AND ${_qqFilter(pending.qqMember)}',
+          whereArgs: [pending.personaId, ?pending.qqMember?.key],
         )).map(MemoryItem.fromDbMap).toList();
         final current = _latestMemoryReplacement(pending.conflictWithId, known, now);
         if (current != null && current.id != pending.conflictWithId && current.id != pending.id) {
@@ -1168,8 +1205,8 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       if (accept) {
         final siblings = await txn.query(
           'memories', where: 'persona_id = ? AND conflict_with_id = ? '
-              'AND archived_at IS NULL AND id != ?',
-          whereArgs: [pending.personaId, pending.conflictWithId, pending.id],
+              'AND archived_at IS NULL AND id != ? AND ${_qqFilter(pending.qqMember)}',
+          whereArgs: [pending.personaId, pending.conflictWithId, pending.id, ?pending.qqMember?.key],
         );
         for (final row in siblings) {
           final sibling = MemoryItem.fromDbMap(row);
@@ -1440,13 +1477,22 @@ class LocalStore with _MessageHistoryQueries, _StorageUsageQueries, _ChatAlbumQu
       // 3. Replace messages, memories, context summaries, and tombstones using
       //    a single batched commit to avoid per-row IPC round-trips.
       await _snapshotUnreadBeforeSync(txn);
+      final pendingQq = {
+        for (final row in await txn.query('messages',
+            columns: ['id', 'persona_id', 'qq_member'], where: 'qq_turn_pending=1'))
+          (row['id'], row['persona_id'], row['qq_member']),
+      };
       final batch = txn.batch();
       batch.delete('messages');
       for (final msg in payload.messages) {
         if (!validPersonaIds.contains(msg.personaId)) continue;
+        final map = msg.toDbMap();
+        if (msg.qqMember != null && pendingQq.contains((msg.id, msg.personaId, map['qq_member']))) {
+          map['qq_turn_pending'] = 1;
+        }
         batch.insert(
           'messages',
-          msg.toDbMap(),
+          map,
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }

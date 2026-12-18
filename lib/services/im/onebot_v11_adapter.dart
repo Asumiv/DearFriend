@@ -362,6 +362,7 @@ class OneBotV11Adapter implements ImChannelAdapter {
 
     final groupId = isGroup ? (packet['group_id']?.toString().trim() ?? '') : null;
     if (isGroup) {
+      if (groupId!.isEmpty) return;
       final self = _selfId ?? packetSelfId ?? '';
       if (!isMentioningSelf(
         rawMessage: packet['message'],
