@@ -1,5 +1,25 @@
 # 更新日志 / Changelog
 
+## 2.3.0
+
+### 中文更新日志
+
+- **在记忆页查找 QQ 群成员。** 按成员、群号或机器人绑定名称搜索，按群筛选，查看最近互动时间、消息数和记忆数。
+- **按成员清除长期记忆。** 确认后会一并删除该成员已归档和待审核的记忆，操作无法撤销。聊天记录会保留，日后仍可能从中提炼记忆。
+- **改进启动恢复。** 遇到早期预览版数据时，可在启动页查看手动恢复步骤。Windows 用户在符合安全条件时还可以确认归档旧数据，归档成功后应用会自动重试启动。
+- **修复停止生成时的保存问题。** 停止操作会等待已生成的回复内容保存完毕。
+
+**从 2.2.0 之前的版本升级请先备份。** 共用 OneDrive 或 WebDAV 同步目录的设备请先暂停同步，全部升级后再恢复。旧版无法读取新版受保护的同步记录和备份。
+
+### English Release Notes
+
+- **Find QQ group members on the Memory screen.** Search by member, group ID, or bot binding name. Filter by group and see when you last interacted, along with message and memory counts.
+- **Clear one member’s long-term memories.** Confirming permanently deletes that member’s memories, including archived and pending items. Chat history stays available and may be used to extract memories again.
+- **Recover from startup issues with early preview data.** The startup screen now offers manual recovery instructions. On Windows, if safety checks pass, you can confirm an archive of the old data. The app retries startup once the archive is complete.
+- **Save partial replies when stopping generation.** The stop action now waits for the generated text to finish saving.
+
+**Back up before upgrading from versions earlier than 2.2.0.** If devices share a OneDrive or WebDAV folder, pause sync until all devices have upgraded. Older versions cannot read the new protected sync records or backups.
+
 ## 2.2.0
 
 ### 中文更新日志
